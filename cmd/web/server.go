@@ -64,7 +64,7 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 's
 	"connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; " +
 	"require-trusted-types-for 'script'; trusted-types hg-swap"
 
-func init() { newUI = func(st Startup) (UI, error) { return newServer(st) } }
+func init() { newUI = newMonitoredServer } // monitoring.go
 
 // server is the web UI. Pages are methods on it.
 type server struct {
@@ -82,6 +82,9 @@ type server struct {
 	opLock  *monitor.OpLock
 	ops     *opsState // P1: the operations runner, the tray and Apply
 	hub     liveHub   // L1: the SSE hub (live.go)
+	// monitored closes once the sampler and the store have stopped
+	// (monitoring.go); nil without monitoring.
+	monitored <-chan struct{}
 
 	now     func() time.Time
 	edgeSSH func() bool                 // whether edge.ssh is set; tests replace it
@@ -146,9 +149,13 @@ func newServer(st Startup) (*server, error) {
 	return s, nil
 }
 
-// Close stops the expiry sweep and ends s.ctx. It does not end sessions.
+// Close stops the expiry sweep and ends s.ctx, then waits for monitoring to
+// stop and save the history. It does not end sessions.
 func (s *server) Close() error {
 	s.cancel()
+	if s.monitored != nil {
+		<-s.monitored
+	}
 	return nil
 }
 
