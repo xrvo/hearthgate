@@ -139,8 +139,8 @@ func TestInitThenApply(t *testing.T) {
 		t.Error("declined apply still wrote files")
 	}
 
+	code, out = ctl(t, dir, "y\n", "apply")
 	if code != 0 || !strings.Contains(out, "Home reloads its new files by itself") || strings.Contains(out, "docker compose up -d") {
-	if code != 0 || !strings.Contains(out, "docker compose up -d") {
 		t.Errorf("accepted apply: code %d\n%s", code, out)
 	}
 	if !strings.Contains(read(t, dir, "generated/home/caddy/Caddyfile"), "immich-server:3000") {
