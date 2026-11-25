@@ -1,0 +1,715 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
+	"github.com/xrvo/hearthgate/internal/render"
+	"github.com/xrvo/hearthgate/internal/state"
+)
+
+const edgeTestConfig = `# Hearthgate configuration
+edge:
+  address: 198.51.100.7
+  # where the edge lives on the VPS
+  dir: hearthgate
+publish:
+  photos.example.net: immich-server:2283
+`
+
+const edgeTestTarget = "ubuntu@198.51.100.7"
+
+// A host key line as ssh writes it to known_hosts on first contact.
+const edgeTestHostKey = "198.51.100.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+// edgeHarness is a signed-in harness over a project set up from
+// edgeTestConfig (with edge.ssh when ssh), whose edge operations are fakes
+// that record their calls, and whose store records events.
+type edgeHarness struct {
+	*harness
+	token, csrfToken string
+	dir              string
+	store            *edgeStore
+
+	mu    sync.Mutex
+	calls []string
+	// What the fakes do.
+	preflight func(c *remote.Client) []project.Finding
+	logLines  []string
+	edgeState *project.EdgeState
+	pushed    render.Files
+}
+
+// edgeStore is a monitor.Reader that records events and has one edge poll.
+type edgeStore struct {
+	eventRecorder
+	edge   monitor.EdgeSample
+	hasEdg bool
+}
+
+func (s *edgeStore) LatestEdge() (monitor.EdgeSample, bool) { return s.edge, s.hasEdg }
+
+func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
+	t.Helper()
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
+	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
+	h := newHarness(t)
+	e := &edgeHarness{harness: h, dir: h.s.dir, store: &edgeStore{}}
+	doc := edgeTestConfig
+	if ssh {
+		doc = strings.Replace(doc, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n", 1)
+	}
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&project.Project{Dir: e.dir}).Init(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, "generated", "hearthgate.yml"), []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.s.store = e.store
+	h.s.ops.apply.waitHome = func(context.Context, *opsState, time.Time, project.Progress) {}
+	e.edgeState = &project.EdgeState{Installed: true, Running: map[string]bool{"tunnel": true, "proxy": true}}
+	e.fakeSteps()
+	e.token = h.claim()
+	e.csrfToken = h.csrf(e.token)
+	return e
+}
+
+func (e *edgeHarness) call(c string) {
+	e.mu.Lock()
+	e.calls = append(e.calls, c)
+	e.mu.Unlock()
+}
+
+func (e *edgeHarness) callList() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.calls)
+}
+
+func (e *edgeHarness) fakeSteps() {
+	e.s.edge().steps = edgeSteps{
+		compose: func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error {
+			e.call("compose " + action + " " + c.Target)
+			return nil
+		},
+		push: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p project.Progress) error {
+			e.call("push " + c.Target)
+			e.mu.Lock()
+			e.pushed = files
+			e.mu.Unlock()
+			return nil
+		},
+		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
+			e.call("wait-tunnel")
+			return nil
+		},
+		logs: func(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, p project.Progress) error {
+			e.call("logs " + service)
+			p.Emit(project.Event{Kind: project.EventStep, Step: "edge-logs", Title: "Edge logs"})
+			for _, l := range e.logLines {
+				p.Emit(project.Event{Kind: project.EventLog, Step: "edge-logs", Text: l, Edge: true})
+			}
+			return nil
+		},
+		query: func(ctx context.Context, c *remote.Client, cfg *config.Config, paths []string) (*project.EdgeState, error) {
+			e.call("query")
+			return e.edgeState, nil
+		},
+		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+			e.call("preflight " + c.Target)
+			var fs []project.Finding
+			if e.preflight != nil {
+				fs = e.preflight(c)
+			}
+			for _, f := range fs {
+				on(f)
+			}
+			return fs
+		},
+		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+			e.call("probe-home")
+			return nil
+		},
+		public: func(ctx context.Context, cfg *config.Config, p project.Progress) { e.call("public") },
+	}
+}
+
+func (e *edgeHarness) post(path string, form url.Values) *httptest.ResponseRecorder {
+	e.t.Helper()
+	if form == nil {
+		form = url.Values{}
+	}
+	form.Set(csrfField, e.csrfToken)
+	return e.request("POST", path, e.token, form)
+}
+
+// postOp posts an action that starts an operation, and waits for it.
+func (e *edgeHarness) postOp(path string, form url.Values) *opRun {
+	e.t.Helper()
+	w := e.post(path, form)
+	if w.Code != http.StatusSeeOther {
+		e.t.Fatalf("%s: %d\n%s", path, w.Code, w.Body)
+	}
+	e.s.ops.wg.Wait()
+	e.s.ops.mu.Lock()
+	defer e.s.ops.mu.Unlock()
+	if e.s.ops.cur == nil {
+		e.t.Fatalf("%s started no operation", path)
+	}
+	r := *e.s.ops.cur
+	r.Lines = slices.Clone(r.Lines)
+	return &r
+}
+
+func (e *edgeHarness) page(query string) string {
+	e.t.Helper()
+	w := e.get("/edge"+query, e.token)
+	if w.Code != http.StatusOK {
+		e.t.Fatalf("/edge%s: %d\n%s", query, w.Code, w.Body)
+	}
+	for _, p := range inlineProblems(w.Body.String()) {
+		e.t.Errorf("/edge%s: %s", query, p)
+	}
+	return w.Body.String()
+}
+
+func (e *edgeHarness) readFile(rel string) string {
+	data, err := os.ReadFile(filepath.Join(e.dir, filepath.FromSlash(rel)))
+	if err != nil && !os.IsNotExist(err) {
+		e.t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (e *edgeHarness) stale() []string {
+	e.t.Helper()
+	bundle, err := e.s.readEdgeFiles()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return e.s.edgeStale(bundle)
+}
+
+func (e *edgeHarness) bundleHash() string {
+	e.t.Helper()
+	bundle, err := e.s.readEdgeFiles()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return bundle.Hash()
+}
+
+func (e *edgeHarness) savedState() *state.State {
+	e.t.Helper()
+	st, err := state.Load(filepath.Join(e.dir, "generated", "state.json"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return st
+}
+
+// ---------------------------------------------------------------------------
+
+// The edge files the page lists are the renderer's, with its modes.
+func TestEdgeFilesMatchTheRenderer(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	cfg, err := readConfig(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := (&project.Project{Dir: e.dir}).Render(cfg, e.savedState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := files.WithPrefix(render.EdgeDir)
+	var want, got []string
+	for _, p := range edge.Paths() {
+		want = append(want, p+" "+edge[p].Mode.String())
+	}
+	for _, f := range edgeFiles {
+		got = append(got, f.Path+" "+f.Mode.String())
+	}
+	slices.Sort(got)
+	wantStrings(t, "edge files", got, want)
+}
+
+// Plan A Verification: the edge file view hides keys by default.
+func TestEdgeKeysHiddenByDefault(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	st := e.savedState()
+	secrets := []string{htmlText(st.EdgePrivate), htmlText(st.Preshared), htmlText(st.HomePrivate)}
+	for _, q := range []string{"", "?file=tunnel/wg0.conf", "?file=docker-compose.yml&keys=1", "?keys=1"} {
+		body := e.page(q)
+		for _, k := range secrets {
+			if strings.Contains(body, k) {
+				t.Errorf("/edge%s shows a key", q)
+			}
+		}
+	}
+	body := e.page("?file=tunnel/wg0.conf")
+	if !strings.Contains(body, "PrivateKey = &lt;redacted") || !strings.Contains(body, "Show the keys") {
+		t.Errorf("wg0.conf isn't shown redacted with a Show the keys link:\n%s", body)
+	}
+	body = e.page("?file=tunnel/wg0.conf&keys=1")
+	if !strings.Contains(body, htmlText(st.EdgePrivate)) || !strings.Contains(body, htmlText(st.Preshared)) {
+		t.Error("Show the keys doesn't show the edge's keys")
+	}
+	if strings.Contains(body, htmlText(st.HomePrivate)) {
+		t.Error("the home private key is shown")
+	}
+	if w := e.get("/edge?file=tunnel/wg0.conf&keys=1", e.token); w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control %q", w.Header().Get("Cache-Control"))
+	}
+	// A file name from the request reaches nothing but the allowlist.
+	if body := e.page("?file=../state.json&keys=1"); strings.Contains(body, htmlText(st.HomePrivate)) || strings.Contains(body, "fileb") {
+		t.Error("an unknown file was opened")
+	}
+	// Without a session: sign in first, keys or not.
+	for _, p := range []string{"/edge?file=tunnel/wg0.conf&keys=1", "/edge/bundle"} {
+		wantRedirect(t, e.get(p, ""), "/login")
+	}
+}
+
+// Plan A Verification: the bundle download matches `ctl bundle`.
+func TestEdgeBundleMatchesCtlBundle(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	w := e.get("/edge/bundle", e.token)
+	wantStatus(t, w, http.StatusOK)
+	if ct, cd := w.Header().Get("Content-Type"), w.Header().Get("Content-Disposition"); ct != "application/gzip" || !strings.Contains(cd, `filename="hearthgate-edge.tar.gz"`) {
+		t.Errorf("headers %q %q", ct, cd)
+	}
+	// What cmd/ctl's cmdBundle does: render, then project.Bundle at the time.
+	cfg, err := readConfig(e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := (&project.Project{Dir: e.dir}).Render(cfg, e.savedState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := project.Bundle(files, e.s.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(w.Body.Bytes(), want) {
+		t.Errorf("the download (%d bytes) differs from ctl bundle (%d bytes)", w.Body.Len(), len(want))
+	}
+}
+
+// Plan A Verification: edge-copied.json marks exactly the files that changed.
+func TestEdgeCopiedMarksExactlyTheChangedFiles(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	all := []string{"docker-compose.yml", "proxy/nginx.conf", "tunnel/firewall.sh", "tunnel/wg0.conf"}
+	wantStrings(t, "never copied", e.stale(), all)
+
+	// A form from before a change marks nothing.
+	old := e.bundleHash()
+	nginx := filepath.Join(e.dir, "generated", "edge", "proxy", "nginx.conf")
+	orig, _ := os.ReadFile(nginx)
+	os.WriteFile(nginx, append(append([]byte(nil), orig...), "# changed\n"...), 0o644)
+	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {old}}), "/edge?msg=moved")
+	wantStrings(t, "after a stale form", e.stale(), all)
+
+	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {e.bundleHash()}}), "/edge?msg=copied")
+	wantStrings(t, "after I've copied them", e.stale(), nil)
+	var rec edgeCopied
+	if data, err := os.ReadFile(filepath.Join(e.s.state.Name(), fileEdgeCopied)); err != nil || json.Unmarshal(data, &rec) != nil || len(rec.Files) != 4 {
+		t.Fatalf("edge-copied.json: %v %+v", err, rec)
+	}
+	if body := e.page(""); strings.Contains(body, "Changed: copy it") {
+		t.Error("the page still shows a changed file")
+	}
+
+	// One file changes: exactly that one is marked.
+	os.WriteFile(nginx, orig, 0o644)
+	wantStrings(t, "after nginx.conf changed", e.stale(), []string{"proxy/nginx.conf"})
+	body := e.page("")
+	if strings.Count(body, "Changed: copy it") != 1 || !strings.Contains(body, "1 edge file changed") {
+		t.Errorf("the page doesn't mark exactly one file:\n%s", body)
+	}
+
+	// Rotating without SSH changes some edge files; exactly those are marked.
+	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {e.bundleHash()}}), "/edge?msg=copied")
+	before, _ := e.s.readEdgeFiles()
+	r := e.postOp("/edge/rotate", url.Values{"confirm": {" rotate "}})
+	if !r.OK {
+		t.Fatalf("rotate: %+v", r.Result)
+	}
+	after, _ := e.s.readEdgeFiles()
+	var changed []string
+	for _, f := range edgeFiles {
+		if !bytes.Equal(before[f.Path].Content, after[f.Path].Content) {
+			changed = append(changed, f.Path)
+		}
+	}
+	if !slices.Contains(changed, "tunnel/wg0.conf") {
+		t.Fatalf("rotate didn't change wg0.conf: %v", changed)
+	}
+	wantStrings(t, "after rotating", e.stale(), changed)
+
+	// A push (generated/edge.pushed names the bundle) marks them all.
+	e.s.ops.markPushed(withEdgePrefix(after))
+	wantStrings(t, "after a push", e.stale(), nil)
+
+	// Hostile content in edge-copied.json is ignored, not trusted.
+	os.WriteFile(filepath.Join(e.s.state.Name(), fileEdgeCopied), []byte(`{"files":{"../x":{"sha256":"zz"}}}`), 0o600)
+	os.Remove(filepath.Join(e.dir, "generated", "edge.pushed"))
+	wantStrings(t, "after a corrupt record", e.stale(), all)
+}
+
+// Plan A: SSH turns on only after a passed "Test connection" whose host key
+// the user confirmed.
+func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	sshOf := func() string {
+		cfg, err := readConfig(e.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.SSH
+	}
+
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+	if sshOf() != "" {
+		t.Fatal("SSH turned on without a test")
+	}
+
+	// The setup makes Hearthgate's key, private to web-data.
+	wantRedirect(t, e.post("/edge/ssh/setup", nil), "/edge?setup=1")
+	fi, err := os.Stat(filepath.Join(e.s.state.Name(), fileDeployKey))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("deploy key: %v %v", fi, err)
+	}
+	k, err := e.s.readDeployKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := e.page("?setup=1&user=ubuntu"); !strings.Contains(body, htmlText(k.Line)) || !strings.Contains(body, "ssh ubuntu@198.51.100.7 &#39;umask 077") {
+		t.Errorf("the setup doesn't show the authorized_keys command:\n%s", body)
+	}
+
+	// A user that isn't a user name never reaches ssh or the file.
+	for _, bad := range []string{"root -oProxyCommand=x", "ubuntu@203.0.113.9", "a\nb", ""} {
+		wantRedirect(t, e.post("/edge/ssh/test", url.Values{"user": {bad}}), "/edge?setup=1&msg=bad-user")
+	}
+	if len(e.callList()) > 0 {
+		t.Fatalf("ssh ran: %v", e.callList())
+	}
+
+	// A failed test doesn't let SSH on.
+	e.preflight = func(c *remote.Client) []project.Finding {
+		return []project.Finding{{Status: project.StatusFail, Message: "the VPS is not ready"}}
+	}
+	r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
+	if r.OK {
+		t.Error("a failed test ended OK")
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+
+	// A passing test that meets a new host key: it is shown, not trusted.
+	known := filepath.Join(e.dir, "generated", "known_hosts")
+	e.preflight = func(c *remote.Client) []project.Finding {
+		if c.KnownHosts == known {
+			t.Error("the test uses generated/known_hosts itself")
+		}
+		if c.KeyDir != e.s.state.Name() || c.Target != edgeTestTarget {
+			t.Errorf("client %q %q", c.KeyDir, c.Target)
+		}
+		f, _ := os.OpenFile(c.KnownHosts, os.O_APPEND|os.O_WRONLY, 0o600)
+		f.WriteString(edgeTestHostKey + "\n198.51.100.7 ssh-ed25519 not-base64!\n")
+		f.Close()
+		return []project.Finding{{Status: project.StatusOK, Message: "ssh works"}}
+	}
+	r = e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
+	if !r.OK {
+		t.Fatalf("test: %+v", r.Result)
+	}
+	if e.readFile("generated/known_hosts") != "" {
+		t.Error("the host key was trusted before the user confirmed it")
+	}
+	_, fp, _ := hostKeyLine(edgeTestHostKey, "198.51.100.7")
+	if body := e.page(""); !strings.Contains(body, htmlText(fp)) || !strings.Contains(body, "It matches: trust it") {
+		t.Errorf("the new host key isn't shown for confirmation:\n%s", body)
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+
+	wantRedirect(t, e.post("/edge/ssh/trust", nil), "/edge?setup=1&msg=trusted")
+	if got := e.readFile("generated/known_hosts"); got != edgeTestHostKey+"\n" {
+		t.Errorf("known_hosts: %q", got)
+	}
+
+	// Too old a test no longer counts.
+	e.advance(sshTestValid + time.Minute)
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+	e.advance(-sshTestValid - time.Minute)
+
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
+	if sshOf() != edgeTestTarget {
+		t.Fatalf("edge.ssh %q", sshOf())
+	}
+	doc := e.readFile("generated/hearthgate.yml")
+	if !strings.Contains(doc, "# where the edge lives on the VPS") || !strings.Contains(doc, "photos.example.net: immich-server:2283") {
+		t.Errorf("hearthgate.yml lost its content:\n%s", doc)
+	}
+	if body := e.page(""); !strings.Contains(body, "Remote control") || !strings.Contains(body, htmlText(fp)) || strings.Contains(body, "Locked") {
+		t.Errorf("the panel isn't live:\n%s", body)
+	}
+
+	// Off removes edge.ssh, keeps the key; on again needs a new test.
+	wantRedirect(t, e.post("/edge/ssh/off", nil), "/edge?msg=ssh-off")
+	if sshOf() != "" {
+		t.Fatal("SSH is still on")
+	}
+	if _, err := e.s.readDeployKey(); err != nil {
+		t.Error("turning SSH off removed the key")
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+}
+
+// htmlText is s as html/template writes it in text.
+func htmlText(s string) string { return strings.ReplaceAll(s, "+", "&#43;") }
+
+// Plan A Verification: edge logs with HTML, ANSI and huge lines render
+// escaped and capped.
+func TestEdgeHostileLogLinesRenderInert(t *testing.T) {
+	e := newEdgeHarness(t, true)
+	e.logLines = []string{
+		`<script>alert(1)</script><img src=x onerror=alert(2)>`,
+		"\x1b[31mred\x1b[0m and \x1b]8;;https://evil.example/\x07a link\x1b]8;;\x07",
+		"nul\x00bell\x07back\bspace\r\x9b2J",
+		"[31mleft by remote.Clean[0m",
+		strings.Repeat("A", 10000),
+		"\xff\xfe broken utf-8",
+	}
+	wantRedirect(t, e.post("/edge/logs", url.Values{"service": {"redis"}}), "/edge?msg=no-service")
+	r := e.postOp("/edge/logs", url.Values{"service": {"tunnel"}})
+	if !r.OK {
+		t.Fatalf("logs: %+v", r.Result)
+	}
+	wantStrings(t, "calls", e.callList(), []string{"logs tunnel"})
+	body := e.page("")
+	start := strings.Index(body, `<pre class="term">`)
+	end := strings.Index(body[start:], "</pre>")
+	if start < 0 || end < 0 {
+		t.Fatalf("no logs shown:\n%s", body)
+	}
+	logs := body[start+len(`<pre class="term">`) : start+end]
+	if !strings.Contains(logs, "&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt;") {
+		t.Errorf("HTML isn't escaped:\n%s", logs)
+	}
+	for _, bad := range []string{"<script", "<img", "\x1b", "\x00", "\x07", "\b", "\r", "\x9b", "[31m", "[0m", "evil.example", "\xff"} {
+		if strings.Contains(logs, bad) {
+			t.Errorf("the logs contain %q:\n%q", bad, logs)
+		}
+	}
+	for _, want := range []string{"red and a link", "nulbellbackspace", "left by remote.Clean"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the logs lost %q:\n%q", want, logs)
+		}
+	}
+	for _, l := range strings.Split(logs, "\n") {
+		if n := utf8.RuneCountInString(l); n > opMaxLineRune {
+			t.Errorf("a line of %d runes", n)
+		}
+	}
+	// Nothing in the strip's output is HTML either.
+	for _, l := range r.Lines {
+		if strings.Contains(l.Text, "<script") && !l.Edge {
+			t.Errorf("an edge line not marked as edge text: %q", l.Text)
+		}
+	}
+}
+
+// Every edge action runs as a P1 operation, with a client of its own, and
+// the stop needs its confirmation.
+func TestEdgeActionsRunAsOperations(t *testing.T) {
+	e := newEdgeHarness(t, true)
+	if r := e.postOp("/edge/restart", nil); r.Kind != "edge-restart" || !r.OK {
+		t.Errorf("restart: %+v", r)
+	}
+	if r := e.postOp("/edge/up", nil); r.Kind != "edge-up" || !r.OK {
+		t.Errorf("up: %+v", r)
+	}
+	wantRedirect(t, e.post("/edge/down", nil), "/edge?confirm=stop&msg=stop-first")
+	if body := e.page("?confirm=stop"); !strings.Contains(body, "Every published hostname goes offline: <strong>photos.example.net</strong>") {
+		t.Errorf("the stop confirmation doesn't name the hostnames:\n%s", body)
+	}
+	if r := e.postOp("/edge/down", url.Values{"confirm": {"stop"}}); r.Kind != "edge-down" || !r.OK {
+		t.Errorf("down: %+v", r)
+	}
+	wantStrings(t, "calls", e.callList(), []string{"compose restart " + edgeTestTarget, "compose up " + edgeTestTarget, "compose down " + edgeTestTarget})
+
+	// Install the edge files: the files on disk, then edge.pushed and the marks.
+	e.calls = nil
+	if r := e.postOp("/edge/push", nil); !r.OK || r.Kind != "edge-push" {
+		t.Fatalf("push: %+v", r)
+	}
+	wantStrings(t, "calls", e.callList(), []string{"push " + edgeTestTarget, "wait-tunnel"})
+	if len(e.pushed.WithPrefix(render.EdgeDir)) != 4 {
+		t.Errorf("pushed %v", e.pushed.Paths())
+	}
+	if strings.TrimSpace(e.readFile("generated/edge.pushed")) != e.bundleHash() {
+		t.Error("edge.pushed doesn't name the bundle")
+	}
+	wantStrings(t, "stale after a push", e.stale(), nil)
+
+	// The checks with SSH: configuration, DNS and endpoints, the edge, the
+	// home firewall.
+	e.calls = nil
+	e.edgeState = &project.EdgeState{Installed: true, Running: map[string]bool{"tunnel": true},
+		Files: map[string]string{}, HandshakeRaw: "<b>junk</b>"}
+	r := e.postOp("/edge/check", nil)
+	if r.OK || r.Kind != "check" {
+		t.Errorf("checks with a stopped proxy passed: %+v", r)
+	}
+	wantStrings(t, "calls", e.callList(), []string{"public", "query", "probe-home"})
+	body := e.page("")
+	for _, want := range []string{"proxy container is not running", "the edge is out of date: 4 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the status lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "<b>junk") {
+		t.Error("edge text unescaped in the status")
+	}
+
+	// One operation at a time.
+	gate := make(chan struct{})
+	e.s.edge().steps.compose = func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, a string) error {
+		<-gate
+		return nil
+	}
+	wantRedirect(t, e.post("/edge/restart", nil), "/edge")
+	wantStatus(t, e.post("/edge/up", nil), http.StatusConflict)
+	close(gate)
+	e.s.ops.wg.Wait()
+}
+
+// Without SSH, the SSH-only actions are refused and the checks skip the
+// edge.
+func TestEdgeWithoutSSH(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	for _, p := range []string{"/edge/up", "/edge/down", "/edge/restart", "/edge/push", "/edge/status", "/edge/logs", "/edge/ssh/off"} {
+		wantStatus(t, e.post(p, url.Values{"confirm": {"stop"}, "service": {"tunnel"}}), http.StatusConflict)
+	}
+	body := e.page("")
+	for _, want := range []string{"Locked: needs SSH access", "Set up SSH access", "Edge files", "Download all four as a .tar.gz", "mkdir -p ~/hearthgate/tunnel ~/hearthgate/proxy"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	r := e.postOp("/edge/check", nil)
+	wantStrings(t, "calls", e.callList(), []string{"public"})
+	var skipped bool
+	for _, l := range r.Lines {
+		skipped = skipped || strings.Contains(l.Text, "SSH access is off, so the edge itself isn't inspected")
+	}
+	if !skipped {
+		t.Errorf("the edge isn't reported skipped: %+v", r.Lines)
+	}
+	if len(e.store.events) == 0 || e.store.events[len(e.store.events)-1].Operation != "check" {
+		t.Errorf("events: %+v", e.store.events)
+	}
+	// "I've installed it: run the checks" marks the files, then checks.
+	r = e.postOp("/edge/copied", url.Values{"hash": {e.bundleHash()}, "check": {"1"}})
+	if r.Kind != "check" {
+		t.Errorf("ran %q", r.Kind)
+	}
+	wantStrings(t, "stale", e.stale(), nil)
+
+	wantRedirect(t, e.post("/edge/rotate", url.Values{"confirm": {"rotat"}}), "/edge?rotate=1&msg=rotate-typo")
+}
+
+// Decision 18: "Update the edge to match" when the edge runs older images.
+func TestEdgeOutdatedImages(t *testing.T) {
+	e := newEdgeHarness(t, true)
+	if strings.Contains(e.page(""), "Update the edge to match") {
+		t.Error("offered without a poll")
+	}
+	e.store.edge = monitor.EdgeSample{Installed: true, Containers: []monitor.EdgeContainer{
+		{Service: "proxy", Running: true, Image: "nginx:9.98-alpine"},
+		{Service: "tunnel", Running: true, Image: "linuxserver/wireguard:1.0.20250521"},
+	}}
+	e.store.hasEdg = true
+	body := e.page("")
+	if !strings.Contains(body, "Update the edge to match") || !strings.Contains(body, "linuxserver/wireguard:1.0.20250521") || strings.Count(body, "<tr><td><strong>") != 1 {
+		t.Errorf("the update offer is wrong:\n%s", body)
+	}
+	if r := e.postOp("/edge/push", url.Values{"update": {"1"}}); r.Kind != "edge-update" || !r.OK {
+		t.Errorf("update: %+v", r)
+	}
+}
+
+func TestWithEdgeSSH(t *testing.T) {
+	doc := []byte(edgeTestConfig)
+	out, cfg, err := withEdgeSSH(doc, edgeTestTarget)
+	if err != nil || cfg.SSH != edgeTestTarget {
+		t.Fatalf("%v %+v", err, cfg)
+	}
+	if !strings.Contains(string(out), "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n") || !strings.Contains(string(out), "# Hearthgate configuration") {
+		t.Errorf("set:\n%s", out)
+	}
+	back, cfg, err := withEdgeSSH(out, "")
+	if err != nil || cfg.SSH != "" || strings.Contains(string(back), "ssh:") {
+		t.Errorf("removed: %v\n%s", err, back)
+	}
+	for _, bad := range []string{"root@host -oProxyCommand=x", "root@198.51.100.7\nevil: 1", "-oProxyCommand=x@198.51.100.7", "ubuntu"} {
+		if _, _, err := withEdgeSSH(doc, bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// Flow style is fine too.
+	if _, cfg, err := withEdgeSSH([]byte("edge: {address: 1.2.3.4}\npublish: {a.example.com: app:80}\n"), "u@1.2.3.4"); err != nil || cfg.SSH != "u@1.2.3.4" {
+		t.Errorf("flow: %v", err)
+	}
+}
+
+func TestDeployKeyFormat(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	k, err := e.s.ensureDeployKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.s.ensureDeployKey()
+	if err != nil || again != k {
+		t.Errorf("a second call made a new key: %v", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(e.s.state.Name(), fileDeployKey))
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != "OPENSSH PRIVATE KEY" || len(bytes.TrimSpace(rest)) != 0 {
+		t.Fatalf("not an OpenSSH private key:\n%s", data)
+	}
+	if !bytes.HasPrefix(block.Bytes, []byte("openssh-key-v1\x00")) {
+		t.Error("no openssh-key-v1 magic")
+	}
+	f := strings.Fields(k.Line)
+	blob, err := base64.StdEncoding.DecodeString(f[1])
+	if err != nil || !bytes.Contains(block.Bytes, blob) || f[0] != "ssh-ed25519" || f[2] != deployKeyComment {
+		t.Errorf("the public key isn't the private key's: %q", k.Line)
+	}
+	if !strings.HasPrefix(k.Fingerprint, "ED25519 SHA256:") {
+		t.Errorf("fingerprint %q", k.Fingerprint)
+	}
+}

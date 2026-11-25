@@ -1,0 +1,226 @@
+{{/* Ticket P4: the Edge page (plan A § Steps 4, Decision 23; plan B Decision
+23). Data: edgeView. Plain forms, POST-redirect-GET; every action is a P1
+operation shown in the strip. Text from the edge (status details, logs) is
+cleaned and capped before it gets here, and html/template escapes it. The
+edge's keys appear only when the request asked for them (keys=1), never in
+a live region. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol edge">
+<div class="pagehead">
+<div><h1 class="h1">Edge</h1>
+{{- if not .Err}}
+<p class="ink2">{{if .SSHOn}}The VPS at {{.Address}}. It holds no certificates and no configuration, only what it needs to pass traffic through. Hearthgate reaches it over SSH as {{.SSH}}.{{else}}The VPS at {{.Address}}. It holds no certificates and no configuration. Hearthgate has no SSH access, so you install the edge yourself, but it still sees from home whether the edge works.{{end}}</p>
+{{- end}}
+</div>
+{{- if not .Err}}
+<span class="pill {{if .SSHOn}}p-ok{{else}}p-off{{end}}">{{if .SSHOn}}SSH access on{{else}}SSH access off{{end}}</span>
+{{- end}}
+</div>
+{{- with .Note}}
+<p class="note {{.Class}}" role="status">{{.Text}}</p>
+{{- end}}
+{{- if .Err}}
+<div class="card cardp"><p>{{.Err}}</p></div>
+{{- else}}
+{{- if and .HasStale (not .SSHOn)}}
+<p class="note warn" role="status"><strong>{{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed since you last copied them.</strong> Copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS, below under Edge files.</p>
+{{- end}}
+
+{{/* P7: the "What Hearthgate sees from home" tiles go here, above Remote
+control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
+{{block "edge-monitoring" .}}{{end}}
+
+{{- if .SSHOn}}{{with .Remote}}
+<section class="card cardp remote" aria-labelledby="rc-t">
+<div class="sechead"><h2 id="rc-t" class="h2">Remote control</h2></div>
+{{- if .Stale}}
+<div class="note warn">
+<p><strong>The edge may not have the current files.</strong> {{if eq (len .Stale) 1}}One changed{{else}}They changed{{end}} while SSH was off: {{range $i, $f := .Stale}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}. Hearthgate can install them now.</p>
+<form method="post" action="/edge/push">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}}>Install the edge files</button></form>
+</div>
+{{- end}}
+{{- if .Outdated}}
+<div class="note info">
+<strong>The edge runs older images than home</strong>
+<p>Home was upgraded. Updating installs the images home now names and restarts the edge, which takes the published hostnames offline for a few seconds.</p>
+<table class="tbl"><thead><tr><th>Container</th><th>On the edge</th><th>Home names</th></tr></thead><tbody>
+{{- range .Outdated}}
+<tr><td><strong>{{.Service}}</strong></td><td class="mono">{{.Edge}}</td><td class="mono">{{.Home}}</td></tr>
+{{- end}}
+</tbody></table>
+<form method="post" action="/edge/push">{{template "csrf" $.Data}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}}>Update the edge to match</button></form>
+</div>
+{{- end}}
+
+{{/* P7: container rows and the VPS meters go here. Define
+"edge-remote-monitoring" (data: edgeView). */}}
+{{block "edge-remote-monitoring" $.Data}}{{end}}
+
+<div class="edge-status">
+<h3 class="h3">Status</h3>
+{{- with .Status}}
+<p class="small muted">The edge’s answer {{.Ago}}.</p>
+<ul class="findings">
+{{- range .Lines}}
+<li class="finding f-{{.Status}}"><span class="fword">{{.Word}}</span> {{.Message}}{{with .Detail}} <span class="small muted">{{.}}</span>{{end}}</li>
+{{- end}}
+</ul>
+{{- else}}
+<p class="small muted">Not asked yet since Hearthgate started.</p>
+{{- end}}
+<form method="post" action="/edge/status">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}}>Ask the edge</button></form>
+</div>
+
+<div class="actions">
+{{- if not .Stopped}}
+<form method="post" action="/edge/restart">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}}>Restart</button></form>
+<a class="btn2" href="/edge?confirm=stop">Stop the edge</a>
+{{- end}}
+{{- if not .Running}}
+<form method="post" action="/edge/up">{{template "csrf" $.Data}}<button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}}>Start the edge</button></form>
+{{- end}}
+<form method="post" action="/edge/check">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}}>Run all checks</button></form>
+</div>
+{{- if .ConfirmStop}}
+<div class="note bad" role="alert">
+<strong>Stop the edge on {{$.Data.SSH}}?</strong>
+<p>Every published hostname goes offline{{with $.Data.Hosts}}: <strong>{{range $i, $h := .}}{{if $i}}, {{end}}{{$h}}{{end}}</strong>{{end}}. The tunnel closes until you start the edge again, and it stays stopped after the VPS reboots. Nothing is deleted: files, keys and containers stay.</p>
+<form method="post" action="/edge/down" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="confirm" value="stop"><button class="btnd" type="submit"{{if $.Data.Busy}} disabled{{end}}>Stop the edge</button><a class="btn2" href="/edge">Cancel</a></form>
+</div>
+{{- end}}
+
+<div class="edge-logs">
+<div class="sechead"><h3 class="h3">Logs</h3>
+<form method="post" action="/edge/logs" class="seg">{{template "csrf" $.Data}}<button type="submit" name="service" value="tunnel"{{if $.Data.Busy}} disabled{{end}}>tunnel</button><button type="submit" name="service" value="proxy"{{if $.Data.Busy}} disabled{{end}}>proxy</button></form>
+</div>
+{{- with .Logs}}
+<p class="small muted">The last {{len .Lines}} lines of the {{.Service}} container, read {{.Ago}}{{if .Dropped}}; {{.Dropped}} older lines dropped{{end}}.</p>
+<pre class="term">{{range .Lines}}{{.}}
+{{end}}</pre>
+{{- else}}
+<p class="small muted">Pick a container to read the last lines of its log.</p>
+{{- end}}
+<p class="hint">Output from the VPS is shown as plain text: colours stripped, long lines cut, never turned into links or actions.</p>
+</div>
+
+<div class="edge-access">
+<h3 class="h3">SSH access</h3>
+<dl class="kv">
+<dt>Hearthgate’s own key</dt><dd class="mono small">{{.Access.KeyFP}}</dd>
+<dt>VPS host key, trusted in generated/known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none saved yet: the next connection saves it{{end}}{{end}}</dd>
+</dl>
+<form method="post" action="/edge/ssh/off" class="actions">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}}>Turn off SSH access</button><span class="hint">Removes edge.ssh from hearthgate.yml. The dashboard keeps working from home; only this panel locks.</span></form>
+</div>
+</section>
+{{- end}}{{else}}{{with .Setup}}
+<section class="card cardp locked" aria-labelledby="lk-t">
+<div class="sechead"><h2 id="lk-t" class="h2">Remote control</h2><span class="pill p-off">Locked: needs SSH access</span></div>
+{{- if not .Open}}
+<p>The tiles above work without SSH. With SSH access, Hearthgate also connects to the VPS to:</p>
+<ul>
+<li>Install and update the edge files for you, instead of you copying them</li>
+<li>Show whether the edge containers are running, and their images</li>
+<li>Start, stop and restart the edge</li>
+<li>Show the edge’s logs, and follow them live</li>
+<li>Show the VPS’s load, memory and disk</li>
+<li>Probe the home firewall from the edge side</li>
+</ul>
+<form method="post" action="/edge/ssh/setup" class="actions">{{template "csrf" $.Data}}<button class="btn" type="submit">Set up SSH access</button><span class="hint">You need a user on the VPS that can run docker. Hearthgate makes its own key for it.</span></form>
+{{- else}}
+{{- with .KeyErr}}<p class="note warn">{{.}}</p>{{end}}
+<form method="get" action="/edge" class="fld">
+<input type="hidden" name="setup" value="1">
+<label for="su">SSH user on the VPS that can run docker</label>
+<input id="su" class="inp mono" type="text" name="user" spellcheck="false" autocomplete="off" value="{{.User}}">
+<button class="btnq" type="submit">Show the command for this user</button>
+</form>
+{{- if .AuthCmd}}
+<div><strong>Authorise Hearthgate’s key on the VPS</strong><p class="hint">From a computer that can already log in to the VPS, run:</p><pre class="term">{{.AuthCmd}}</pre></div>
+{{- end}}
+<form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}}>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{.Target}} and checks that docker runs there.</span></form>
+{{- with .Test}}
+{{- if not .Done}}
+<p class="note info" role="status">Testing the connection to {{.Target}} …</p>
+{{- else if not .Passed}}
+<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> The output at the top of the page says why. Fix that and test again.</p>
+{{- else if not .Trusted}}
+<div class="note info">
+<strong>First connection to {{.Target}}</strong>
+<p>The VPS presented this host key. Compare it with the one your provider’s console shows, or run <span class="kbd">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</span> on the VPS.</p>
+{{- range .NewFPs}}
+<p class="mono small">{{.}}</p>
+{{- end}}
+<div class="actions">
+<form method="post" action="/edge/ssh/trust">{{template "csrf" $.Data}}<button class="btn" type="submit">It matches: trust it</button></form>
+<form method="post" action="/edge/ssh/cancel">{{template "csrf" $.Data}}<button class="btn2" type="submit">It doesn’t match</button></form>
+</div>
+</div>
+{{- else}}
+<div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there. The host key is saved in generated/known_hosts, the same file ctl uses.</p></div>
+{{- end}}
+{{- end}}
+<div class="actions">
+<form method="post" action="/edge/ssh/on">{{template "csrf" $.Data}}<button class="btn" type="submit"{{if not .Ready}} disabled{{end}}>Turn on SSH access</button></form>
+<form method="post" action="/edge/ssh/cancel">{{template "csrf" $.Data}}<button class="btn2" type="submit">Cancel</button></form>
+{{- if not .Ready}}<span class="hint">Test the connection first.</span>{{end}}
+</div>
+{{- end}}
+</section>
+{{- end}}
+
+<section class="card cardp" aria-labelledby="ef-t">
+<div class="sechead"><h2 id="ef-t" class="h2">Edge files</h2>{{if not .FilesErr}}<span class="pill {{if .HasStale}}p-warn{{else}}p-ok{{end}}">{{if .HasStale}}{{len .Stale}} to copy{{else}}Up to date{{end}}</span>{{end}}</div>
+<p class="hint">Without SSH you put these on the VPS yourself. Download them, or copy each one to its path on the VPS, then tell Hearthgate.</p>
+{{- with .FilesErr}}
+<p>{{.}}</p>
+{{- else}}
+<pre class="term">{{.Commands.Mkdir}}</pre>
+{{- range .Files}}
+<div class="file">
+<div class="fileh">
+<span><span class="mono small">{{.VPSPath}}</span> <span class="small muted">{{.What}}</span></span>
+<span class="pill {{if .Changed}}p-warn{{else}}p-ok{{end}}">{{if .Changed}}Changed: copy it{{else}}Copied{{end}}</span>
+{{- if .Secret}}<span class="pill p-bad">Holds the edge’s keys</span>{{end}}
+{{- if .Open}}<a class="btnq" href="/edge">Hide</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}">View</a>{{end}}
+</div>
+{{- if .Open}}
+{{- if .Secret}}<div>{{if .ShowKeys}}<a class="btnq" href="/edge?file={{.Path}}">Hide the keys</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}&amp;keys=1">Show the keys</a>{{end}}</div>{{end}}
+<pre class="fileb">{{.Content}}</pre>
+{{- end}}
+</div>
+{{- end}}
+<p class="hint">Then, on the VPS:</p>
+<pre class="term">{{.Commands.Chmod}}
+{{.Commands.Env}}
+{{.Commands.Up}}</pre>
+<div class="actions">
+<a class="btn2" href="/edge/bundle" download>Download all four as a .tar.gz</a>
+<form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><button class="btn" type="submit">I’ve copied them</button></form>
+<form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><input type="hidden" name="check" value="1"><button class="btn2" type="submit"{{if .Busy}} disabled{{end}}>I’ve installed it: run the checks</button></form>
+</div>
+<p class="hint">With the download, on the VPS: <span class="kbd">{{.Commands.Extract}}</span>, then the commands above.</p>
+{{- end}}
+</section>
+{{- end}}
+
+{{- if not .SSHOn}}
+<section class="card cardp" aria-labelledby="ck-t">
+<h2 id="ck-t" class="h2">Checks</h2>
+<p class="hint">Without SSH, the checks cover the configuration, DNS and the public endpoints; the edge itself is skipped.</p>
+<form method="post" action="/edge/check">{{template "csrf" .}}<button class="btn2" type="submit"{{if .Busy}} disabled{{end}}>Run the checks</button></form>
+</section>
+{{- end}}
+
+<section class="card cardp" aria-labelledby="tk-t">
+<h2 id="tk-t" class="h2">Tunnel keys</h2>
+<p class="hint">{{if .SSHOn}}Rotating makes new WireGuard keys for both ends, installs them on the edge and waits for home to reconnect. Hostnames are offline for a few seconds while both ends switch.{{else}}Rotating makes new WireGuard keys for both ends. Home switches at once; you then copy the new tunnel/wg0.conf to the VPS. Hostnames are offline until you do.{{end}}</p>
+{{- if .RotateOpen}}
+<form method="post" action="/edge/rotate" class="note bad">{{template "csrf" .}}
+<div class="fld"><label for="rot">Type <span class="kbd">rotate</span> to confirm</label><input id="rot" class="inp mono" type="text" name="confirm" autocomplete="off" spellcheck="false"></div>
+<div class="actions"><button class="btnd" type="submit"{{if .Busy}} disabled{{end}}>Rotate the keys</button><a class="btn2" href="/edge">Cancel</a></div>
+</form>
+{{- else}}
+<div><a class="btn2" href="/edge?rotate=1">Rotate keys…</a></div>
+{{- end}}
+</section>
+{{- end}}
+</div>{{end}}{{end}}
