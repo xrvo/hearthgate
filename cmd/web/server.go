@@ -81,6 +81,7 @@ type server struct {
 	control monitor.Control
 	opLock  *monitor.OpLock
 	ops     *opsState // P1: the operations runner, the tray and Apply
+	hub     liveHub   // L1: the SSE hub (live.go)
 
 	now     func() time.Time
 	edgeSSH func() bool                 // whether edge.ssh is set; tests replace it
