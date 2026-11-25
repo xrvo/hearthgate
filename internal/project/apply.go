@@ -75,9 +75,16 @@ func (p *Project) Render(cfg *config.Config, st *state.State) (render.Files, err
 // before comparing, so the result is safe to print. Nothing pending is an
 // empty result, not an error.
 func (p *Project) Pending(files render.Files) (Changes, error) {
+	root, err := p.openGenerated(false)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if root != nil {
+		defer root.Close()
+	}
 	var out Changes
 	for _, path := range files.Paths() {
-		old, err := os.ReadFile(filepath.Join(p.Dir, filepath.FromSlash(path)))
+		old, err := p.readProjectFile(root, path)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
@@ -91,29 +98,37 @@ func (p *Project) Pending(files render.Files) (Changes, error) {
 }
 
 // Write stores changed files only, in place, so the bind mounts of running
-// containers keep pointing at the same files. Run as root, it hands them to
-// the owner of the project directory.
+// containers keep pointing at the same files. Every file goes under
+// generated/, through an os.Root, except .env at the top level (confine.go).
+// Run as root, it hands them to the owner of the project directory.
 func (p *Project) Write(files render.Files) error {
-	uid, gid, owned := DirOwner(p.Dir)
+	root, err := p.openGenerated(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, path := range files.Paths() {
 		f := files[path]
-		full := filepath.Join(p.Dir, filepath.FromSlash(path))
-		if old, err := os.ReadFile(full); err == nil && bytes.Equal(old, f.Content) {
+		if old, err := p.readProjectFile(root, path); err == nil && bytes.Equal(old, f.Content) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
+		if path == render.EnvFile {
+			if err := p.writeEnv(f.Content, f.Mode); err != nil {
+				return err
+			}
+			continue
 		}
-		if err := os.WriteFile(full, f.Content, f.Mode); err != nil {
-			return err
+		name, ok := generatedName(path)
+		if !ok {
+			return errOutside(path)
 		}
-		if err := os.Chmod(full, f.Mode); err != nil {
+		if err := writeIn(root, name, f.Content, f.Mode); err != nil {
 			return err
 		}
 	}
-	if owned && uid != 0 && os.Geteuid() == 0 {
-		ChownTree(filepath.Join(p.Dir, "generated"), uid, gid)
-		os.Chown(filepath.Join(p.Dir, render.EnvFile), uid, gid)
+	if uid, gid, owned := DirOwner(p.Dir); owned && uid != 0 && os.Geteuid() == 0 {
+		ChownTree(filepath.Join(p.Dir, GeneratedDir), uid, gid)
+		os.Lchown(filepath.Join(p.Dir, render.EnvFile), uid, gid)
 	}
 	return nil
 }
@@ -135,7 +150,7 @@ func (p *Project) Apply(st *state.State, files render.Files, saveKeys bool, prog
 	}
 	if saveKeys {
 		progress.Emit(Event{Kind: EventStep, Step: StepSave, Title: "Save the new keys"})
-		if err := st.Save(p.StatePath()); err != nil {
+		if err := p.SaveState(st); err != nil {
 			return nil, err
 		}
 	}

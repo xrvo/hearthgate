@@ -28,7 +28,7 @@ func (a *app) cmdDeploy(ctx context.Context, yes bool, wait time.Duration) error
 	if cfg.SSH == "" {
 		return fmt.Errorf("deploy needs edge.ssh, and it is not set.\nSet it in hearthgate.yml, or do the steps yourself: `ctl apply`, then\n  %s", bundleCommand(cfg))
 	}
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return err
 	}

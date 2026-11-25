@@ -132,7 +132,7 @@ func TestInitThenApply(t *testing.T) {
 	if !strings.Contains(out, "Cancelled; nothing was written.") || strings.Contains(out, "error:") {
 		t.Errorf("declining is reported as an error:\n%s", out)
 	}
-	if !strings.Contains(out, "This changes 2 generated files:") || !strings.Contains(out, "  home  2 files.") || strings.Contains(out, "  edge  ") {
+	if !strings.Contains(out, "This changes 1 generated file:") || !strings.Contains(out, "  home  1 file.") || strings.Contains(out, "  edge  ") {
 		t.Errorf("summary does not say which side changes:\n%s", out)
 	}
 	if strings.Contains(read(t, dir, "generated/home/caddy/Caddyfile"), "3000") {
@@ -183,8 +183,12 @@ func TestInitWritesStartingConfig(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "edit hearthgate.yml") {
 		t.Fatalf("first init: code %d\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "generated")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "generated", "state.json")); err == nil {
 		t.Error("first init generated keys before the config was edited")
+	}
+	// The example is generated/hearthgate.yml, behind the top-level link.
+	if target, err := os.Readlink(filepath.Join(dir, "hearthgate.yml")); err != nil || target != "generated/hearthgate.yml" {
+		t.Errorf("hearthgate.yml is not the link to generated/hearthgate.yml: %q, %v", target, err)
 	}
 
 	// The example must be edited first: keys for a made-up VPS are no use.
@@ -200,7 +204,7 @@ func TestInitWritesStartingConfig(t *testing.T) {
 	if strings.Count(out, "line ") != 3 {
 		t.Errorf("message should name exactly the three lines to edit, comments excluded:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "generated")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "generated", "state.json")); err == nil {
 		t.Error("init generated keys for the example's placeholder values")
 	}
 
@@ -589,4 +593,56 @@ func TestFilesDiffer(t *testing.T) {
 			t.Errorf("filesDiffer(%d) = %q, want %q", n, got, want)
 		}
 	}
+}
+
+// Spike S3: hearthgate.yml lives in generated/, behind a top-level link that
+// only ctl makes; -config still names any file, used as given.
+func TestConfigLinkAndFlag(t *testing.T) {
+	t.Run("0.1.x file is moved behind the link", func(t *testing.T) {
+		dir := project(t, testConfig)
+		if code, out := ctl(t, dir, "", "init"); code != 0 {
+			t.Fatalf("init: code %d\n%s", code, out)
+		}
+		if target, err := os.Readlink(filepath.Join(dir, "hearthgate.yml")); err != nil || target != "generated/hearthgate.yml" {
+			t.Errorf("hearthgate.yml is not the link: %q, %v", target, err)
+		}
+		if read(t, dir, "generated/hearthgate.yml") != testConfig {
+			t.Error("generated/hearthgate.yml does not hold the moved file")
+		}
+	})
+	t.Run("a link elsewhere is refused", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "elsewhere.yml"), []byte(testConfig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("elsewhere.yml", filepath.Join(dir, "hearthgate.yml")); err != nil {
+			t.Fatal(err)
+		}
+		code, out := ctl(t, dir, "", "init")
+		if code == 0 || !strings.Contains(out, "is a link to") {
+			t.Errorf("init with a foreign link: code %d\n%s", code, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "generated")); err == nil {
+			t.Error("ctl wrote generated/ despite refusing")
+		}
+	})
+	t.Run("-config is used as given", func(t *testing.T) {
+		dir := t.TempDir()
+		custom := filepath.Join(dir, "custom.yml")
+		if err := os.WriteFile(custom, []byte(testConfig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := ctl(t, dir, "", "init", "-config", custom); code != 0 {
+			t.Fatalf("init -config: code %d\n%s", code, out)
+		}
+		if info, err := os.Lstat(custom); err != nil || !info.Mode().IsRegular() {
+			t.Error("-config file was moved or replaced")
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "hearthgate.yml")); err == nil {
+			t.Error("ctl made a top-level hearthgate.yml although -config was given")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "generated", "state.json")); err != nil {
+			t.Errorf("init -config generated no keys: %v", err)
+		}
+	})
 }

@@ -8,7 +8,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/config"
 	proj "github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/render"
-	"github.com/xrvo/hearthgate/internal/state"
 )
 
 // The checks themselves are in internal/project (check*.go), which returns
@@ -81,7 +80,7 @@ func (a *app) checkConfig(cfg *config.Config) ([]proj.Finding, render.Files) {
 		return proj.Finding{Status: proj.StatusFail, Message: msg, Hints: hints}
 	}
 	out := []proj.Finding{{Status: proj.StatusOK, Message: fmt.Sprintf("%s is valid", a.cfgPath)}}
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return append(out, fail(err.Error())), nil
 	}
@@ -112,7 +111,7 @@ func (a *app) reportConfig(r *reporter, cfg *config.Config) render.Files {
 
 // generated is reportConfig without the report.
 func (a *app) generated(cfg *config.Config) (render.Files, bool) {
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return nil, false
 	}

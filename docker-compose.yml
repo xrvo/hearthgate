@@ -25,7 +25,6 @@ services:
     sysctls:
       net.ipv4.ip_forward: "0"      # nothing is routed between the tunnel and your networks
     environment:
-      HEARTHGATE_CONFIG_HASH: "${HEARTHGATE_CONFIG_HASH:-}"   # restarts the stack when the configuration changes
       # Run as the owner of the generated files, which ctl writes to .env, so
       # the image finds nothing to take ownership of on its read-only mount.
       PUID: "${HEARTHGATE_PUID:-1000}"

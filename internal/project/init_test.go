@@ -94,8 +94,9 @@ func TestInitWritesNothingWhenRenderFails(t *testing.T) {
 	if state.Exists(p.StatePath()) {
 		t.Error("keys were saved although rendering failed")
 	}
-	if _, err := os.Stat(filepath.Join(p.Dir, "generated")); err == nil {
-		t.Error("generated/ was created although rendering failed")
+	// generated/ holds only the config applyTestProject wrote.
+	if entries, _ := os.ReadDir(filepath.Join(p.Dir, "generated")); len(entries) != 1 || entries[0].Name() != ConfigName {
+		t.Errorf("generated/ holds %v although rendering failed", entries)
 	}
 	if got := stepsOf(*events); !slices.Equal(got, []string{StepKeys, StepRender}) {
 		t.Errorf("steps = %v", got)

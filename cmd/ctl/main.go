@@ -60,7 +60,8 @@ func main() {
 
 type app struct {
 	dir     string
-	cfgPath string
+	cfgPath string // the -config path, or the top-level hearthgate.yml for messages
+	cfgSet  bool   // -config was given: read and write cfgPath as is
 	in      *bufio.Reader
 	out     io.Writer
 	errw    io.Writer
@@ -152,8 +153,18 @@ func run(ctx context.Context, args []string, in io.Reader, out, errw io.Writer) 
 		fmt.Fprintf(errw, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if a.cfgPath == "" {
-		a.cfgPath = filepath.Join(a.dir, "hearthgate.yml")
+	a.cfgSet = a.cfgPath != ""
+	if !a.cfgSet {
+		a.cfgPath = filepath.Join(a.dir, proj.ConfigName)
+	}
+	// Put hearthgate.yml in its place, and refuse files the web UI could
+	// have turned into links out of generated/ (spike S3).
+	p := a.project()
+	for _, check := range []func() error{p.SettleConfig, p.CheckKnownHosts} {
+		if err := check(); err != nil {
+			fmt.Fprintf(errw, "error: %v\n", withPermissionHelp(err))
+			return 1
+		}
 	}
 
 	if err := cmd(ctx); err != nil {
@@ -172,10 +183,10 @@ func run(ctx context.Context, args []string, in io.Reader, out, errw io.Writer) 
 // errReported marks a failure whose details were already printed.
 var errReported = errors.New("failed")
 
-func (a *app) statePath() string { return filepath.Join(a.dir, "generated", "state.json") }
+func (a *app) statePath() string { return a.project().StatePath() }
 
 func (a *app) loadConfig() (*config.Config, error) {
-	data, err := os.ReadFile(a.cfgPath)
+	data, err := a.project().ReadConfig()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%s not found: run `ctl init` to create one, then edit it", a.cfgPath)
 	}
@@ -197,7 +208,13 @@ func (a *app) loadConfig() (*config.Config, error) {
 func edgeImages() (render.Images, error) { return proj.EdgeImages() }
 
 // project is the project directory ctl works in, from -dir and -config.
-func (a *app) project() *proj.Project { return &proj.Project{Dir: a.dir, ConfigPath: a.cfgPath} }
+func (a *app) project() *proj.Project {
+	p := &proj.Project{Dir: a.dir}
+	if a.cfgSet {
+		p.ConfigPath = a.cfgPath
+	}
+	return p
+}
 
 func (a *app) renderAll(cfg *config.Config, st *state.State) (render.Files, error) {
 	return a.project().Render(cfg, st)
@@ -349,7 +366,7 @@ func (a *app) scaffold() error {
 }
 
 func (a *app) cmdInit(ctx context.Context) error {
-	if _, err := os.Stat(a.cfgPath); errors.Is(err, fs.ErrNotExist) {
+	if !a.project().HasConfig() {
 		if !a.tty {
 			return a.scaffold()
 		}
@@ -362,7 +379,7 @@ func (a *app) cmdInit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if state.Exists(a.statePath()) {
+	if a.project().HasState() {
 		return a.initStatus(cfg)
 	}
 	files, err := a.project().Init(cfg, nil)
@@ -386,7 +403,7 @@ func (a *app) cmdInit(ctx context.Context) error {
 // initStatus is `init` on a project that is already set up. It changes
 // nothing and says what the user probably wanted instead.
 func (a *app) initStatus(cfg *config.Config) error {
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return err
 	}
@@ -418,7 +435,7 @@ func (a *app) cmdApply(ctx context.Context, yes, noPush bool) error {
 	if err != nil {
 		return err
 	}
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return err
 	}
@@ -430,7 +447,7 @@ func (a *app) cmdRotate(ctx context.Context, yes, noPush bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := state.Load(a.statePath()); err != nil {
+	if _, err := a.project().LoadState(); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "This replaces the WireGuard keys on both sides. The tunnel is down from the")
@@ -494,7 +511,7 @@ func (a *app) cmdPush(ctx context.Context) error {
 	if cfg.SSH == "" {
 		return fmt.Errorf("edge.ssh is not set, so there is nowhere to push to.\nSet it in hearthgate.yml, or install the edge with your own ssh:\n  %s", bundleCommand(cfg))
 	}
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return err
 	}
@@ -523,7 +540,7 @@ func (a *app) cmdBundle(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	st, err := state.Load(a.statePath())
+	st, err := a.project().LoadState()
 	if err != nil {
 		return err
 	}

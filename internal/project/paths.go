@@ -1,0 +1,208 @@
+package project
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/xrvo/hearthgate/internal/state"
+)
+
+// Where the configuration lives (spike S3). hearthgate.yml is
+// generated/hearthgate.yml, the one file of the project the web UI can
+// write. The top-level hearthgate.yml is a relative link to it that only ctl
+// makes, so the file stays where users and the docs expect it.
+const (
+	ConfigName = "hearthgate.yml"
+	// ConfigLink is the only link ctl accepts at the top-level hearthgate.yml.
+	ConfigLink = GeneratedDir + "/" + ConfigName
+	stateName  = "state.json"
+)
+
+// Config returns the path of hearthgate.yml as messages name it: the -config
+// path, or the top-level link.
+func (p *Project) Config() string {
+	if p.ConfigPath == "" {
+		return filepath.Join(p.Dir, ConfigName)
+	}
+	return p.ConfigPath
+}
+
+// ReadConfig reads hearthgate.yml: the -config path as given, or else
+// generated/hearthgate.yml, confined to generated/.
+func (p *Project) ReadConfig() ([]byte, error) {
+	if p.ConfigPath != "" {
+		return os.ReadFile(p.ConfigPath)
+	}
+	return p.ReadGenerated(ConfigName)
+}
+
+// HasConfig reports whether there is a hearthgate.yml to read.
+func (p *Project) HasConfig() bool {
+	if p.ConfigPath != "" {
+		_, err := os.Stat(p.ConfigPath)
+		return err == nil
+	}
+	_, err := p.statGenerated(ConfigName)
+	return err == nil
+}
+
+// WriteConfig stores a new hearthgate.yml, owned like the project directory:
+// the -config path as given, or else generated/hearthgate.yml. It does not
+// make the top-level link: ctl calls SettleConfig for that. It does not check
+// content: write only a document that config.Parse accepts.
+func (p *Project) WriteConfig(content []byte) error {
+	if p.ConfigPath == "" {
+		return p.WriteGenerated(ConfigName, content, 0o644)
+	}
+	if err := os.WriteFile(p.ConfigPath, content, 0o644); err != nil {
+		return err
+	}
+	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
+		os.Lchown(p.ConfigPath, uid, gid)
+	}
+	return nil
+}
+
+// SettleConfig puts hearthgate.yml in its place before ctl runs a command.
+// Only ctl calls it: the web UI can't write the top level. With -config it
+// does nothing. Otherwise the top-level hearthgate.yml must be missing, a
+// regular file, or exactly the link to generated/hearthgate.yml:
+//   - missing, with a generated/hearthgate.yml (the web UI set it up): ctl
+//     makes the link.
+//   - a regular file and no generated/hearthgate.yml (0.1.x): ctl moves it
+//     there and leaves the link.
+//   - a regular file, and generated/hearthgate.yml too (an editor replaced
+//     the link with a file): if they match, or the top-level one is newer,
+//     ctl moves it there and leaves the link; if generated/hearthgate.yml is
+//     newer, ctl refuses and says which is which.
+//   - any other link, or anything else: ctl refuses.
+func (p *Project) SettleConfig() error {
+	if p.ConfigPath != "" {
+		return nil
+	}
+	top := filepath.Join(p.Dir, ConfigName)
+	info, err := os.Lstat(top)
+	topMissing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !topMissing {
+		return err
+	}
+	gen, err := p.ReadGenerated(ConfigName)
+	genMissing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !genMissing {
+		return err
+	}
+	switch {
+	case topMissing && genMissing:
+		return nil
+	case topMissing:
+		return p.linkConfig()
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(top)
+		if err != nil {
+			return err
+		}
+		if filepath.ToSlash(target) != ConfigLink {
+			return fmt.Errorf("%s is a link to %q. ctl accepts it only as a regular file or as the link to %s that ctl makes: remove the link and run ctl again", top, target, ConfigLink)
+		}
+		return nil
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file: remove it and run ctl again", top)
+	}
+
+	data, err := os.ReadFile(top)
+	if err != nil {
+		return err
+	}
+	if !genMissing && !bytes.Equal(data, gen) {
+		genInfo, err := p.statGenerated(ConfigName)
+		if err != nil {
+			return err
+		}
+		if !info.ModTime().After(genInfo.ModTime()) {
+			return fmt.Errorf("%s and %s are both files, and they differ.\n"+
+				"%s is newer: the web UI saves there. %s is older, probably edited by an editor that replaced the link with a file.\n"+
+				"Keep the one you want: copy it to %s, delete %s, and run ctl again", top, ConfigLink, ConfigLink, top, ConfigLink, top)
+		}
+	}
+	if genMissing || !bytes.Equal(data, gen) {
+		if err := p.WriteGenerated(ConfigName, data, info.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+	return p.linkConfig()
+}
+
+// linkConfig replaces the top-level hearthgate.yml with the link to
+// generated/hearthgate.yml in one rename, so there is no moment without it.
+func (p *Project) linkConfig() error {
+	top := filepath.Join(p.Dir, ConfigName)
+	tmp := filepath.Join(p.Dir, "."+ConfigName+".link")
+	os.Remove(tmp)
+	if err := os.Symlink(ConfigLink, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, top); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
+		os.Lchown(top, uid, gid)
+	}
+	return nil
+}
+
+// StatePath returns the path of the saved keys, generated/state.json, as
+// messages name it.
+func (p *Project) StatePath() string { return filepath.Join(p.Dir, GeneratedDir, stateName) }
+
+// HasState reports whether the keys are saved.
+func (p *Project) HasState() bool {
+	_, err := p.statGenerated(stateName)
+	return err == nil
+}
+
+// LoadState reads and checks the saved keys, confined to generated/.
+func (p *Project) LoadState() (*state.State, error) {
+	data, err := p.ReadGenerated(stateName)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, state.NotFound(p.StatePath())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return state.Parse(data, p.StatePath())
+}
+
+// SaveState saves the keys, readable by their owner only.
+func (p *Project) SaveState(st *state.State) error {
+	data, err := st.Encode()
+	if err != nil {
+		return err
+	}
+	return p.WriteGenerated(stateName, data, state.Mode)
+}
+
+// loadStateAt is LoadState for a state file named by its path, confined to
+// its directory.
+func loadStateAt(path string) (*state.State, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, state.NotFound(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile(filepath.Base(path))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, state.NotFound(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return state.Parse(data, path)
+}

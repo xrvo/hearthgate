@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -111,19 +109,13 @@ func withPermissionHelp(err error) error {
 	return err
 }
 
-// pushedPath records the hash of the edge bundle the last successful push
+// edge.pushed (pushedName, in generated/) records the hash of the edge bundle the last successful push
 // installed. It lets ctl say that the edge is behind after a failed push,
 // when the generated files themselves already look up to date.
-func (a *app) pushedPath() string { return filepath.Join(a.dir, "generated", "edge.pushed") }
+const pushedName = "edge.pushed"
 
 func (a *app) markPushed(files render.Files) {
-	path := a.pushedPath()
-	if err := os.WriteFile(path, []byte(files.WithPrefix(render.EdgeDir).Hash()+"\n"), 0o644); err != nil {
-		return
-	}
-	if uid, gid, ok := dirOwner(a.dir); ok && uid != 0 && os.Geteuid() == 0 {
-		os.Chown(path, uid, gid)
-	}
+	a.project().WriteGenerated(pushedName, []byte(files.WithPrefix(render.EdgeDir).Hash()+"\n"), 0o644)
 }
 
 // edgeBehind reports whether ctl is set up to push but has not pushed this
@@ -132,7 +124,7 @@ func (a *app) edgeBehind(cfg *config.Config, files render.Files) bool {
 	if cfg.SSH == "" {
 		return false
 	}
-	data, _ := os.ReadFile(a.pushedPath())
+	data, _ := a.project().ReadGenerated(pushedName)
 	return strings.TrimSpace(string(data)) != files.WithPrefix(render.EdgeDir).Hash()
 }
 
