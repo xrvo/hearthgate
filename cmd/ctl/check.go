@@ -94,7 +94,7 @@ func (a *app) checkConfig(cfg *config.Config) ([]proj.Finding, render.Files) {
 		return append(out, fail(err.Error())), nil
 	}
 	if len(changes) > 0 {
-		return append(out, fail(fmt.Sprintf("generated files do not match hearthgate.yml (%s)", plural(len(changes), "file differs")),
+		return append(out, fail(fmt.Sprintf("generated files do not match hearthgate.yml (%s)", filesDiffer(len(changes))),
 			"preview and apply the difference: "+cmdApply)), nil
 	}
 	return append(out, proj.Finding{Status: proj.StatusOK, Message: "generated files match hearthgate.yml"}), files

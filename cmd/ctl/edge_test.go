@@ -174,7 +174,7 @@ Next:
   FAIL  proxy container is not running
         - start the edge: docker compose run --rm ctl edge up
         - if it stops again, see why: docker compose run --rm ctl edge logs
-  FAIL  the edge is out of date: 4 file differss there from generated/edge (docker-compose.yml, proxy/nginx.conf, tunnel/firewall.sh, tunnel/wg0.conf)
+  FAIL  the edge is out of date: 4 files differ there from generated/edge (docker-compose.yml, proxy/nginx.conf, tunnel/firewall.sh, tunnel/wg0.conf)
         - send it the current configuration: docker compose run --rm ctl push
   ok    tunnel: home is connected, last handshake 42s ago
 
