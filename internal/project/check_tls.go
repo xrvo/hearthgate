@@ -138,3 +138,31 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 	}
 	return f
 }
+
+// AppFailure is the finding for hostname when the gateway completed TLS
+// through addr (EdgeHTTPS) but the app behind it did not answer: status is
+// Caddy's 502 (cannot reach the app) or 504 (the app timed out), or 0 when
+// no HTTP answer came back at all, with err saying why. The hop is HopApp.
+// ctl check sends no requests, so only M5's probe makes it.
+func AppFailure(cfg *config.Config, hostname, addr string, status int, err error) Finding {
+	app := "the app's container"
+	for _, p := range cfg.Publish {
+		if p.Hostname == hostname {
+			app = fmt.Sprintf("%s (port %d)", p.Target.Host, p.Target.Port)
+		}
+	}
+	f := Finding{Hop: HopApp, Hostname: hostname, Status: StatusFail}
+	switch status {
+	case 502:
+		f.Message = fmt.Sprintf("%s: the gateway answered through %s, but cannot reach the app (502)", hostname, addr)
+	case 504:
+		f.Message = fmt.Sprintf("%s: the gateway answered through %s, but the app did not answer it in time (504)", hostname, addr)
+	default:
+		f.Message = fmt.Sprintf("%s: the gateway completed TLS through %s, but no HTTP answer came back: %v", hostname, addr, err)
+	}
+	f.Hints = []string{
+		fmt.Sprintf("check that %s is running and listening: docker compose ps", app),
+		caddyLogs,
+	}
+	return f
+}

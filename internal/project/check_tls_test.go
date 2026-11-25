@@ -189,3 +189,28 @@ func TestCheckTLS(t *testing.T) {
 		t.Errorf("untrusted chain: %+v", f)
 	}
 }
+
+func TestAppFailure(t *testing.T) {
+	cfg := parse(t, "edge: {address: 198.51.100.7}\npublish: {"+host+": photos:2342}\n")
+	addr := EdgeHTTPS(cfg)
+	for _, c := range []struct {
+		status int
+		err    error
+		want   string
+	}{
+		{502, nil, "cannot reach the app (502)"},
+		{504, nil, "did not answer it in time (504)"},
+		{0, io.ErrUnexpectedEOF, "no HTTP answer came back: unexpected EOF"},
+	} {
+		f := AppFailure(cfg, host, addr, c.status, c.err)
+		text := f.Message + "\n" + strings.Join(f.Hints, "\n")
+		if f.Hop != HopApp || f.Status != StatusFail || f.Hostname != host {
+			t.Errorf("%d: %+v", c.status, f)
+		}
+		for _, w := range []string{c.want, host + ": the gateway", "198.51.100.7:443", "photos (port 2342) is running", "docker compose logs caddy"} {
+			if !strings.Contains(text, w) {
+				t.Errorf("%d lacks %q:\n%s", c.status, w, text)
+			}
+		}
+	}
+}
