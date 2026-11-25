@@ -425,8 +425,11 @@ type Reader interface {
 	// from + k×step before to, combining every stored slot that starts in
 	// [T, T+step) as the Metric says. step is a whole number of minutes;
 	// from is used as given, so callers truncate it to the step for stable
-	// buckets. Past DetailRetention only hourly slots exist, so a step under
-	// an hour there leaves points with N 0. It returns nil when step is not
+	// buckets. Past DetailRetention only hourly slots exist, so with a step
+	// under an hour there, only a point whose [T, T+step) holds an hour's
+	// start has data (that whole hour's); the rest have N 0. Callers that
+	// want a smooth line past DetailRetention use a step of an hour or more.
+	// It returns nil when step is not
 	// a positive whole number of minutes, to is not after from, or more than
 	// MaxRangePoints points would come back.
 	Range(s Series, from, to time.Time, step time.Duration) []Point
