@@ -92,7 +92,7 @@ func (a *app) summarize(changes []change) {
 		fmt.Fprintf(a.out, "  edge  %s. The edge restarts when it receives them, and open connections drop for a moment.\n", plural(edge, "file"))
 	}
 	if home > 0 {
-		fmt.Fprintf(a.out, "  home  %s. The gateway restarts on `%s`, and open connections drop for a moment.\n", plural(home, "file"), cmdUp)
+		fmt.Fprintf(a.out, "  home  %s. Home reloads them by itself within a few seconds.\n", plural(home, "file"))
 	}
 }
 

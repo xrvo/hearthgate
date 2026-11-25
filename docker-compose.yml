@@ -29,16 +29,34 @@ services:
       # the image finds nothing to take ownership of on its read-only mount.
       PUID: "${HEARTHGATE_PUID:-1000}"
       PGID: "${HEARTHGATE_PGID:-1000}"
+      # For the watcher's warning when the web UI answers on hearthgate-dmz.
+      HEARTHGATE_DMZ_SUBNET: "${HEARTHGATE_DMZ_SUBNET:-10.210.1.0/24}"
+      HEARTHGATE_DMZ_RANGE: "${HEARTHGATE_DMZ_RANGE:-10.210.1.128/25}"
+      HEARTHGATE_WEB_PORT: "${HEARTHGATE_WEB_PORT:-8484}"
     volumes:
-      - ./generated/home/tunnel:/config/wg_confs:ro   # wg-quick brings up wg0.conf from here
+      # Read as data by the watcher below, never run. Not /config/wg_confs,
+      # where the image's own start-up would hand wg0.conf to wg-quick.
+      - ./generated/home/tunnel:/etc/hearthgate:ro
+      - gateway-status:/run/hearthgate   # the watcher's status file for the web UI; no keys
+    configs:
+      # The image runs these as root: the init script before anything else,
+      # then the watcher as a supervised service. It reloads the firewall and
+      # the tunnel by itself when generated/home/tunnel changes.
+      - source: gateway-init
+        target: /custom-cont-init.d/hearthgate
+        mode: 0755
+      - source: gateway-watch
+        target: /custom-services.d/hearthgate-watch
     networks:
       dmz:
         ipv4_address: "${HEARTHGATE_DMZ_IP:-10.210.1.2}"
       mgmt:
         ipv4_address: "${HEARTHGATE_MGMT_IP:-10.210.2.2}"
     healthcheck:
-      # Healthy once the tunnel is up and the default-deny firewall is loaded.
-      test: ["CMD-SHELL", "ip -o link show wg0 2>/dev/null | grep -q '[<,]UP[,>]' && iptables -S INPUT 2>/dev/null | grep -q -- '-P INPUT DROP'"]
+      # Healthy once the default-deny firewall is loaded, which the init
+      # script does before setup too, so caddy and stream can start. Whether
+      # the tunnel is up is in the status file.
+      test: ["CMD-SHELL", "iptables -S INPUT 2>/dev/null | grep -q -- '-P INPUT DROP'"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -143,5 +161,298 @@ networks:
         - subnet: "${HEARTHGATE_MGMT_SUBNET:-10.210.2.0/24}"
           ip_range: "${HEARTHGATE_MGMT_RANGE:-10.210.2.128/25}"
 
+# The gateway's start-up script and watcher, which the WireGuard image runs as
+# root (see the gateway service). Inline, so they are root-owned, need no file
+# on the host and exist before setup. ($$ is one $ to the shell; compose
+# would substitute a bare one.)
+configs:
+  gateway-init:
+    content: |
+      #!/bin/sh
+      # Hearthgate: before anything else starts, close the firewall (the watcher
+      # replaces this with firewall.rules), and save Docker's default route, which
+      # the image deletes because it finds no tunnel config of its own.
+      ip route show default >/run/hearthgate-default-route
+      printf '*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\nCOMMIT\n' | iptables-restore
+      printf '*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\nCOMMIT\n' | ip6tables-restore 2>/dev/null || true
+  gateway-watch:
+    content: |
+      #!/usr/bin/with-contenv sh
+      # Hearthgate: the gateway's watcher. The image runs it as root, as a
+      # supervised service. It reads three files that ctl and the web UI write to
+      # generated/home/tunnel, and treats them as data only: it never runs a line
+      # of them, so whoever can write there cannot run commands here.
+      #   firewall.rules  the filter table, for iptables-restore
+      #   wg0.conf        the tunnel: Address, MTU and the keys for wg setconf
+      #   agent-ports     the agent ports to probe on the edge
+      # Once wg0.conf and firewall.rules check out, it loads the firewall, then
+      # sets wg0 up with ip and wg; on a change it does the same again. Every 10 s
+      # it writes /run/hearthgate/status for the web UI (formats: numbers only,
+      # never a key), and probes the agent ports every 5 min.
+      set -uf
+      umask 022
+      IN=/etc/hearthgate
+      OUT=/run/hearthgate
+      RUN=/run
+      PATH=/command:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      POLL=2 STATUS_EVERY=10 AGENTS_EVERY=300 RETRY_EVERY=30 DMZ_RECHECK=120 MAX_BYTES=65536 MAX_PORTS=256
+      DMZ_SUBNET=$${HEARTHGATE_DMZ_SUBNET:-10.210.1.0/24}
+      DMZ_RANGE=$${HEARTHGATE_DMZ_RANGE:-10.210.1.128/25}
+      WEB_PORT=$${HEARTHGATE_WEB_PORT:-8484}
+
+      log() { echo "[hearthgate-watch] $$*"; }
+      num() { case $$1 in '' | *[!0-9]*) echo 0 ;; *) echo "$$1" ;; esac; }
+      is_up() { ip link show wg0 >/dev/null 2>&1; }
+
+      # A file from $$IN, capped, and only a regular file that is not a link: a
+      # FIFO or a device must not stall or flood the loop.
+      read_in() {
+      	[ -f "$$IN/$$1" ] && [ ! -L "$$IN/$$1" ] && timeout 5 head -c "$$MAX_BYTES" "$$IN/$$1" 2>/dev/null
+      }
+
+      # The only lines firewall.rules may hold: the filter table, DROP policies
+      # for INPUT and FORWARD, comments, and rules made of these words. Any other
+      # line (another table, another target, -M or --modprobe, which iptables
+      # would run) refuses the whole file.
+      RULE_LINE='(\*filter|:INPUT DROP \[0:0\]|:FORWARD DROP \[0:0\]|:OUTPUT ACCEPT \[0:0\]|COMMIT|#.*|-A (INPUT|OUTPUT)( ! -[io] wg0| -[io] (wg0|lo)| -[sd] [0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?| -p tcp| --dport [0-9]{1,5}| -m conntrack --ctstate ESTABLISHED,RELATED| -j (ACCEPT|DROP))+)?'
+      rules_ok() {
+      	if printf '%s\n' "$$rules" | grep -vxE "$$RULE_LINE" >/dev/null; then return 1; fi
+      	for l in '*filter' ':INPUT DROP [0:0]' ':FORWARD DROP [0:0]' ':OUTPUT ACCEPT [0:0]' COMMIT; do
+      		printf '%s\n' "$$rules" | grep -qxF -- "$$l" || return 1
+      	done
+      }
+      RULES6='*filter
+      :INPUT DROP [0:0]
+      :FORWARD DROP [0:0]
+      :OUTPUT ACCEPT [0:0]
+      -A INPUT -i lo -j ACCEPT
+      COMMIT'
+
+      # Reads wg0.conf on stdin. Prints "address mtu peer" (iface) or the text for
+      # wg setconf (setconf), rebuilt from the values it checked. Any other key
+      # (PreUp, PostUp, DNS, Table, ...), a repeated one or a malformed value
+      # refuses the whole file. Its messages name lines and keys, never values.
+      conf_parse() {
+      	awk -v want="$$1" '
+      	function bad(m) { print "[hearthgate-watch] wg0.conf: " m >"/dev/stderr"; failed = 1; exit 1 }
+      	BEGIN {
+      		key = "^[A-Za-z0-9+/]{43}=$$"
+      		ip = "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/32$$"
+      		ep = "^([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\]):[0-9]{1,5}$$"
+      	}
+      	/^[ \t]*(#.*)?$$/ { next }
+      	$$0 == "[Interface]" { if (sec != "") bad("line " NR ": [Interface] must come first, once"); sec = "i"; next }
+      	$$0 == "[Peer]" { if (sec != "i") bad("line " NR ": one [Peer], after [Interface]"); sec = "p"; next }
+      	{
+      		if ($$0 !~ /^[A-Za-z]+ = [^ \t]+$$/) bad("line " NR " is not \"Key = value\"")
+      		k = sec $$1; v = $$3
+      		if (k in seen) bad("line " NR ": " $$1 " repeats")
+      		seen[k] = 1
+      		if (k == "iAddress" && v ~ ip) a["addr"] = v
+      		else if (k == "iMTU" && v ~ /^[0-9][0-9][0-9][0-9]?$$/) a["mtu"] = v
+      		else if (k == "iPrivateKey" && v ~ key) a["priv"] = v
+      		else if (k == "pPublicKey" && v ~ key) a["pub"] = v
+      		else if (k == "pPresharedKey" && v ~ key) a["psk"] = v
+      		else if (k == "pEndpoint" && v ~ ep) a["ep"] = v
+      		else if (k == "pAllowedIPs" && v ~ ip) a["peer"] = v
+      		else if (k == "pPersistentKeepalive" && v ~ /^[0-9][0-9]?[0-9]?[0-9]?[0-9]?$$/) a["ka"] = v
+      		else bad("line " NR ": " $$1 " is not a key Hearthgate reads there, or its value is malformed")
+      	}
+      	END {
+      		if (failed) exit 1
+      		if (!("addr" in a) || !("priv" in a) || !("pub" in a) || !("peer" in a)) bad("needs Address, PrivateKey, PublicKey and AllowedIPs")
+      		if (!("mtu" in a)) a["mtu"] = 1420
+      		if (want == "iface") { print a["addr"], a["mtu"], a["peer"]; exit 0 }
+      		print "[Interface]"
+      		print "PrivateKey = " a["priv"]
+      		print "[Peer]"
+      		print "PublicKey = " a["pub"]
+      		if ("psk" in a) print "PresharedKey = " a["psk"]
+      		if ("ep" in a) print "Endpoint = " a["ep"]
+      		print "AllowedIPs = " a["peer"]
+      		if ("ka" in a) print "PersistentKeepalive = " a["ka"]
+      	}'
+      }
+
+      # Reads agent-ports on stdin and prints the ports, ascending.
+      ports_parse() {
+      	awk -v max="$$MAX_PORTS" '
+      	/^[ \t]*(#.*)?$$/ { next }
+      	$$0 !~ /^[1-9][0-9]?[0-9]?[0-9]?[0-9]?$$/ || $$0 + 0 > 65535 || ++n > max { exit 1 }
+      	{ print }'
+      }
+
+      restore_route() {
+      	# The image deletes Docker's default route when it starts without a
+      	# tunnel config of its own; the compose file's init script saved it, and
+      	# the endpoint needs it.
+      	if ! ip route show default | grep -q . && [ -s "$$RUN/hearthgate-default-route" ]; then
+      		# shellcheck disable=SC2046
+      		ip route add $$(cat "$$RUN/hearthgate-default-route") && log "restored the default route"
+      	fi
+      }
+
+      bring_up() { # address mtu peer
+      	restore_route
+      	if ip link add wg0 type wireguard &&
+      		printf '%s\n' "$$setconf" | wg setconf wg0 /dev/stdin &&
+      		ip -4 address add "$$1" dev wg0 &&
+      		ip link set wg0 mtu "$$2" up &&
+      		ip -4 route add "$$3" dev wg0; then
+      		applied_iface="$$1 $$2 $$3"
+      		return 0
+      	fi
+      	ip link del wg0 2>/dev/null
+      	return 1
+      }
+
+      # Checks every file before it touches anything, then loads the firewall,
+      # then the tunnel. A bad file, or a firewall that does not load, leaves the
+      # old rules and tunnel as they are.
+      apply() {
+      	rules_ok || { log "firewall.rules has a line Hearthgate does not load; left everything as it is"; return 1; }
+      	iface=$$(printf '%s\n' "$$conf" | conf_parse iface) &&
+      		setconf=$$(printf '%s\n' "$$conf" | conf_parse setconf) ||
+      		{ log "left everything as it is"; return 1; }
+      	if ! printf '%s\n' "$$rules" | iptables-restore; then
+      		log "the firewall did not load; kept the old rules and tunnel"
+      		return 1
+      	fi
+      	printf '%s\n' "$$RULES6" | ip6tables-restore 2>/dev/null
+      	# shellcheck disable=SC2086
+      	if is_up && [ "$$iface" = "$$applied_iface" ]; then
+      		printf '%s\n' "$$setconf" | wg syncconf wg0 /dev/stdin && ip link set wg0 up
+      	else
+      		# Address, MTU or the peer's address changed, or wg0 is not there.
+      		if is_up; then ip link del wg0; fi
+      		applied_iface=""
+      		bring_up $$iface
+      	fi
+      }
+
+      set_ports() {
+      	if p=$$(printf '%s\n' "$$ports_raw" | ports_parse); then
+      		p=$$(printf '%s\n' "$$p" | sort -un)
+      	else
+      		log "agent-ports is malformed; not probing agents"
+      		p=""
+      	fi
+      	e=$${iface##* }
+      	if [ "$${e%/32} $$p" != "$$edge_ip $$probe_ports" ]; then
+      		if [ -n "$$agents_pid" ]; then kill "$$agents_pid" 2>/dev/null; fi
+      		rm -f "$$RUN/hearthgate-agents" "$$RUN/hearthgate-agents.tmp"
+      		edge_ip=$${e%/32} probe_ports=$$p next_agents=0
+      	fi
+      }
+
+      check_agents() { # edge ip, then the ports
+      	edge=$$1 res=""
+      	shift
+      	for p in "$$@"; do
+      		if nc -z -w 3 "$$edge" "$$p" >/dev/null 2>&1; then s=1; else s=0; fi
+      		res="$$res
+      agent_$$p $$s"
+      	done
+      	echo "agents_time $$(date +%s)$$res"
+      }
+
+      write_status() {
+      	hs=0 rx=0 tx=0 link=0 deny=0
+      	if is_up; then
+      		ip -o link show wg0 | grep -q '[<,]UP[,>]' && link=1
+      		# Only the numbers: column 1 is the peer's public key.
+      		hs=$$(num "$$(wg show wg0 latest-handshakes | awk 'NR == 1 { print $$2 }')")
+      		# shellcheck disable=SC2046
+      		set -- $$(wg show wg0 transfer | awk 'NR == 1 { print $$2, $$3 }')
+      		rx=$$(num "$${1:-}") tx=$$(num "$${2:-}")
+      	fi
+      	iptables -S INPUT 2>/dev/null | grep -qxF -- '-P INPUT DROP' && deny=1
+      	{
+      		echo "version 1"
+      		echo "time $$now"
+      		echo "wg0_up $$link"
+      		echo "firewall $$deny"
+      		echo "handshake $$hs"
+      		echo "rx_bytes $$rx"
+      		echo "tx_bytes $$tx"
+      		if [ -s "$$RUN/hearthgate-agents" ]; then cat "$$RUN/hearthgate-agents"; else echo "agents_time 0"; fi
+      	} >"$$OUT/status.tmp" && mv -f "$$OUT/status.tmp" "$$OUT/status"
+      }
+
+      # The web UI should not be reachable from hearthgate-dmz: Caddy, in this
+      # namespace, faces the edge, and the apps there are not trusted with it.
+      # The host's address on the bridge is the first address of the network's
+      # ip_range (Docker 29), or of its subnet (older Docker): try both.
+      dmz_probe() {
+      	case $$DMZ_SUBNET$$DMZ_RANGE in '' | *[!0-9./]*) return ;; esac
+      	case $$WEB_PORT in '' | *[!0-9]*) return ;; esac
+      	for host in $$(printf '%s 1\n%s 0\n' "$$DMZ_SUBNET" "$$DMZ_RANGE" | awk -F'[./ ]' 'NF == 6 { n = (($$1 * 256 + $$2) * 256 + $$3) * 256 + $$4 + $$6; printf "%d.%d.%d.%d\n", int(n / 16777216) % 256, int(n / 65536) % 256, int(n / 256) % 256, n % 256 }' | sort -u); do
+      		if nc -z -w 3 "$$host" "$$WEB_PORT" >/dev/null 2>&1; then
+      			: >"$$RUN/hearthgate-dmz-open"
+      			log "WARNING: the web UI's port answers at $$host:$$WEB_PORT, the host's address on hearthgate-dmz. Caddy and every app on hearthgate-dmz can reach it. Block it on the host with a DOCKER-USER rule: iptables -I DOCKER-USER -s $$DMZ_SUBNET -p tcp -m conntrack --ctorigdstport $$WEB_PORT --ctdir ORIGINAL -j DROP"
+      			return
+      		fi
+      	done
+      }
+
+      # Let the image's own start-up finish first. It finds no config of its own
+      # (this one is not in /config/wg_confs), logs "No valid tunnel config found"
+      # and deletes the default route; this watcher sets wg0 up instead.
+      until s6-rc -a list 2>/dev/null | grep -qx svc-wireguard; do sleep 1; done
+      log "started: the image's \"No valid tunnel config found\" above is expected, this watcher sets up wg0"
+      # /run is not a tmpfs in this image: drop what an earlier start left.
+      rm -f "$$RUN/hearthgate-agents" "$$RUN/hearthgate-agents.tmp" "$$RUN/hearthgate-dmz-open"
+      restore_route
+
+      seen="" applied="" attempted="" attempt_at=0 applied_iface="" iface="" setconf=""
+      next_status=0 next_agents=0 agents_pid="" edge_ip="" probe_ports="" dmz_at="" dmz_left=2
+
+      while :; do
+      	now=$$(date +%s)
+      	# Each file is read once per round, and only what was read and checked
+      	# is loaded: it can change on disk in between.
+      	conf=$$(read_in wg0.conf) rules=$$(read_in firewall.rules) ports_raw=$$(read_in agent-ports)
+      	h=$$(printf '%s\n--\n%s\n--\n%s\n' "$$conf" "$$rules" "$$ports_raw" | sha256sum | cut -c1-64)
+      	# Apply once the files read the same twice in a row (ctl may write in
+      	# place), and bring the tunnel back if it is gone.
+      	if [ -n "$$conf" ] && [ "$$h" = "$$seen" ] && { [ "$$h" != "$$applied" ] || ! is_up; } &&
+      		{ [ "$$h" != "$$attempted" ] || [ $$((now - attempt_at)) -ge $$RETRY_EVERY ]; }; then
+      		attempted=$$h attempt_at=$$now
+      		if apply; then
+      			applied=$$h
+      			log "applied the firewall and tunnel config"
+      			set_ports
+      			[ -n "$$dmz_at" ] || dmz_at=$$now
+      		else
+      			# What is live is now unknown: any later version, even the
+      			# one applied before, gets applied again.
+      			applied=""
+      			log "could not apply the config; retrying in $${RETRY_EVERY}s or on the next change"
+      		fi
+      	fi
+      	seen=$$h
+
+      	if [ "$$now" -ge "$$next_agents" ] && [ -n "$$probe_ports" ] && is_up &&
+      		! { [ -n "$$agents_pid" ] && kill -0 "$$agents_pid" 2>/dev/null; }; then
+      		# shellcheck disable=SC2086
+      		(check_agents "$$edge_ip" $$probe_ports >"$$RUN/hearthgate-agents.tmp" &&
+      			mv -f "$$RUN/hearthgate-agents.tmp" "$$RUN/hearthgate-agents") &
+      		agents_pid=$$! next_agents=$$((now + AGENTS_EVERY))
+      	fi
+      	# Probe the dmz path after the firewall first loads (its replies need
+      	# the conntrack rule), and once more in case the web UI started later.
+      	if [ -n "$$dmz_at" ] && [ "$$dmz_left" -gt 0 ] && [ "$$now" -ge "$$dmz_at" ] && [ ! -e "$$RUN/hearthgate-dmz-open" ]; then
+      		dmz_probe &
+      		dmz_left=$$((dmz_left - 1)) dmz_at=$$((now + DMZ_RECHECK))
+      	fi
+      	# No status file before setup: the web UI reads its absence as that.
+      	if [ -n "$$conf" ] && [ "$$now" -ge "$$next_status" ]; then
+      		write_status
+      		next_status=$$((now + STATUS_EVERY))
+      	fi
+      	sleep $$POLL
+      done
+
 volumes:
   caddy-data:   # certificates and their private keys; these never leave home
+  gateway-status:   # the gateway's tunnel status, for the web UI; no keys

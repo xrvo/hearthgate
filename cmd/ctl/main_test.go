@@ -97,7 +97,7 @@ func TestInitThenApply(t *testing.T) {
 	for _, f := range []string{
 		"generated/state.json", ".env",
 		"generated/home/caddy/Caddyfile", "generated/home/stream/nginx.conf",
-		"generated/home/tunnel/wg0.conf", "generated/home/tunnel/firewall.sh",
+		"generated/home/tunnel/wg0.conf", "generated/home/tunnel/firewall.rules", "generated/home/tunnel/agent-ports",
 		"generated/edge/docker-compose.yml", "generated/edge/proxy/nginx.conf",
 		"generated/edge/tunnel/wg0.conf", "generated/edge/tunnel/firewall.sh",
 	} {
@@ -132,7 +132,7 @@ func TestInitThenApply(t *testing.T) {
 	if !strings.Contains(out, "Cancelled; nothing was written.") || strings.Contains(out, "error:") {
 		t.Errorf("declining is reported as an error:\n%s", out)
 	}
-	if !strings.Contains(out, "This changes 1 generated file:") || !strings.Contains(out, "  home  1 file.") || strings.Contains(out, "  edge  ") {
+	if !strings.Contains(out, "This changes 1 generated file:") || !strings.Contains(out, "  home  1 file. Home reloads them by itself") || strings.Contains(out, "  edge  ") {
 		t.Errorf("summary does not say which side changes:\n%s", out)
 	}
 	if strings.Contains(read(t, dir, "generated/home/caddy/Caddyfile"), "3000") {
