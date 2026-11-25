@@ -494,9 +494,13 @@ func (a *app) applyState(ctx context.Context, cfg *config.Config, st *state.Stat
 			steps = append(steps, manualStep(cfg))
 		}
 	}
-	if touches(changes, render.HomeDir) || touches(changes, render.EnvFile) {
-		steps = append(steps, step{cmdUp, "restart the home gateway with the new files"})
-	} else {
+	switch {
+	case touches(changes, render.EnvFile):
+		// Compose reads .env only on up -d; the generated files reload by themselves.
+		steps = append(steps, step{cmdUp, "restart the home gateway with the new .env"})
+	case touches(changes, render.HomeDir):
+		fmt.Fprintln(a.out, "Home reloads its new files by itself within a few seconds.")
+	default:
 		fmt.Fprintln(a.out, "Nothing changed for the home gateway.")
 	}
 	a.next(append(steps, step{cmdCheck, "verify the result"})...)
