@@ -296,33 +296,17 @@ func (a *app) client(cfg *config.Config) *remote.Client {
 	if keyDir == "" {
 		keyDir = "/ssh"
 	}
-	owner, _, _ := dirOwner(a.dir)
-	return &remote.Client{
-		Target:     cfg.SSH,
-		Port:       cfg.SSHPort,
-		Dir:        cfg.EdgeDir,
-		KnownHosts: filepath.Join(a.dir, "generated", "known_hosts"),
+	return a.project().Client(cfg, proj.KeySource{
 		KeyDir:     keyDir,
 		KeyDirName: os.Getenv("HEARTHGATE_SSH_DIR_HOST"),
 		AgentSock:  os.Getenv("SSH_AUTH_SOCK"),
-		Owner:      owner,
-		Stderr:     a.errw,
-	}
+	}, a.errw)
 }
 
 func (a *app) push(ctx context.Context, cfg *config.Config, files render.Files) error {
-	bundle := files.WithPrefix(render.EdgeDir)
-	fmt.Fprintf(a.out, "Connecting to %s (port %d) ...\n", cfg.SSH, cfg.SSHPort)
 	c := a.client(cfg)
 	defer c.Close()
-	err := c.Push(ctx, bundle, func(line string) {
-		if line == remote.MarkCopied {
-			fmt.Fprintf(a.out, "Copied %s to %s:%s. Starting the edge stack ...\n", plural(len(bundle), "file"), cfg.SSH, cfg.EdgeDir)
-			return
-		}
-		fmt.Fprintf(a.out, "  %s %s\n", a.paint(dim, "edge |"), line)
-	})
-	if err != nil {
+	if err := proj.Push(ctx, c, cfg, files, a.printEdge); err != nil {
 		return fmt.Errorf("the edge was not updated.\n\n%w\n\nTo install the edge with your own ssh setup instead (it may use ~/.ssh/config, jump hosts or a password):\n  %s", err, bundleCommand(cfg))
 	}
 	a.markPushed(files)
@@ -462,11 +446,9 @@ func (a *app) cmdRotate(ctx context.Context, yes, noPush bool) error {
 			return errCancelled
 		}
 	}
-	st, err := state.New()
-	if err != nil {
-		return err
-	}
-	return a.applyState(ctx, cfg, st, true, noPush, true)
+	return proj.Rotate(ctx, a.statePath(), func(ctx context.Context, st *state.State) error {
+		return a.applyState(ctx, cfg, st, true, noPush, true)
+	}, a.printLog)
 }
 
 func (a *app) applyState(ctx context.Context, cfg *config.Config, st *state.State, yes, noPush, saveState bool) error {
@@ -563,7 +545,7 @@ func (a *app) cmdBundle(ctx context.Context) error {
 	if isTerminal(a.out) {
 		return fmt.Errorf("the bundle is a binary archive, and a terminal would corrupt it.\nPipe it to the VPS (note the -T):\n  %s", bundleCommand(cfg))
 	}
-	archive, err := remote.Archive(files.WithPrefix(render.EdgeDir), time.Now())
+	archive, err := proj.Bundle(files, time.Now())
 	if err != nil {
 		return err
 	}
