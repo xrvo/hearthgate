@@ -1,0 +1,572 @@
+// Ticket P1: the operations runner and the progress strip (plan B Decisions
+// "Progress" and "Navigation"; plan A's defaults: one operation at a time,
+// shown on a page that refreshes itself without JS).
+//
+// One operation runs at a time. It holds monitor.OpLock, the lock the edge
+// poll (M6) takes around each SSH use, for as long as it runs, so a poll
+// never interleaves with a push or a restart. A second operation is refused
+// while one runs, never queued.
+//
+// An operation reports through project.Progress. The runner turns its
+// Events into steps across the strip and a capped log, and notifies
+// view.TopicProgress, so the strip at the top of every page (a live region
+// in every view, see withOps) follows it. Without JS, every page refreshes
+// itself while an operation runs, and /ops shows its whole output.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+)
+
+func init() {
+	addRoute("GET", "/ops", (*server).opsPage)
+	addRoute("POST", "/ops/close", (*server).opsClose)
+	views.Register(opsBarView())
+	views.Register(opsPageView())
+}
+
+// Limits on what an operation keeps of its output. Lines from the edge are
+// attacker-controlled text: they are shown escaped and cut to length.
+const (
+	opMaxLines    = 2000 // the oldest lines go first
+	opMaxLineRune = 400  // runes per line
+	// opRefreshSeconds is how often a page refreshes itself without JS
+	// while an operation runs (plan A's self-refreshing progress page).
+	opRefreshSeconds = 3
+)
+
+// errBusy refuses an operation while another runs.
+var errBusy = errors.New("another operation is running")
+
+// Step states, as the strip shows them.
+const (
+	stepWait = "wait"
+	stepRun  = "run"
+	stepDone = "done"
+	stepFail = "fail"
+	stepSkip = "skip"
+)
+
+// opStep is one step of an operation: Key is project.Event.Step, never shown.
+type opStep struct {
+	Key, Title string
+	State      string
+	failed     bool // a check in it failed; it ends as stepFail
+}
+
+// opLine is one line of an operation's output.
+type opLine struct {
+	Step   string
+	Text   string
+	Edge   bool   // from the edge or ssh: hostile text, shown escaped
+	Status string // a finding's status, for its class; "" for other lines
+}
+
+// opSpec describes an operation for opsState.start.
+type opSpec struct {
+	Kind  string   // a short name, for the activity log: "apply", "edge-restart", ...
+	Title string   // while it runs: "Applying 3 changes"
+	Done  string   // when it succeeds: "Applied 3 changes"
+	Steps []opStep // the steps it expects to take, in order; more may appear
+	// Run does the work. It reports through p and returns what to tell the
+	// user. A non-nil error ends the operation as failed, with the error's
+	// text as the result. It must stop when ctx ends.
+	Run func(ctx context.Context, p project.Progress) (opResult, error)
+}
+
+// opResult is what an operation says when it ends.
+type opResult struct {
+	Text string   // one or two sentences
+	Next []string // commands the user runs next, each shown as code
+	Link string   // a page that helps next ("/edge"), or ""
+	// Failed ends the operation as failed even though Run returned no
+	// error, with FailTitle as its heading (checks that failed).
+	Failed    bool
+	FailTitle string
+}
+
+// opRun is one operation, running or finished. Guarded by opsState.mu.
+type opRun struct {
+	ID      string
+	Kind    string
+	Title   string
+	Started time.Time
+	Ended   time.Time // zero while it runs
+	OK      bool
+	Steps   []opStep
+	Lines   []opLine
+	Dropped int // lines dropped from the front
+	Fails   int // failed checks
+	Result  opResult
+	closed  bool // the user closed the strip
+}
+
+// opsState is the server's operations: the runner, the pending changes and
+// Apply's steps. One per server.
+type opsState struct {
+	s    *server
+	lock *monitor.OpLock
+	now  func() time.Time
+	// notify tells the live layer what changed: topics.Notify.
+	notify func(view.Topic)
+	// pending is what Apply applies: P0's source, or hearthgate.yml as saved.
+	pending PendingSource
+	// keys is where the SSH client finds its key: the deploy key in web-data
+	// until P4's SSH setup says otherwise.
+	keys func() project.KeySource
+	// apply holds the steps Apply takes that leave the process; tests
+	// replace them.
+	apply applySteps
+
+	mu  sync.Mutex
+	cur *opRun
+	wg  sync.WaitGroup // running operations, for tests
+}
+
+func newOpsState(s *server) *opsState {
+	o := &opsState{
+		s:      s,
+		lock:   s.opLock,
+		now:    func() time.Time { return s.now() },
+		notify: func(t view.Topic) { topics.Notify(t) },
+		apply:  defaultApplySteps(),
+	}
+	o.keys = func() project.KeySource {
+		if s.state == nil {
+			return project.KeySource{}
+		}
+		return project.KeySource{KeyDir: s.state.Name(), KeyDirName: "the web-data volume"}
+	}
+	if newPendingSource != nil {
+		o.pending = newPendingSource(s)
+	} else {
+		o.pending = savedConfig{s}
+	}
+	return o
+}
+
+// running reports whether an operation is running.
+func (o *opsState) running() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.cur != nil && o.cur.Ended.IsZero()
+}
+
+// start runs spec in the background and returns its id, or errBusy while
+// another operation runs. The operation takes the OpLock before its first
+// step, waiting (and saying so) while the edge poll holds it, and keeps it
+// until it ends. It stops when the server does.
+func (o *opsState) start(spec opSpec) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now()}
+	for _, st := range spec.Steps {
+		st.State, st.failed = stepWait, false
+		run.Steps = append(run.Steps, st)
+	}
+	o.mu.Lock()
+	if o.cur != nil && o.cur.Ended.IsZero() {
+		o.mu.Unlock()
+		return "", errBusy
+	}
+	o.cur = run
+	o.wg.Add(1)
+	o.mu.Unlock()
+	o.notify(view.TopicProgress)
+
+	go func() {
+		defer o.wg.Done()
+		ctx := o.s.ctx
+		p := project.Progress(func(e project.Event) { o.event(run, e) })
+		if !o.lock.TryLock() {
+			p(project.Event{Kind: project.EventLog, Text: "Waiting for the edge poll to finish ..."})
+			if err := o.lock.Lock(ctx); err != nil {
+				o.finish(run, spec, opResult{}, err)
+				return
+			}
+		}
+		defer o.lock.Unlock()
+		res, err := safeRun(ctx, spec.Run, p)
+		o.finish(run, spec, res, err)
+	}()
+	return run.ID, nil
+}
+
+// safeRun calls run, turning a panic into an error: an operation's bug must
+// not take the UI down with it, nor leave the strip spinning.
+func safeRun(ctx context.Context, run func(context.Context, project.Progress) (opResult, error), p project.Progress) (res opResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("internal error: %v", r)
+		}
+	}()
+	return run(ctx, p)
+}
+
+// event records one progress Event. Operations call it in order from one
+// goroutine.
+func (o *opsState) event(run *opRun, e project.Event) {
+	o.mu.Lock()
+	switch e.Kind {
+	case project.EventStep:
+		for i := range run.Steps {
+			if run.Steps[i].State == stepRun {
+				run.Steps[i].State = endState(run.Steps[i], stepDone)
+			}
+		}
+		if i := run.step(e.Step); i >= 0 {
+			run.Steps[i].State = stepRun
+			if e.Title != "" {
+				run.Steps[i].Title = e.Title
+			}
+		} else {
+			run.Steps = append(run.Steps, opStep{Key: e.Step, Title: e.Title, State: stepRun})
+		}
+	case project.EventLog:
+		run.add(opLine{Step: e.Step, Text: e.Text, Edge: e.Edge})
+	case project.EventFinding:
+		if e.Finding != nil {
+			f := *e.Finding
+			if f.Status == project.StatusFail {
+				run.Fails++
+				if i := run.step(e.Step); i >= 0 {
+					run.Steps[i].failed = true
+				}
+			}
+			for _, l := range findingLines(f) {
+				run.add(opLine{Step: e.Step, Text: l, Status: string(f.Status)})
+			}
+		}
+	}
+	o.mu.Unlock()
+	o.notify(view.TopicProgress)
+}
+
+// finish ends run with Run's result.
+func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
+	o.mu.Lock()
+	run.Ended = o.now()
+	run.OK = err == nil && !res.Failed
+	switch {
+	case err != nil:
+		run.Title = spec.Title + ": stopped"
+		res = opResult{Text: sentence(err.Error()), Next: res.Next, Link: res.Link}
+	case res.Failed:
+		run.Title = res.FailTitle
+		if run.Title == "" {
+			run.Title = spec.Title + ": stopped"
+		}
+	default:
+		run.Title = spec.Done
+	}
+	run.Result = res
+	for i := range run.Steps {
+		switch run.Steps[i].State {
+		case stepRun:
+			if err != nil {
+				run.Steps[i].State = stepFail
+			} else {
+				run.Steps[i].State = endState(run.Steps[i], stepDone)
+			}
+		case stepWait:
+			run.Steps[i].State = stepSkip
+		}
+	}
+	title, ok := run.Title, run.OK
+	o.mu.Unlock()
+	o.record(monitor.Event{At: o.now(), Kind: monitor.EventOperation, Operation: spec.Kind, OK: ok, Message: title})
+	o.notify(view.TopicProgress)
+}
+
+// record adds an event to the activity log, once the store (M7) is wired.
+func (o *opsState) record(e monitor.Event) {
+	if rec, ok := o.s.store.(interface{ AddEvent(monitor.Event) }); ok {
+		rec.AddEvent(e)
+	}
+}
+
+func endState(st opStep, ok string) string {
+	if st.failed {
+		return stepFail
+	}
+	return ok
+}
+
+func (r *opRun) step(key string) int {
+	for i, st := range r.Steps {
+		if st.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func (r *opRun) add(l opLine) {
+	l.Text = capLine(l.Text)
+	r.Lines = append(r.Lines, l)
+	if n := len(r.Lines) - opMaxLines; n > 0 {
+		r.Lines = append(r.Lines[:0:0], r.Lines[n:]...)
+		r.Dropped += n
+	}
+}
+
+// capLine keeps one line of printable text within opMaxLineRune runes.
+func capLine(s string) string {
+	s = strings.ToValidUTF8(s, "�")
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\t' || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+	if utf8.RuneCountInString(s) <= opMaxLineRune {
+		return s
+	}
+	return string([]rune(s)[:opMaxLineRune-1]) + "…"
+}
+
+// findingLines prints a Finding as `ctl check` does: the status word, the
+// message, the detail indented, and the hints.
+func findingLines(f project.Finding) []string {
+	word := map[project.Status]string{project.StatusOK: "ok", project.StatusWarn: "warn",
+		project.StatusFail: "FAIL", project.StatusSkip: "skip"}[f.Status]
+	out := []string{fmt.Sprintf("%-5s %s", word, f.Message)}
+	if f.Detail != "" {
+		for _, l := range strings.Split(f.Detail, "\n") {
+			out = append(out, "      "+l)
+		}
+	}
+	for _, h := range f.Hints {
+		out = append(out, "      - "+h)
+	}
+	return out
+}
+
+// sentence ends s with a full stop and starts it with a capital.
+func sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return s
+	}
+	r, n := utf8.DecodeRuneInString(s)
+	s = strings.ToUpper(string(r)) + s[n:]
+	if !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "?") && !strings.HasSuffix(s, "!") {
+		s += "."
+	}
+	return s
+}
+
+// close hides the finished operation id from the strip.
+func (o *opsState) close(id string) {
+	o.mu.Lock()
+	changed := false
+	if o.cur != nil && o.cur.ID == id && !o.cur.Ended.IsZero() && !o.cur.closed {
+		o.cur.closed, changed = true, true
+	}
+	o.mu.Unlock()
+	if changed {
+		o.notify(view.TopicProgress)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// What the templates see
+
+// opsView is the strip, and on /ops the whole output.
+type opsView struct {
+	Show    bool // an operation runs, or ended and is not closed
+	Running bool
+	OK      bool
+	ID      string
+	Title   string
+	Started string // RFC 3339, for view.AttrSince
+	Ago     string // "12 s ago"
+	Steps   []stepView
+	Last    string // the latest line, while it runs
+	Result  opResult
+	Fails   int
+	Lines   []opLine // /ops only
+	Dropped int
+	CSRF    string
+	Back    string // where Close returns to
+}
+
+type stepView struct{ Title, State, Word string }
+
+var stepWords = map[string]string{stepWait: "waiting", stepRun: "running", stepDone: "done", stepFail: "failed", stepSkip: "skipped"}
+
+// view returns the operation as the templates show it. With lines, it
+// includes the whole output (for /ops); a closed operation shows there too.
+func (o *opsState) view(csrf, back string, lines bool) opsView {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	run := o.cur
+	if run == nil || (run.closed && !lines) {
+		return opsView{CSRF: csrf, Back: back}
+	}
+	v := opsView{
+		Show: true, Running: run.Ended.IsZero(), OK: run.OK, ID: run.ID, Title: run.Title,
+		Started: run.Started.UTC().Format(time.RFC3339), Ago: ago(o.now().Sub(run.Started)),
+		Result: run.Result, Fails: run.Fails, CSRF: csrf, Back: back,
+	}
+	for _, st := range run.Steps {
+		v.Steps = append(v.Steps, stepView{Title: st.Title, State: st.State, Word: stepWords[st.State]})
+	}
+	if v.Running && len(run.Lines) > 0 {
+		v.Last = run.Lines[len(run.Lines)-1].Text
+	}
+	if lines {
+		v.Lines = append([]opLine(nil), run.Lines...)
+		v.Dropped = run.Dropped
+	}
+	return v
+}
+
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s ago", max(0, int(d/time.Second)))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%d h ago", int(d/time.Hour))
+}
+
+// opsBar is what the layout shows on every signed-in page: the tray in the
+// top bar and the strip above the page.
+type opsBar struct {
+	Tray    trayView
+	Strip   opsView
+	Refresh int // seconds; non-zero while an operation runs, for <noscript>
+}
+
+// bar returns the layout's opsBar for a page at path back.
+func (o *opsState) bar(csrf, back string) *opsBar {
+	b := &opsBar{Tray: o.tray(), Strip: o.view(csrf, back, false)}
+	if b.Strip.Running {
+		b.Refresh = opRefreshSeconds
+	}
+	return b
+}
+
+// decorate fills the layout's part of p for a signed-in request: the tray,
+// the strip, and, on a page without a live view of its own, the "ops-bar"
+// view, so the strip and the tray update there too.
+func (s *server) decorate(r *http.Request, p *page) {
+	back := ""
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		back = r.URL.Path
+	}
+	p.Ops = s.ops.bar(p.CSRF, back)
+	if p.Live == nil {
+		p.Live = s.liveOn(opsBarViewName, nil)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Live regions
+
+// The ids of P1's regions. Every view carries the first two (withOps).
+const (
+	regionStrip = "ops-strip"
+	regionTray  = "ops-tray"
+	regionLog   = "ops-log"
+
+	opsBarViewName  = "ops-bar" // pages without a view of their own
+	opsPageViewName = "ops"     // /ops
+)
+
+func stripRegion() view.Region[*server] {
+	return view.Region[*server]{ID: regionStrip, On: view.TopicProgress,
+		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+			return s.partial("ops-strip", s.ops.view(in.CSRF, "", false))
+		}}
+}
+
+func trayRegion() view.Region[*server] {
+	return view.Region[*server]{ID: regionTray, On: view.TopicPending | view.TopicProgress,
+		Render: func(_ context.Context, s *server, _ view.Input) (template.HTML, error) {
+			return s.partial("ops-tray", s.ops.tray())
+		}}
+}
+
+func opsBarView() view.View[*server] {
+	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{stripRegion(), trayRegion()}}
+}
+
+func opsPageView() view.View[*server] {
+	return view.View[*server]{Name: opsPageViewName, Regions: []view.Region[*server]{stripRegion(), trayRegion(),
+		{ID: regionLog, On: view.TopicProgress,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				return s.partial("ops-log", s.ops.view(in.CSRF, "", true))
+			}}}}
+}
+
+// withOps returns v with the strip and tray regions added when it lacks
+// them: they are in the layout of every page, so every page's stream
+// carries them. /live applies it to whichever view it serves.
+func withOps(v view.View[*server]) view.View[*server] {
+	regions := append([]view.Region[*server](nil), v.Regions...)
+	for _, r := range []view.Region[*server]{stripRegion(), trayRegion()} {
+		if _, ok := v.Region(r.ID); !ok {
+			regions = append(regions, r)
+		}
+	}
+	v.Regions = regions
+	return v
+}
+
+// partial renders one shared template (templates/partials/) to HTML.
+func (s *server) partial(name string, data any) (template.HTML, error) {
+	t := s.pages["message"] // every page's set holds the partials
+	if t == nil {
+		return "", errors.New("no templates")
+	}
+	var b strings.Builder
+	if err := t.ExecuteTemplate(&b, name, data); err != nil {
+		return "", err
+	}
+	return template.HTML(b.String()), nil
+}
+
+// ---------------------------------------------------------------------------
+// Pages
+
+// opsPage is /ops: the operation's whole output, the no-JS progress page.
+func (s *server) opsPage(w http.ResponseWriter, r *http.Request) {
+	sess := mustSession(r)
+	s.render(w, r, http.StatusOK, "ops", page{Title: "Progress", Live: s.liveOn(opsPageViewName, nil),
+		Data: s.ops.view(sess.csrf, "/ops", true)})
+}
+
+// opsClose hides a finished operation from the strip and goes back to the
+// page the form was on, when that is a page of this UI.
+func (s *server) opsClose(w http.ResponseWriter, r *http.Request) {
+	s.ops.close(r.PostFormValue("id"))
+	http.Redirect(w, r, s.backTo(r.PostFormValue("back")), http.StatusSeeOther)
+}
+
+// backTo returns path when it is exactly one of this UI's GET routes, and
+// "/" otherwise: a form's "back" field never sends anyone elsewhere.
+func (s *server) backTo(path string) string {
+	if _, ok := s.table[path]["GET"]; ok && routePath.MatchString(path) && !strings.HasPrefix(path, "/static/") {
+		return path
+	}
+	return "/"
+}

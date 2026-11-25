@@ -1,0 +1,59 @@
+{{/* Ticket P1: the progress strip, the pending-changes tray and an
+operation's output (plan B Decisions "Progress" and "Navigation"). Each
+define is the inner HTML of a live region (cmd/web/ops.go), rendered by the
+page and by the live layer alike. No inline script or style. */}}
+
+{{/* ops-strip: the operation at the top of every page; empty when there is
+none. Data: opsView. */}}
+{{define "ops-strip"}}{{if .Show}}<section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}" aria-live="polite" aria-labelledby="op-title">
+<div class="op-head">
+<span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else}}Stopped{{end}}</span>
+<div class="op-what"><h2 id="op-title">{{.Title}}</h2>
+<p class="small muted">Started <span data-since="{{.Started}}">{{.Ago}}</span></p></div>
+<a class="btnq" href="/ops">Show the output</a>
+{{- if not .Running}}
+<form method="post" action="/ops/close"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">{{if .Back}}<input type="hidden" name="back" value="{{.Back}}">{{end}}<button class="btnq" type="submit">Close</button></form>
+{{- end}}
+</div>
+<ol class="steps">
+{{- range .Steps}}
+<li class="stp {{.State}}"><span class="sl">{{.Title}}</span> <span class="sr">{{.Word}}</span></li>
+{{- end}}
+</ol>
+{{- if .Last}}
+<p class="op-last mono small">{{.Last}}</p>
+{{- end}}
+{{- if not .Running}}{{template "ops-result" .Result}}{{end}}
+</section>{{end}}{{end}}
+
+{{/* ops-result: what an ended operation says. Data: opResult. */}}
+{{define "ops-result"}}
+{{- if .Text}}
+<p class="op-result">{{.Text}}</p>
+{{- end}}
+{{- if .Next}}
+<p class="op-next">Run {{range $i, $c := .Next}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+{{- end}}
+{{- if eq .Link "/edge"}}
+<p><a href="/edge">Go to the Edge page</a></p>
+{{- end}}
+{{- end}}
+
+{{/* ops-tray: the pending-changes tray in the top bar; empty when nothing
+is pending. Data: trayView. */}}
+{{define "ops-tray"}}{{if .Count}}<a class="btn2" href="/review">{{.Text}} <span class="pill p-acc">Review</span></a>{{end}}{{end}}
+
+{{/* ops-log: an operation's whole output, on /ops. Data: opsView with
+Lines. Lines from the edge are hostile text: escaped here, never parsed. */}}
+{{define "ops-log"}}{{if .Show}}
+{{- if .Dropped}}
+<p class="small muted">{{.Dropped}} earlier lines are not kept.</p>
+{{- end}}
+<pre class="term">
+{{- range .Lines}}
+<span class="ln{{if .Edge}} edge{{end}}{{if .Status}} st-{{.Status}}{{end}}">{{if .Edge}}edge | {{end}}{{.Text}}</span>{{"\n"}}
+{{- end}}
+</pre>
+{{- else}}
+<p>No operation has run since Hearthgate started.</p>
+{{- end}}{{end}}

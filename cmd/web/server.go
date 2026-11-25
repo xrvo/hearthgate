@@ -80,6 +80,7 @@ type server struct {
 	store   monitor.Reader
 	control monitor.Control
 	opLock  *monitor.OpLock
+	ops     *opsState // P1: the operations runner, the tray and Apply
 
 	now     func() time.Time
 	edgeSSH func() bool                 // whether edge.ssh is set; tests replace it
@@ -123,6 +124,7 @@ func newServer(st Startup) (*server, error) {
 		ends:   &sessionEnds,
 	}
 	s.edgeSSH = s.readEdgeSSH
+	s.ops = newOpsState(s)
 	s.sessions = newSessionStore(func() time.Time { return s.now() }, s.passwordStamp)
 
 	var err error
@@ -436,6 +438,7 @@ func (s *server) live(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such view", http.StatusNotFound)
 		return
 	}
+	v = withOps(v) // P1: every page shows the strip and the tray
 	if serveLive == nil {
 		http.Error(w, "live updates are not available", http.StatusNotFound)
 		return
@@ -485,9 +488,10 @@ type page struct {
 	Live *liveMain
 	Data any // the page's own data, for its "content" template
 
-	CSRF     string // the session's token; {{template "csrf" .}} writes the hidden field
-	SignedIn bool   // a session: show the navigation and load app.js
-	SSH      bool   // edge.ssh is set
+	CSRF     string  // the session's token; {{template "csrf" .}} writes the hidden field
+	SignedIn bool    // a session: show the navigation and load app.js
+	SSH      bool    // edge.ssh is set
+	Ops      *opsBar // P1: the pending tray and the progress strip
 }
 
 type navItem struct{ Key, Label, Path string }
@@ -596,6 +600,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 	}
 	if sess, ok := sessionOf(r); ok {
 		p.CSRF, p.SignedIn, p.SSH = sess.csrf, true, s.edgeSSH()
+		s.decorate(r, &p)
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {
