@@ -582,3 +582,11 @@ func TestParseProbe(t *testing.T) {
 		t.Errorf("parseProbe = %v", got)
 	}
 }
+
+func TestFilesDiffer(t *testing.T) {
+	for n, want := range map[int]string{1: "1 file differs", 2: "2 files differ", 4: "4 files differ"} {
+		if got := filesDiffer(n); got != want {
+			t.Errorf("filesDiffer(%d) = %q, want %q", n, got, want)
+		}
+	}
+}

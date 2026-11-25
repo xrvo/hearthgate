@@ -112,3 +112,11 @@ func (a *app) printChanges(changes []change) {
 	}
 	fmt.Fprintln(a.out)
 }
+
+// filesDiffer says how many files differ: "1 file differs", "2 files differ".
+func filesDiffer(n int) string {
+	if n == 1 {
+		return "1 file differs"
+	}
+	return fmt.Sprintf("%d files differ", n)
+}

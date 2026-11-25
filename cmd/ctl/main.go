@@ -401,7 +401,7 @@ func (a *app) initStatus(cfg *config.Config) error {
 	fmt.Fprintln(a.out, "Already set up: the keys and generated files are in place, so init changed nothing.")
 	switch {
 	case len(changes) > 0:
-		fmt.Fprintf(a.out, "hearthgate.yml has changed since they were generated (%s).\n", plural(len(changes), "file differs"))
+		fmt.Fprintf(a.out, "hearthgate.yml has changed since they were generated (%s).\n", filesDiffer(len(changes)))
 		a.next(step{cmdApply, "preview and apply the change"})
 	case a.edgeBehind(cfg, files):
 		fmt.Fprintln(a.out, "ctl has not pushed this configuration to the edge yet.")

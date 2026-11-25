@@ -168,7 +168,7 @@ func (a *app) reportEdge(ctx context.Context, r *reporter, cfg *config.Config, b
 	case bundle == nil:
 		r.skip("cannot compare the edge with home until the generated files match hearthgate.yml")
 	case len(differ) > 0:
-		r.fail("the edge is out of date: %s there from generated/edge (%s)", plural(len(differ), "file differs"), strings.Join(differ, ", "))
+		r.fail("the edge is out of date: %s there from generated/edge (%s)", filesDiffer(len(differ)), strings.Join(differ, ", "))
 		r.hint("send it the current configuration: " + pushCommand)
 	default:
 		r.ok("the edge has the configuration generated at home")
