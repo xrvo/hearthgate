@@ -1,0 +1,7 @@
+{{/* Ticket P1: /ops, an operation's whole output. The strip above it (the
+layout's) shows the steps; without JS this page refreshes itself while the
+operation runs (plan A's progress page). Data: opsView with Lines. */}}
+{{define "content"}}<div class="pagecol">
+<h1 class="h1">Output</h1>
+<div id="ops-log" data-live>{{template "ops-log" .Data}}</div>
+</div>{{end}}

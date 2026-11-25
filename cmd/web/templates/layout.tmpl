@@ -11,11 +11,17 @@ TestTemplatesHaveNoInlineScriptOrStyle enforces plan B's CSP rule. */}}
 {{- if .SignedIn}}
 <script src="/static/app.js" defer></script>
 {{- end}}
+{{- with .Ops}}{{if .Refresh}}
+<noscript><meta http-equiv="refresh" content="{{.Refresh}}"></noscript>
+{{- end}}{{end}}
 {{block "head" .}}{{end}}
 </head>
 <body>
 {{if .SignedIn}}{{template "nav" .}}{{end}}
 <main id="main"{{with .Live}} data-live-view="{{.View}}" data-live-query="{{.Query}}"{{end}}>
+{{- with .Ops}}
+<div id="ops-strip" data-live>{{template "ops-strip" .Strip}}</div>
+{{- end}}
 {{template "content" .}}
 </main>
 </body>
@@ -31,7 +37,7 @@ TestTemplatesHaveNoInlineScriptOrStyle enforces plan B's CSP rule. */}}
 {{- end}}
 </ul>
 </nav>
-{{/* P1 adds the pending-changes tray here. */}}
+{{with .Ops}}<div id="ops-tray" class="tray" data-live>{{template "ops-tray" .Tray}}</div>{{end}}
 <form class="signout" method="post" action="/logout">{{template "csrf" .}}<button type="submit">Sign out</button></form>
 </header>
 {{end}}

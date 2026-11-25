@@ -1,0 +1,76 @@
+{{/* Ticket P1: Review, opened from the pending-changes tray. Data:
+reviewData. The diffs come redacted from internal/project (no keys). */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">Review changes</h1>
+<p class="ink2">What applying hearthgate.yml changes. Home reloads its files by itself; {{if .SSH}}the edge gets its new files over SSH{{else}}changed edge files are for you to copy to the VPS{{end}}.</p></div>
+{{- if .Moved}}
+<p class="notice warn" role="alert">The changes moved since you opened this page, so nothing was applied. Here they are as they stand now.</p>
+{{- end}}
+{{- if .Err}}
+<div class="card cardp"><p>{{.Err}}</p></div>
+{{- else}}
+{{- if .Edits}}
+<section class="card cardp">
+<h2 class="h2">Saved, not applied yet</h2>
+<ul>
+{{- range .Edits}}
+<li>{{.Title}}</li>
+{{- end}}
+</ul>
+</section>
+{{- end}}
+{{- if .EnvDiffers}}
+<section class="card cardp notice warn">
+<h2 class="h2">The project's .env</h2>
+<p>The settings in .env change too, and only <code>ctl</code> writes that file. Run <code>docker compose run --rm ctl apply</code>, then <code>docker compose up -d</code>.</p>
+</section>
+{{- end}}
+{{- if .Nothing}}
+<div class="card cardp"><p>Nothing to apply: the generated files match hearthgate.yml.</p></div>
+{{- else}}
+<div class="review-sides">
+<section class="card cardp side-home">
+<h2 class="trust">Home</h2>
+{{- range .Home}}
+<p class="small"><span class="mono">{{.Path}}</span> <span class="mono muted">+{{.Added}} −{{.Removed}}</span></p>
+{{- else}}
+<p class="small muted">No change at home.</p>
+{{- end}}
+{{- if .Home}}
+<p class="hint">The home gateway reloads these by itself.</p>
+{{- end}}
+</section>
+<section class="card cardp side-edge">
+<h2 class="trust">Edge</h2>
+{{- range .Edge}}
+<p class="small"><span class="mono">{{.Path}}</span> <span class="mono muted">+{{.Added}} −{{.Removed}}</span></p>
+{{- else}}
+<p class="small muted">No change on the edge.</p>
+{{- end}}
+{{- if .Edge}}
+<p class="hint">{{if .SSH}}Applying installs them on the VPS over SSH and restarts the edge stack.{{else}}SSH access is off: after applying, copy them to the VPS from the Edge page.{{end}}</p>
+{{- end}}
+</section>
+</div>
+{{- range .Home}}{{template "review-file" .}}{{end}}
+{{- range .Edge}}{{template "review-file" .}}{{end}}
+<p class="hint">Keys and other secrets are redacted in this preview.</p>
+{{- if .Busy}}
+<p class="notice">An operation is running. Apply once it has finished.</p>
+{{- else}}
+<form method="post" action="/apply"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="hash" value="{{.Hash}}"><button class="btn" type="submit">Apply</button></form>
+{{- end}}
+{{- end}}
+{{- end}}
+</div>{{end}}{{end}}
+
+{{define "review-file"}}
+<details class="file">
+<summary class="fileh"><span class="mono small">{{.Path}}</span></summary>
+<pre class="diff">
+{{- range .Lines}}
+<span class="dl {{.Class}}">{{.Text}}</span>{{"\n"}}
+{{- end}}
+</pre>
+</details>
+{{- end}}
