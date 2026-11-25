@@ -1,0 +1,614 @@
+// Ticket W2: auth.go. Plan A step 2 and its defaults: one account whose
+// password is a PBKDF2 hash in web-data, in-memory sessions, a global
+// backoff on wrong passwords and setup codes, and CSRF tokens.
+//
+// Sessions: a 256-bit random token in the cookie __Host-hg (Secure,
+// HttpOnly, SameSite=Strict, Path=/); 1 h idle and 12 h absolute timeouts.
+// The server keeps only the token's SHA-256, which is also the session's
+// view.SessionID, so nothing it hands the live layer is a credential. Each
+// session remembers a stamp of the password file it was made under; when the
+// file changes or goes (a password change here, `web reset-password` from
+// another process), every session with an older stamp has ended.
+//
+// Every session that ends is reported on s.ends after it is gone: sign-out
+// (EndLogout), a password change or reset (EndPasswordChanged) and the
+// timeouts (EndExpired), which the sweep notices even for a session that
+// makes no requests.
+package main
+
+import (
+	"context"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+)
+
+const (
+	cookieName = "__Host-hg"
+	// csrfField is the hidden form field that carries the session's CSRF
+	// token on every POST.
+	csrfField = "csrf"
+
+	sessionIdle = time.Hour
+	sessionMax  = 12 * time.Hour
+	// sweepEvery is how often the sweep looks for sessions that have timed
+	// out or whose password changed under them, so their streams end.
+	sweepEvery = 30 * time.Second
+
+	minPasswordRunes = 12
+	maxPasswordBytes = 1024
+)
+
+// pbkdf2Iterations is plan A decision 13's cost. The hash records its own
+// count, so tests may lower this.
+var pbkdf2Iterations = 600_000
+
+// ---------------------------------------------------------------------------
+// Password hashes
+
+// A hash file is one line: pbkdf2-sha256$<iterations>$<salt>$<key>, the salt
+// (16 bytes) and the key (32 bytes) in unpadded standard base64.
+const hashScheme = "pbkdf2-sha256"
+
+var (
+	b64        = base64.RawStdEncoding
+	hashFormat = regexp.MustCompile(`^pbkdf2-sha256\$([1-9][0-9]{0,7})\$([A-Za-z0-9+/]{22})\$([A-Za-z0-9+/]{43})\n?$`)
+)
+
+// hashPassword returns the hash file's content for pw.
+func hashPassword(pw string) ([]byte, error) {
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	key, err := pbkdf2.Key(sha256.New, pw, salt, pbkdf2Iterations, 32)
+	if err != nil {
+		return nil, err
+	}
+	return fmt.Appendf(nil, "%s$%d$%s$%s\n", hashScheme, pbkdf2Iterations, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
+}
+
+// checkPassword reports whether pw matches the hash file's content. Anything
+// not in hashPassword's exact format matches nothing.
+func checkPassword(stored []byte, pw string) bool {
+	m := hashFormat.FindSubmatch(stored)
+	if m == nil {
+		return false
+	}
+	iter, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		return false
+	}
+	salt, err1 := b64.DecodeString(string(m[2]))
+	want, err2 := b64.DecodeString(string(m[3]))
+	if err1 != nil || err2 != nil || len(salt) != 16 || len(want) != 32 {
+		return false
+	}
+	got, err := pbkdf2.Key(sha256.New, pw, salt, iter, 32)
+	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// passwordProblem says what is wrong with a new password, or "".
+func passwordProblem(pw, again string) string {
+	switch {
+	case !utf8.ValidString(pw) || len(pw) > maxPasswordBytes:
+		return "That password can't be used. Use at most 1024 bytes of text."
+	case utf8.RuneCountInString(pw) < minPasswordRunes:
+		return fmt.Sprintf("Use at least %d characters for the password.", minPasswordRunes)
+	case subtle.ConstantTimeCompare([]byte(pw), []byte(again)) != 1:
+		return "The two passwords are different."
+	}
+	return ""
+}
+
+// readPassword returns the hash file's content; ok is false without one.
+func (s *server) readPassword() (data []byte, ok bool) {
+	f, err := s.state.Open(filePassword)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err = io.ReadAll(io.LimitReader(f, 4096))
+	return data, err == nil && len(data) > 0
+}
+
+// passwordStamp identifies the current password file. ok is false without
+// one: then no session is valid.
+func (s *server) passwordStamp() (stamp [32]byte, ok bool) {
+	data, ok := s.readPassword()
+	if !ok {
+		return stamp, false
+	}
+	return sha256.Sum256(data), true
+}
+
+// savePassword replaces the hash file atomically, mode 0600.
+func (s *server) savePassword(hash []byte) error {
+	return writeFileAtomic(s.state, filePassword, hash, 0o600)
+}
+
+func (s *server) claimOpen() bool { return s.code != nil && s.code.Open() }
+
+// ---------------------------------------------------------------------------
+// Backoff
+
+// backoff is the global limit on wrong passwords and setup codes (plan A
+// decision 12): a few free tries, then a wait that doubles with each wrong
+// one up to a minute, during which nothing is checked. Failures are
+// forgotten after a quiet quarter of an hour or a success. Global, not per
+// client: an attacker can make the owner wait, but not guess faster.
+type backoff struct {
+	failures int
+	last     time.Time // the last failure
+	until    time.Time // no checks before this
+}
+
+const (
+	freeFailures = 3
+	maxWait      = time.Minute
+	forgetAfter  = 15 * time.Minute
+)
+
+// wait returns how long checks are still refused.
+func (b *backoff) wait(now time.Time) time.Duration {
+	if now.Before(b.until) {
+		return b.until.Sub(now)
+	}
+	return 0
+}
+
+func (b *backoff) fail(now time.Time) {
+	if now.Sub(b.last) > forgetAfter {
+		b.failures = 0
+	}
+	b.failures++
+	b.last = now
+	if n := b.failures - freeFailures; n > 0 {
+		d := maxWait
+		if n <= 6 {
+			d = min(time.Second<<(n-1), maxWait)
+		}
+		b.until = now.Add(d)
+	}
+}
+
+func (b *backoff) succeed() { *b = backoff{} }
+
+// tooMany answers a check refused by the backoff. Callers hold s.authMu.
+func (s *server) tooMany(w http.ResponseWriter, r *http.Request, d time.Duration, form string, f authForm) {
+	secs := int((d + time.Second - 1) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	f.Error = fmt.Sprintf("Too many wrong attempts. Wait %d seconds, then try again.", secs)
+	s.renderForm(w, r, http.StatusTooManyRequests, form, f)
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+
+type session struct {
+	id      view.SessionID // hex SHA-256 of the cookie's token
+	csrf    string
+	created time.Time
+	seen    time.Time // the last request, not counting /live
+	stamp   [32]byte  // passwordStamp when the session was made
+}
+
+type ended struct {
+	id  view.SessionID
+	why view.EndReason
+}
+
+// sessionStore holds the sessions. Its methods return the sessions they
+// removed; the caller reports them with endAll, outside the store's lock.
+type sessionStore struct {
+	mu    sync.Mutex
+	now   func() time.Time
+	stamp func() ([32]byte, bool) // read under mu, so a change and a check can't interleave
+	m     map[view.SessionID]*session
+}
+
+func newSessionStore(now func() time.Time, stamp func() ([32]byte, bool)) *sessionStore {
+	return &sessionStore{now: now, stamp: stamp, m: map[view.SessionID]*session{}}
+}
+
+var tokenFormat = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+func randomToken() string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func idOf(token string) view.SessionID {
+	sum := sha256.Sum256([]byte(token))
+	return view.SessionID(hex.EncodeToString(sum[:]))
+}
+
+// create starts a session under the current password and returns its token.
+func (st *sessionStore) create() (token string, sess session, err error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	stamp, ok := st.stamp()
+	if !ok {
+		return "", session{}, errors.New("no password is set")
+	}
+	token = randomToken()
+	now := st.now()
+	p := &session{id: idOf(token), csrf: randomToken(), created: now, seen: now, stamp: stamp}
+	st.m[p.id] = p
+	return token, *p, nil
+}
+
+// endReason says why p has ended by now, or 0 if it hasn't. Holds st.mu.
+func (st *sessionStore) endReason(p *session, now time.Time, stamp [32]byte, stampOK bool) view.EndReason {
+	switch {
+	case !stampOK || p.stamp != stamp:
+		return view.EndPasswordChanged
+	case now.Sub(p.created) >= sessionMax || now.Sub(p.seen) >= sessionIdle:
+		return view.EndExpired
+	}
+	return 0
+}
+
+// get returns the session for token. touch counts the request as activity.
+func (st *sessionStore) get(token string, touch bool) (session, []ended, bool) {
+	if !tokenFormat.MatchString(token) {
+		return session{}, nil, false
+	}
+	id := idOf(token)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	p := st.m[id]
+	if p == nil {
+		return session{}, nil, false
+	}
+	now := st.now()
+	stamp, ok := st.stamp()
+	if why := st.endReason(p, now, stamp, ok); why != 0 {
+		delete(st.m, id)
+		return session{}, []ended{{id, why}}, false
+	}
+	if touch {
+		p.seen = now
+	}
+	return *p, nil, true
+}
+
+// alive reports whether id is a session that hasn't ended.
+func (st *sessionStore) alive(id view.SessionID) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	p := st.m[id]
+	if p == nil {
+		return false
+	}
+	stamp, ok := st.stamp()
+	return st.endReason(p, st.now(), stamp, ok) == 0
+}
+
+// remove ends id, if it is a session.
+func (st *sessionStore) remove(id view.SessionID) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	_, ok := st.m[id]
+	delete(st.m, id)
+	return ok
+}
+
+// sweep removes every session that has ended.
+func (st *sessionStore) sweep() []ended {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := st.now()
+	stamp, ok := st.stamp()
+	var out []ended
+	for id, p := range st.m {
+		if why := st.endReason(p, now, stamp, ok); why != 0 {
+			delete(st.m, id)
+			out = append(out, ended{id, why})
+		}
+	}
+	return out
+}
+
+// replacePassword runs write, which saves a new password, and then moves
+// the session keep (none when "") to the new password and removes every
+// other one. Nothing can check a session in between.
+func (st *sessionStore) replacePassword(keep view.SessionID, write func() error) ([]ended, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if err := write(); err != nil {
+		return nil, err
+	}
+	stamp, _ := st.stamp()
+	var out []ended
+	for id, p := range st.m {
+		if id == keep {
+			p.stamp = stamp
+			continue
+		}
+		delete(st.m, id)
+		out = append(out, ended{id, view.EndPasswordChanged})
+	}
+	return out, nil
+}
+
+// endAll reports sessions that have ended, in a fixed order.
+func (s *server) endAll(list []ended) {
+	slices.SortFunc(list, func(a, b ended) int { return strings.Compare(string(a.id), string(b.id)) })
+	for _, e := range list {
+		s.ends.End(e.id, e.why)
+	}
+}
+
+// sweepLoop runs the sweep until ctx ends.
+func (s *server) sweepLoop(ctx context.Context) {
+	t := time.NewTicker(sweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.endAll(s.sessions.sweep())
+		}
+	}
+}
+
+type sessionKey struct{}
+
+// authenticate returns the request's session. touch counts the request as
+// activity for the idle timeout.
+func (s *server) authenticate(r *http.Request, touch bool) (session, bool) {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return session{}, false
+	}
+	sess, gone, ok := s.sessions.get(c.Value, touch)
+	s.endAll(gone)
+	return sess, ok
+}
+
+// sessionOf returns the session ServeHTTP found for r.
+func sessionOf(r *http.Request) (session, bool) {
+	sess, ok := r.Context().Value(sessionKey{}).(session)
+	return sess, ok
+}
+
+// mustSession is sessionOf for a route that needs a session.
+func mustSession(r *http.Request) session {
+	sess, ok := sessionOf(r)
+	if !ok {
+		panic("web: no session on a signed-in route")
+	}
+	return sess
+}
+
+// secretEqual compares a submitted secret with the expected one in constant
+// time; an empty expected value matches nothing.
+func secretEqual(got, want string) bool {
+	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func setCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/",
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+}
+
+func clearCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+}
+
+// signIn starts a session for w, ending the one r came with, if any.
+func (s *server) signIn(w http.ResponseWriter, r *http.Request) error {
+	if old, ok := s.authenticate(r, false); ok && s.sessions.remove(old.id) {
+		s.endAll([]ended{{old.id, view.EndLogout}})
+	}
+	token, _, err := s.sessions.create()
+	if err != nil {
+		return err
+	}
+	setCookie(w, token)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Pages: claim, sign in, sign out, change password
+
+// authForm is the data of the claim, sign-in and password forms.
+type authForm struct {
+	Error  string
+	Done   bool // the password was changed
+	MinLen int
+}
+
+func (s *server) renderForm(w http.ResponseWriter, r *http.Request, status int, name string, f authForm) {
+	f.MinLen = minPasswordRunes
+	p := page{Data: f}
+	switch name {
+	case "claim":
+		p.Title = "Choose a password"
+	case "signin":
+		p.Title = "Sign in"
+	case "password":
+		p.Title, p.Nav = "Change the password", "settings"
+	}
+	s.render(w, r, status, name, p)
+}
+
+func (s *server) claimPage(w http.ResponseWriter, r *http.Request) {
+	if !s.claimOpen() {
+		s.toSignedInOr(w, r, "/login")
+		return
+	}
+	s.renderForm(w, r, http.StatusOK, "claim", authForm{})
+}
+
+// toSignedInOr sends a signed-in browser to / and others to path.
+func (s *server) toSignedInOr(w http.ResponseWriter, r *http.Request, path string) {
+	if _, ok := s.authenticate(r, false); ok {
+		path = "/"
+	}
+	http.Redirect(w, r, path, http.StatusSeeOther)
+}
+
+func (s *server) claim(w http.ResponseWriter, r *http.Request) {
+	if !s.claimOpen() {
+		s.toSignedInOr(w, r, "/login")
+		return
+	}
+	pw := r.PostFormValue("password")
+	if msg := passwordProblem(pw, r.PostFormValue("confirm")); msg != "" {
+		s.renderForm(w, r, http.StatusBadRequest, "claim", authForm{Error: msg})
+		return
+	}
+
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if d := s.limit.wait(s.now()); d > 0 {
+		s.tooMany(w, r, d, "claim", authForm{})
+		return
+	}
+	// The hash is made only once the code is right, so wrong codes cost
+	// the server nothing.
+	var gone []ended
+	err := s.code.Use(r.PostFormValue("code"), func() error {
+		hash, err := hashPassword(pw)
+		if err != nil {
+			return err
+		}
+		gone, err = s.sessions.replacePassword("", func() error { return s.savePassword(hash) })
+		return err
+	})
+	s.endAll(gone)
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrClaimClosed):
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	case errors.Is(err, ErrSetupCodeWrong):
+		s.limit.fail(s.now())
+		s.renderForm(w, r, http.StatusForbidden, "claim", authForm{Error: "That setup code is not right. Copy it again from the server's log."})
+		return
+	default:
+		s.log.Printf("claiming: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "The password wasn't saved",
+			"Something went wrong saving it. If the server's log shows a new setup code, use it to try again.")
+		return
+	}
+	s.limit.succeed()
+	if err := s.signIn(w, r); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticate(r, false); ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if _, set := s.readPassword(); !set && s.claimOpen() {
+		http.Redirect(w, r, "/claim", http.StatusSeeOther)
+		return
+	}
+	s.renderForm(w, r, http.StatusOK, "signin", authForm{})
+}
+
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	pw := r.PostFormValue("password")
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	stored, set := s.readPassword()
+	if !set {
+		if s.claimOpen() {
+			http.Redirect(w, r, "/claim", http.StatusSeeOther)
+			return
+		}
+		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "No password is set. Run web reset-password on the server for a setup code."})
+		return
+	}
+	if d := s.limit.wait(s.now()); d > 0 {
+		s.tooMany(w, r, d, "signin", authForm{})
+		return
+	}
+	if !checkPassword(stored, pw) {
+		s.limit.fail(s.now())
+		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "That password is not right."})
+		return
+	}
+	s.limit.succeed()
+	if err := s.signIn(w, r); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	sess := mustSession(r)
+	if s.sessions.remove(sess.id) {
+		s.endAll([]ended{{sess.id, view.EndLogout}})
+	}
+	clearCookie(w)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *server) passwordPage(w http.ResponseWriter, r *http.Request) {
+	s.renderForm(w, r, http.StatusOK, "password", authForm{Done: r.URL.Query().Get("changed") == "1"})
+}
+
+func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
+	sess := mustSession(r)
+	pw := r.PostFormValue("password")
+	if msg := passwordProblem(pw, r.PostFormValue("confirm")); msg != "" {
+		s.renderForm(w, r, http.StatusBadRequest, "password", authForm{Error: msg})
+		return
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if d := s.limit.wait(s.now()); d > 0 {
+		s.tooMany(w, r, d, "password", authForm{})
+		return
+	}
+	stored, _ := s.readPassword()
+	if !checkPassword(stored, r.PostFormValue("current")) {
+		s.limit.fail(s.now())
+		s.renderForm(w, r, http.StatusForbidden, "password", authForm{Error: "Your current password is not right."})
+		return
+	}
+	s.limit.succeed()
+	hash, err := hashPassword(pw)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	gone, err := s.sessions.replacePassword(sess.id, func() error { return s.savePassword(hash) })
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.endAll(gone)
+	http.Redirect(w, r, "/password?changed=1", http.StatusSeeOther)
+}
+
+func (s *server) internal(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+	s.message(w, r, http.StatusInternalServerError, "Something went wrong", "The server's log says what. Try again.")
+}

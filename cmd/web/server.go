@@ -1,0 +1,639 @@
+// Ticket W2: the server core. Plan A step 2 (server.go) with plan B's headers
+// and /live (plan B step 2, § Security model changes, Decision B8).
+//
+// The route table is fixed when newServer runs: exact paths only, no
+// patterns, and no route takes a path or a file name (arguments travel in
+// the query or the form). Only the core table below may hold public routes,
+// and those are exactly publicPaths; everything else needs a session. Pages
+// add their routes from their own file's init(), like their views:
+//
+//	func init() {
+//		addRoute("GET", "/hostnames", (*server).hostnames)
+//		addSSHRoute("POST", "/edge/restart", (*server).edgeRestart) // refused while edge.ssh is unset
+//		views.Register(view.View[*server]{Name: "hostnames", ...})
+//	}
+package main
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+)
+
+// The three values every ticket in cmd/web shares (C0, cmd/web/view's
+// "Wiring in cmd/web").
+var (
+	// views holds every live view; pages register in init(). /live takes
+	// only a name registered here.
+	views view.Registry[*server]
+	// topics carries the page topics (view.TopicProgress, ...): producers
+	// Notify, L1 Watches.
+	topics monitor.Notifier
+	// sessionEnds is told about every session that ends, after it is gone:
+	// sign-out, a password change or reset (every other session) and expiry.
+	// L1 listens.
+	sessionEnds view.SessionEnds
+)
+
+// maxBodyBytes caps every request body. Forms are small; nothing uploads.
+// The HTTP server's own limits and timeouts are W1's (newHTTPServer).
+const maxBodyBytes = 1 << 20
+
+// csp is plan B's Content-Security-Policy (§ Security model changes).
+const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; " +
+	"connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; " +
+	"require-trusted-types-for 'script'; trusted-types hg-swap"
+
+func init() { newUI = func(st Startup) (UI, error) { return newServer(st) } }
+
+// server is the web UI. Pages are methods on it.
+type server struct {
+	ctx   context.Context // ends with Close or the process's shutdown
+	state *os.Root        // web-data: the password hash is filePassword in it
+	dir   string          // the project; its config is dir/generated/hearthgate.yml
+	code  *SetupCode
+	log   *log.Logger
+
+	// Monitoring, for the pages. store and control stay nil until M7 wires
+	// them; pages test against internal/monitor/fake. opLock is the one
+	// operation lock, shared with the edge poll (M6).
+	store   monitor.Reader
+	control monitor.Control
+	opLock  *monitor.OpLock
+
+	now     func() time.Time
+	edgeSSH func() bool                 // whether edge.ssh is set; tests replace it
+	views   *view.Registry[*server]     // &views; tests use their own
+	ends    *view.SessionEnds           // &sessionEnds; tests use their own
+	table   map[string]map[string]route // path, then method
+
+	authMu   sync.Mutex // serialises password and code checks, and the backoff
+	limit    backoff
+	sessions *sessionStore
+
+	pages map[string]*template.Template
+	css   []byte
+	js    []byte
+
+	cancel context.CancelFunc
+}
+
+// newServer builds the UI main.go serves (W1's newUI): *server is an
+// http.Handler, and Close stops its background work. It parses every
+// template, so a broken one fails start-up, and starts the session expiry
+// sweep, which stops with st.Context or Close.
+func newServer(st Startup) (*server, error) {
+	if st.State == nil {
+		return nil, errors.New("no web-data directory")
+	}
+	if st.Context == nil {
+		st.Context = context.Background()
+	}
+	if st.Log == nil {
+		st.Log = os.Stderr
+	}
+	s := &server{
+		state:  st.State,
+		dir:    st.Dir,
+		code:   st.Code,
+		log:    log.New(st.Log, "web: ", 0),
+		opLock: new(monitor.OpLock),
+		now:    time.Now,
+		views:  &views,
+		ends:   &sessionEnds,
+	}
+	s.edgeSSH = s.readEdgeSSH
+	s.sessions = newSessionStore(func() time.Time { return s.now() }, s.passwordStamp)
+
+	var err error
+	if s.table, err = buildTable(coreRoutes(), registeredRoutes()); err != nil {
+		return nil, err
+	}
+	if s.pages, err = parsePages(embedded); err != nil {
+		return nil, err
+	}
+	if s.css, err = embedded.ReadFile("static/app.css"); err != nil {
+		return nil, err
+	}
+	if s.js, err = embedded.ReadFile("static/app.js"); err != nil {
+		return nil, err
+	}
+	s.ctx, s.cancel = context.WithCancel(st.Context)
+	go s.sweepLoop(s.ctx)
+	return s, nil
+}
+
+// Close stops the expiry sweep and ends s.ctx. It does not end sessions.
+func (s *server) Close() error {
+	s.cancel()
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// The route table
+
+// handler is a route's function; method expressions such as
+// (*server).hostnames fit it.
+type handler func(s *server, w http.ResponseWriter, r *http.Request)
+
+type access int
+
+const (
+	public      access = iota + 1 // no session: only the core table, only publicPaths
+	signedIn                      // a session, and on POST a CSRF token and a same-origin Origin
+	signedInSSH                   // as signedIn, and refused while edge.ssh is unset
+)
+
+type route struct {
+	method string // GET (which also answers HEAD) or POST
+	path   string
+	access access
+	h      handler
+}
+
+// publicPaths is the auth allowlist (plan A step 2). /claim's handlers
+// serve the form only while the claim is open and send everyone to /login
+// or / otherwise.
+var publicPaths = map[string]bool{"/login": true, "/claim": true, "/static/app.css": true}
+
+// coreRoutes is W2's part of the table.
+func coreRoutes() []route {
+	return []route{
+		{"GET", "/claim", public, (*server).claimPage},
+		{"POST", "/claim", public, (*server).claim},
+		{"GET", "/login", public, (*server).loginPage},
+		{"POST", "/login", public, (*server).login},
+		{"GET", "/static/app.css", public, (*server).appCSS},
+		{"GET", "/static/app.js", signedIn, (*server).appJS},
+		{"POST", "/logout", signedIn, (*server).logout},
+		{"GET", "/password", signedIn, (*server).passwordPage},
+		{"POST", "/password", signedIn, (*server).changePassword},
+		{"GET", "/live", signedIn, (*server).live},
+	}
+}
+
+// reservedPath reports paths pages may not register: the core table's and
+// everything under /static/.
+func reservedPath(p string) bool {
+	if strings.HasPrefix(p, "/static/") {
+		return true
+	}
+	for _, r := range coreRoutes() {
+		if r.path == p {
+			return true
+		}
+	}
+	return false
+}
+
+var pageRoutes struct {
+	mu   sync.Mutex
+	list []route
+}
+
+var routePath = regexp.MustCompile(`^/([a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+(-[a-z0-9]+)*)*)?$`)
+
+// addRoute adds a page's route, which needs a session. Call it from init().
+// path is exact: lower-case words joined by '/' and '-', no trailing slash,
+// nothing variable. It panics on a bad method or path, a core path, or a
+// route added twice: a page's mistake, found at start-up.
+func addRoute(method, path string, h handler) { addPageRoute(route{method, path, signedIn, h}) }
+
+// addSSHRoute is addRoute for a route that uses SSH to the VPS: it answers
+// 409 with an explanation while edge.ssh is unset, whatever the UI shows.
+func addSSHRoute(method, path string, h handler) {
+	addPageRoute(route{method, path, signedInSSH, h})
+}
+
+func addPageRoute(r route) {
+	switch {
+	case r.method != "GET" && r.method != "POST":
+		panic(fmt.Sprintf("web: route %s %s: method must be GET or POST", r.method, r.path))
+	case !routePath.MatchString(r.path):
+		panic(fmt.Sprintf("web: route %s %q: not an exact lower-case path", r.method, r.path))
+	case reservedPath(r.path):
+		panic(fmt.Sprintf("web: route %s %s is W2's", r.method, r.path))
+	case r.h == nil:
+		panic(fmt.Sprintf("web: route %s %s has no handler", r.method, r.path))
+	}
+	pageRoutes.mu.Lock()
+	defer pageRoutes.mu.Unlock()
+	for _, e := range pageRoutes.list {
+		if e.method == r.method && e.path == r.path {
+			panic(fmt.Sprintf("web: route %s %s added twice", r.method, r.path))
+		}
+	}
+	pageRoutes.list = append(pageRoutes.list, r)
+}
+
+func registeredRoutes() []route {
+	pageRoutes.mu.Lock()
+	defer pageRoutes.mu.Unlock()
+	return append([]route(nil), pageRoutes.list...)
+}
+
+func buildTable(core, pages []route) (map[string]map[string]route, error) {
+	t := map[string]map[string]route{}
+	add := func(r route) error {
+		if r.access == public && !publicPaths[r.path] {
+			return fmt.Errorf("web: public route %s outside the allowlist", r.path)
+		}
+		if t[r.path] == nil {
+			t[r.path] = map[string]route{}
+		}
+		if _, dup := t[r.path][r.method]; dup {
+			return fmt.Errorf("web: route %s %s twice", r.method, r.path)
+		}
+		t[r.path][r.method] = r
+		return nil
+	}
+	for _, r := range core {
+		if err := add(r); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range pages {
+		if r.access == public {
+			return nil, fmt.Errorf("web: page route %s %s can't be public", r.method, r.path)
+		}
+		if err := add(r); err != nil {
+			return nil, err
+		}
+	}
+	// Until the dashboard (P5) registers /, a plain page stands in for it,
+	// so signing in lands somewhere.
+	if t["/"]["GET"].h == nil {
+		if err := add(route{"GET", "/", signedIn, (*server).placeholderHome}); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+
+// ServeHTTP is the whole UI: headers, then the route table, then auth,
+// CSRF and the SSH gate, then the route.
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w.Header())
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+
+	method := r.Method
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
+	byMethod := s.table[r.URL.Path]
+	rt, found := byMethod[method]
+
+	if found && rt.access == public {
+		if !safeMethod(r.Method) && !sameOrigin(r) {
+			s.forbidden(w, r)
+			return
+		}
+		rt.h(s, w, r)
+		return
+	}
+
+	// An SSE stream is not activity: the idle timeout keeps running.
+	sess, ok := s.authenticate(r, r.URL.Path != "/live")
+	if !ok {
+		s.needSignIn(w, r)
+		return
+	}
+	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess))
+	switch {
+	case byMethod == nil:
+		s.message(w, r, http.StatusNotFound, "Not found", "There is no page here.")
+		return
+	case !found:
+		allow := make([]string, 0, len(byMethod))
+		for m := range byMethod {
+			allow = append(allow, m)
+		}
+		sort.Strings(allow)
+		w.Header().Set("Allow", strings.Join(allow, ", "))
+		s.message(w, r, http.StatusMethodNotAllowed, "Not allowed", "This page doesn't take that kind of request.")
+		return
+	}
+	if !safeMethod(r.Method) && (!sameOrigin(r) || !secretEqual(r.PostFormValue(csrfField), sess.csrf)) {
+		s.forbidden(w, r)
+		return
+	}
+	if rt.access == signedInSSH && !s.edgeSSH() {
+		s.message(w, r, http.StatusConflict, "SSH access is off",
+			"This needs SSH access to the VPS, which is turned off. Set it up on the Edge page, under Remote control.")
+		return
+	}
+	rt.h(s, w, r)
+}
+
+func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }
+
+// sameOrigin reports whether the request's Origin is this server's. Every
+// browser sends Origin on a POST; a request without one is refused.
+func sameOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	return o != "" && r.Host != "" && strings.EqualFold(o, "https://"+r.Host)
+}
+
+func setSecurityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", csp)
+	h.Set("Strict-Transport-Security", "max-age=31536000")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+}
+
+// needSignIn answers a request without a valid session: /live gets 401
+// (EventSource gives up, and app.js's probe sees it); everything else goes
+// to the claim page while the claim is open, else to sign-in. Nothing
+// reveals whether the path exists.
+func (s *server) needSignIn(w http.ResponseWriter, r *http.Request) {
+	if _, err := r.Cookie(cookieName); err == nil {
+		clearCookie(w)
+	}
+	if r.URL.Path == "/live" {
+		http.Error(w, "sign in first", http.StatusUnauthorized)
+		return
+	}
+	to := "/login"
+	if s.claimOpen() {
+		to = "/claim"
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func (s *server) forbidden(w http.ResponseWriter, r *http.Request) {
+	s.message(w, r, http.StatusForbidden, "That form didn't come from this page",
+		"It may have expired, or another site sent it. Go back, reload the page and try again.")
+}
+
+// readEdgeSSH reports whether hearthgate.yml sets edge.ssh. It opens the
+// file inside generated/, so no link leads it elsewhere. An unreadable or
+// invalid file counts as unset, so SSH routes stay refused.
+func (s *server) readEdgeSSH() bool {
+	if s.dir == "" {
+		return false
+	}
+	f, err := os.OpenInRoot(filepath.Join(s.dir, "generated"), "hearthgate.yml")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return false
+	}
+	cfg, err := config.Parse(data)
+	return err == nil && cfg.SSH != ""
+}
+
+// ---------------------------------------------------------------------------
+// /live (L1's stream, behind W2's checks)
+
+// liveRequest is what /live hands L1 once the session and the view check out.
+type liveRequest struct {
+	View view.View[*server]
+	// Input.Params holds only the view's declared parameters, first value
+	// each; Input.CSRF is the session's token.
+	Input   view.Input
+	Session view.SessionID
+}
+
+// serveLive is L1's stream handler; live.go sets it in init(). Until then
+// /live answers 404. r's query has been cut down to view and the view's
+// declared parameters. The handler must listen on s.ends before it checks
+// s.sessionAlive(lr.Session), so an ending session can't slip between, and
+// end its stream when s.ctx ends.
+var serveLive func(s *server, w http.ResponseWriter, r *http.Request, lr liveRequest)
+
+func (s *server) live(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	name := q.Get("view")
+	v, ok := s.views.Lookup(name)
+	if !ok {
+		http.Error(w, "no such view", http.StatusNotFound)
+		return
+	}
+	if serveLive == nil {
+		http.Error(w, "live updates are not available", http.StatusNotFound)
+		return
+	}
+	params := v.Pick(q)
+	clean := url.Values{"view": {v.Name}}
+	for k, val := range params {
+		clean.Set(k, val)
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.RawQuery = clean.Encode()
+	r2.RequestURI = r2.URL.RequestURI()
+	r2.Form, r2.PostForm = nil, nil
+	sess := mustSession(r)
+	serveLive(s, w, r2, liveRequest{View: v, Input: view.Input{Params: params, CSRF: sess.csrf}, Session: sess.id})
+}
+
+// sessionAlive reports whether the session id is still signed in.
+func (s *server) sessionAlive(id view.SessionID) bool { return s.sessions.alive(id) }
+
+// ---------------------------------------------------------------------------
+// Templates and pages
+
+//go:embed templates static
+var embedded embed.FS
+
+// templateFuncs are available to every template. Pages add theirs from
+// init() with addTemplateFunc, before newServer parses.
+var templateFuncs = template.FuncMap{}
+
+// addTemplateFunc adds a template function; it panics on a name taken.
+func addTemplateFunc(name string, fn any) {
+	if _, dup := templateFuncs[name]; dup {
+		panic("web: template func " + name + " added twice")
+	}
+	templateFuncs[name] = fn
+}
+
+// page is what the layout renders. A page's handler fills Title, Nav, Live
+// and Data; render fills the rest.
+type page struct {
+	Title string // the page's name, before " · Hearthgate"
+	// Nav is the section the page belongs to, a navItems key: dashboard,
+	// hostnames, agents, edge, activity or settings.
+	Nav string
+	// Live, when set, puts the view's attributes on <main> (see liveOn).
+	Live *liveMain
+	Data any // the page's own data, for its "content" template
+
+	CSRF     string // the session's token; {{template "csrf" .}} writes the hidden field
+	SignedIn bool   // a session: show the navigation and load app.js
+	SSH      bool   // edge.ssh is set
+}
+
+type navItem struct{ Key, Label, Path string }
+
+// navItems is the top bar, in order (plan B Decision "Navigation"): the
+// account's settings sit under Settings. The pending-changes tray beside it
+// is P1's.
+var navItems = []navItem{
+	{"dashboard", "Dashboard", "/"},
+	{"hostnames", "Hostnames", "/hostnames"},
+	{"agents", "Agents", "/agents"},
+	{"edge", "Edge", "/edge"},
+	{"activity", "Activity", "/activity"},
+	{"settings", "Settings", "/settings"},
+}
+
+// NavItems is the navigation for the layout.
+func (page) NavItems() []navItem { return navItems }
+
+// liveMain is <main>'s view.AttrView and view.AttrQuery.
+type liveMain struct{ View, Query string }
+
+// liveOn returns the Live value for the registered view name with the page's
+// parameters; nil when no such view is registered.
+func (s *server) liveOn(name string, params map[string]string) *liveMain {
+	v, ok := s.views.Lookup(name)
+	if !ok {
+		return nil
+	}
+	return &liveMain{View: v.Name, Query: v.Query(params)}
+}
+
+// W2's own pages, rendered through the same layout as the others; their
+// bodies are in templates/layout-auth.tmpl.
+var corePages = map[string]string{
+	"claim":    "claim-form",
+	"signin":   "signin-form",
+	"password": "password-form",
+	"message":  "message-body",
+}
+
+// parsePages parses the templates. templates/layout*.tmpl and everything
+// under templates/partials/ are shared by every page. Every other .tmpl file
+// is a page, named by its path under templates/ without .tmpl
+// ("dashboard/index"); it defines "content" and may define "head", and is
+// parsed on its own copy of the shared set, so pages don't collide.
+func parsePages(fsys fs.FS) (map[string]*template.Template, error) {
+	var shared, pageFiles []string
+	err := fs.WalkDir(fsys, "templates", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".tmpl") {
+			return err
+		}
+		rel := strings.TrimPrefix(p, "templates/")
+		if strings.HasPrefix(rel, "partials/") || (strings.HasPrefix(rel, "layout") && !strings.Contains(rel, "/")) {
+			shared = append(shared, p)
+		} else {
+			pageFiles = append(pageFiles, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	base, err := template.New("").Funcs(templateFuncs).ParseFS(fsys, shared...)
+	if err != nil {
+		return nil, err
+	}
+	pages := map[string]*template.Template{}
+	for name, body := range corePages {
+		t, err := base.Clone()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := t.Parse(`{{define "content"}}{{template "` + body + `" .}}{{end}}`); err != nil {
+			return nil, err
+		}
+		pages[name] = t
+	}
+	for _, p := range pageFiles {
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "templates/"), ".tmpl")
+		if _, dup := pages[name]; dup {
+			return nil, fmt.Errorf("web: page template %s is W2's", p)
+		}
+		t, err := base.Clone()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := t.ParseFS(fsys, p); err != nil {
+			return nil, err
+		}
+		if t.Lookup("content") == nil {
+			return nil, fmt.Errorf("web: %s defines no \"content\"", p)
+		}
+		pages[name] = t
+	}
+	return pages, nil
+}
+
+// render writes the page template name in the layout with status.
+func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
+	t := s.pages[name]
+	if t == nil {
+		s.log.Printf("no page template %q", name)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if sess, ok := sessionOf(r); ok {
+		p.CSRF, p.SignedIn, p.SSH = sess.csrf, true, s.edgeSSH()
+	}
+	var buf bytes.Buffer
+	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {
+		s.log.Printf("rendering %s: %v", name, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	w.WriteHeader(status)
+	buf.WriteTo(w)
+}
+
+type messageData struct {
+	Text string
+	Back string // a link back, or ""
+}
+
+// message renders a short page with a heading and one sentence.
+func (s *server) message(w http.ResponseWriter, r *http.Request, status int, title, text string) {
+	back := "/"
+	if _, ok := sessionOf(r); !ok {
+		back = ""
+	}
+	s.render(w, r, status, "message", page{Title: title, Data: messageData{Text: text, Back: back}})
+}
+
+func (s *server) placeholderHome(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, "message", page{Title: "Signed in", Nav: "dashboard",
+		Data: messageData{Text: "You're signed in. The dashboard isn't part of this build yet."}})
+}
+
+func (s *server) appCSS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Write(s.css)
+}
+
+func (s *server) appJS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Write(s.js)
+}

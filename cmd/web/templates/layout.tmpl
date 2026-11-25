@@ -1,0 +1,39 @@
+{{/* Ticket W2: the layout every page renders in, and the navigation (plan B
+Decision "Navigation"). No inline script or style anywhere in templates:
+TestTemplatesHaveNoInlineScriptOrStyle enforces plan B's CSP rule. */}}
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Title}}{{.Title}} · {{end}}Hearthgate</title>
+<link rel="stylesheet" href="/static/app.css">
+{{- if .SignedIn}}
+<script src="/static/app.js" defer></script>
+{{- end}}
+{{block "head" .}}{{end}}
+</head>
+<body>
+{{if .SignedIn}}{{template "nav" .}}{{end}}
+<main id="main"{{with .Live}} data-live-view="{{.View}}" data-live-query="{{.Query}}"{{end}}>
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "nav"}}<header class="topbar">
+<a class="brand" href="/">Hearthgate</a>
+<nav aria-label="Sections">
+<ul>
+{{- range .NavItems}}
+<li><a href="{{.Path}}"{{if eq .Key $.Nav}} aria-current="page"{{end}}>{{.Label}}</a></li>
+{{- end}}
+</ul>
+</nav>
+{{/* P1 adds the pending-changes tray here. */}}
+<form class="signout" method="post" action="/logout">{{template "csrf" .}}<button type="submit">Sign out</button></form>
+</header>
+{{end}}
+
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
