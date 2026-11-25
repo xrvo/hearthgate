@@ -68,6 +68,11 @@ type PendingSource interface {
 // PendingEdit is one saved edit not yet applied, as P0 describes it.
 type PendingEdit struct {
 	Title string // "Publish wiki.example.com", "Change the HTTPS port to 8443"
+	// Hash, on the last edit only, is the hearthgate.yml it wrote: the form
+	// hash for P0's /config/undo and /config/discard. Undo says whether the
+	// last edit can be undone.
+	Hash string
+	Undo bool
 }
 
 // newPendingSource, when set (by P0, from init()), makes the server's
@@ -151,9 +156,17 @@ func (o *opsState) compute() (*pending, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	envDiffers := !bytes.Equal(env, all[render.EnvFile].Content)
+	edits := o.pending.Edits()
+	if len(edits) > 0 && len(changes) == 0 && !envDiffers {
+		// The files already match cfg (an edit that renders nothing, or ctl
+		// applied it): the edits up to cfg are in effect.
+		o.pending.Applied(cfg)
+		edits = o.pending.Edits()
+	}
 	return &pending{
-		cfg: cfg, st: st, edits: o.pending.Edits(), files: files, changes: changes,
-		envDiffers: !bytes.Equal(env, all[render.EnvFile].Content),
+		cfg: cfg, st: st, edits: edits, files: files, changes: changes,
+		envDiffers: envDiffers,
 		hash:       files.Hash(),
 	}, nil
 }

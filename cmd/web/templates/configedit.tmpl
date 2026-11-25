@@ -1,0 +1,64 @@
+{{/* Ticket P0: hearthgate.yml as the web UI edits it. Data: *configPageData. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">hearthgate.yml</h1>
+<p class="ink2">The configuration the web UI edits, <span class="mono">generated/hearthgate.yml</span>, behind the link at the top of the project.</p></div>
+{{- with .Msg}}
+<p class="notice" role="status">{{.}}</p>
+{{- end}}
+{{- with .Refusal}}
+<p class="notice warn" role="alert">{{.}}</p>
+{{- end}}
+{{template "configedit-banner" .File}}
+{{- if .File.Outside}}
+<section class="card cardp" id="adopt">
+<h2 class="h2">Adopt this file</h2>
+{{- if .AdoptErr}}
+<p>It can't be adopted as it is. Fix these in the file, then reload this page:</p>
+{{template "configedit-errors" .AdoptErr}}
+{{- else}}
+<p>It is valid. Adopting it rewrites it in the web UI's form, shown here, with the same settings. Its comments and layout are not kept.</p>
+<pre class="mono small">{{.Adopt}}</pre>
+<form method="post" action="/config/adopt">{{template "csrf" .}}{{template "configedit-hash" .File}}<button class="btn" type="submit">Adopt this file</button></form>
+{{- end}}
+</section>
+{{- end}}
+{{- if .Edits}}
+<section class="card cardp">
+<h2 class="h2">Saved, not applied yet</h2>
+<ul>
+{{- range .Edits}}
+<li>{{.Title}}</li>
+{{- end}}
+</ul>
+{{template "configedit-undo" (configUndo .Edits .CSRF "/config")}}
+<p><a href="/review">Review and apply</a></p>
+</section>
+{{- end}}
+{{- if .File.Managed}}
+<section class="card cardp">
+<h2 class="h2">Certificates</h2>
+<form method="post" action="/config/tls" class="fld">{{template "csrf" .}}{{template "configedit-hash" .File}}
+{{- template "configedit-errors" (.TLS.Errs.Except "tls.ca" "tls.email")}}
+<label for="ca">Certificates from</label>
+<select id="ca" name="ca">
+{{- range .CAs}}
+<option value="{{.Value}}"{{if eq .Value $.Data.TLS.CA}} selected{{end}}>{{.Label}}</option>
+{{- end}}
+</select>
+{{- template "configedit-errors" (.TLS.Errs.For "tls.ca")}}
+<label for="email">Email for the certificate authority (optional)</label>
+<input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.TLS.Email}}">
+{{- template "configedit-errors" (.TLS.Errs.For "tls.email")}}
+<button class="btn" type="submit">Save</button>
+</form>
+</section>
+{{- end}}
+<section class="card cardp">
+<h2 class="h2">{{if .File.ReadOnly}}The top-level hearthgate.yml{{else}}As it is now{{end}}</h2>
+{{- if .File.Missing}}
+<p>There is no hearthgate.yml yet. Finish the setup first.</p>
+{{- else}}
+<pre class="mono small">{{.Text}}</pre>
+{{- end}}
+</section>
+</div>{{end}}{{end}}

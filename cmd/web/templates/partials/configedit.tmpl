@@ -1,0 +1,34 @@
+{{/* Ticket P0: the config editing core's pieces for every page with a config
+form (P2, P3, P6). Data noted on each. */}}
+
+{{/* The hash of the file the form came from. Data: *configFile. */}}
+{{define "configedit-hash"}}<input type="hidden" name="config-hash" value="{{.Hash}}">{{end}}
+
+{{/* A field's problems. Data: []string, from fieldErrors.For or Except. */}}
+{{define "configedit-errors"}}{{range .}}
+<p class="error" role="alert">{{.}}</p>
+{{- end}}{{end}}
+
+{{/* The read-only notice, or the changed-outside banner. Data: *configFile. */}}
+{{define "configedit-banner"}}
+{{- if .ReadOnly}}
+<div class="notice warn" role="alert" id="config-readonly">
+<p><strong>hearthgate.yml is read-only here for now.</strong> {{.Why}}</p>
+<p>Run <code>docker compose run --rm ctl apply</code> once: ctl moves the file into <span class="mono">generated/</span> and puts the link back. Then reload this page.</p>
+</div>
+{{- else if .Outside}}
+<div class="notice warn" role="alert" id="config-outside">
+<p><strong>hearthgate.yml was changed outside Hearthgate.</strong> Nothing is saved from here until you check the change and adopt the file.</p>
+<p><a href="/config#adopt">Review and adopt it</a></p>
+</div>
+{{- end}}
+{{- end}}
+
+{{/* Undo and Discard under a list of saved edits. Data: *configUndoView, from
+configUndo; nil shows nothing. */}}
+{{define "configedit-undo"}}{{with .}}
+<div class="actions">
+<form method="post" action="/config/undo"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="config-hash" value="{{.Hash}}"><input type="hidden" name="back" value="{{.Back}}"><button class="btn2" type="submit">Undo the last change</button></form>
+<form method="post" action="/config/discard"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="config-hash" value="{{.Hash}}"><input type="hidden" name="back" value="{{.Back}}"><button class="btnq" type="submit">Discard these changes</button></form>
+</div>
+{{- end}}{{end}}

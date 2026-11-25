@@ -1,0 +1,548 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/project"
+)
+
+const configTestDoc = `# written by hand
+edge:
+  address: 198.51.100.7   # the VPS
+publish:
+  photos.example.net: immich-server:2283
+agents:
+  beszel: beszel-agent:45876
+`
+
+// configHarness is a signed-in harness with a project directory holding
+// generated/ and, when doc isn't "", generated/hearthgate.yml.
+type configHarness struct {
+	*harness
+	token, csrfToken string
+}
+
+func newConfigHarness(t *testing.T, doc string) *configHarness {
+	t.Helper()
+	h := newHarness(t)
+	if err := os.MkdirAll(filepath.Join(h.s.dir, "generated"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := &configHarness{harness: h}
+	if doc != "" {
+		c.writeConfig(doc)
+	}
+	c.token = h.claim()
+	c.csrfToken = h.csrf(c.token)
+	return c
+}
+
+func (c *configHarness) path() string { return filepath.Join(c.s.dir, "generated", "hearthgate.yml") }
+
+// writeConfig writes hearthgate.yml in place, as an editor that keeps the
+// file would.
+func (c *configHarness) writeConfig(doc string) {
+	c.t.Helper()
+	if err := os.WriteFile(c.path(), []byte(doc), 0o644); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *configHarness) readConfig() string {
+	c.t.Helper()
+	b, err := os.ReadFile(c.path())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// adopt makes the file the UI's, as a user would from /config.
+func (c *configHarness) adopt() {
+	c.t.Helper()
+	wantRedirect(c.t, c.post("/config/adopt", url.Values{configHashField: {c.hash()}}), "/config?msg=adopted")
+}
+
+var configHashInput = regexp.MustCompile(`name="config-hash" value="([0-9a-f]*)"`)
+
+// hash reads the form hash from /config.
+func (c *configHarness) hash() string {
+	c.t.Helper()
+	m := configHashInput.FindStringSubmatch(c.page())
+	if m == nil {
+		c.t.Fatalf("no config-hash field:\n%s", c.page())
+	}
+	return m[1]
+}
+
+func (c *configHarness) page() string {
+	c.t.Helper()
+	w := c.get("/config", c.token)
+	if w.Code != http.StatusOK {
+		c.t.Fatalf("/config: %d\n%s", w.Code, w.Body)
+	}
+	return w.Body.String()
+}
+
+func (c *configHarness) post(path string, form url.Values) *httptest.ResponseRecorder {
+	form.Set(csrfField, c.csrfToken)
+	return c.request("POST", path, c.token, form)
+}
+
+func parseOK(t *testing.T, doc string) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, doc)
+	}
+	return cfg
+}
+
+// Hostile values: whatever is typed stays the value it was typed as. It
+// never adds a key or changes the document's shape.
+var hostileValues = []string{
+	"x\nedge:\n  ssh: evil@198.51.100.9", "a: b", "a #b", "# c", "'", `"`, `\`, "- a", "[a]", "{a: b}",
+	"&anchor", "*alias", "!!binary aGk=", "!tag x", "---", "...", "| x", "> x", "@x", "`x`", "%YAML 1.1",
+	"yes", "no", "null", "~", "0x10", "1e3", "0777", " lead", "trail ", "\tx", "x\r\nevil: 1",
+	" evil: 1", "\u0085x", "\x00", "<script>alert(1)</script>", "{{.CSRF}}", strings.Repeat("A", 2000),
+}
+
+func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
+	for _, v := range hostileValues {
+		d := configDoc{
+			EdgeAddress: v, EdgeDir: v, TLSEmail: v, TLSCA: v, DMZSubnet: v,
+			Publish: []docHost{{Hostname: v, Target: v}},
+			Agents:  []docAgent{{Name: v, Target: v, Listen: 9}},
+		}
+		out, err := encodeDoc(d)
+		if err != nil {
+			t.Errorf("%q: %v", v, err)
+			continue
+		}
+		var m map[string]any
+		if err := yaml.Unmarshal(out, &m); err != nil {
+			t.Errorf("%q: %v\n%s", v, err, out)
+			continue
+		}
+		want := map[string]any{
+			"edge":     map[string]any{"address": v, "dir": v},
+			"publish":  map[string]any{v: v},
+			"agents":   map[string]any{v: map[string]any{"target": v, "listen": 9}},
+			"tls":      map[string]any{"ca": v, "email": v},
+			"networks": map[string]any{"dmz": v},
+		}
+		if !reflect.DeepEqual(m, want) {
+			t.Errorf("%q came back as %#v\n%s", v, m, out)
+		}
+		if !strings.HasPrefix(string(out), configHeader) {
+			t.Errorf("%q: no header:\n%s", v, out)
+		}
+		// And config.Parse refuses every one of them in every place.
+		if _, _, fe, err := checkDoc(d); err != nil || len(fe) == 0 {
+			t.Errorf("%q: checkDoc accepted it: %v", v, err)
+		}
+	}
+	// Invalid UTF-8 never reaches the encoder.
+	_, _, fe, err := checkDoc(configDoc{EdgeAddress: "1.2.3.4", TLSEmail: "a\xffb@example.com"})
+	if err != nil || !fe.Has("tls.email") {
+		t.Errorf("invalid UTF-8: %v %v", fe, err)
+	}
+}
+
+func TestConfigCanonicalDropsDefaults(t *testing.T) {
+	cfg := parseOK(t, `edge:
+  address: 198.51.100.7
+  ssh_port: 22
+  https_port: 8443
+  dir: hearthgate
+publish:
+  B.example.net: b:80
+  a.example.net: a:80
+agents:
+  short: s:9100
+  long: {target: l:80, listen: 18080}
+  same: {target: x:9200, listen: 9200}
+tls:
+  ca: letsencrypt
+tunnel:
+  subnet: 10.210.0.0/30
+networks:
+  dmz: 10.99.1.0/24
+`)
+	out, back, fe, err := checkDoc(docOf(cfg))
+	if err != nil || fe != nil {
+		t.Fatal(fe, err)
+	}
+	want := configHeader + `edge:
+  address: 198.51.100.7
+  https_port: 8443
+publish:
+  a.example.net: a:80
+  b.example.net: b:80
+agents:
+  long:
+    target: l:80
+    listen: 18080
+  same: x:9200
+  short: s:9100
+networks:
+  dmz: 10.99.1.0/24
+`
+	if string(out) != want {
+		t.Errorf("got\n%s\nwant\n%s", out, want)
+	}
+	if !reflect.DeepEqual(back, cfg) {
+		t.Errorf("the canonical file parses differently")
+	}
+}
+
+func TestConfigParseErrorsByField(t *testing.T) {
+	d := configDoc{
+		EdgeAddress: "not an address", HTTPSPort: 8080, HTTPPort: 8080, TLSEmail: "nope", TLSCA: "acme",
+		TunnelSubnet: "10.0.0.0/30", DMZSubnet: "10.0.0.0/24",
+		Publish: []docHost{{"good.example.net", "app"}, {"bad_host", "app:80"}, {"Dup.example.net", "a:1"}, {"dup.example.net", "a:1"}},
+		Agents:  []docAgent{{Name: "Bad", Target: "x:1"}, {Name: "web", Target: "x:80"}},
+	}
+	_, _, fe, err := checkDoc(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Duplicates are found before parsing.
+	if !fe.Has("publish.dup.example.net") {
+		t.Fatalf("duplicate: %v", fe)
+	}
+	d.Publish = d.Publish[:2]
+	_, _, fe, _ = checkDoc(d)
+	for _, key := range []string{"edge.address", "edge.https_port", "tls.email", "tls.ca", "tunnel.subnet",
+		"publish.good.example.net", "publish.bad_host", "agents.Bad", "agents.web"} {
+		if !fe.Has(key) {
+			t.Errorf("no problem for %s in %v", key, fe)
+		}
+	}
+	if rest := fe.Except(configKeys...); len(rest) != 4 {
+		// The four entry problems are keyed by entry.
+		t.Errorf("unclaimed: %q", rest)
+	}
+}
+
+func TestConfigSaveWritesInPlaceAndRejectsStaleHash(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	c.adopt()
+	before, err := os.Stat(c.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := c.hash()
+
+	wantRedirect(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}, "email": {"me@example.net"}}), "/config?msg=saved")
+	doc := c.readConfig()
+	if !strings.HasPrefix(doc, configHeader) || !strings.Contains(doc, "tls:\n  ca: internal\n  email: me@example.net\n") {
+		t.Errorf("saved:\n%s", doc)
+	}
+	after, err := os.Stat(c.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || after.Mode() != before.Mode() {
+		t.Errorf("not written in place: %v %v", before.Mode(), after.Mode())
+	}
+	if body := c.page(); strings.Contains(body, "changed outside") || !strings.Contains(body, "Change the certificate settings") {
+		t.Errorf("after the save:\n%s", body)
+	}
+
+	// The form from before the save is stale now.
+	w := c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"letsencrypt"}, "email": {"other@example.net"}})
+	wantStatus(t, w, http.StatusConflict)
+	if !strings.Contains(w.Body.String(), "changed since this page was shown") {
+		t.Errorf("stale save:\n%s", w.Body)
+	}
+	if c.readConfig() != doc {
+		t.Errorf("a stale save wrote:\n%s", c.readConfig())
+	}
+	// So is a form without a hash.
+	wantStatus(t, c.post("/config/tls", url.Values{"ca": {"letsencrypt"}}), http.StatusConflict)
+
+	// Problems come back by field, and nothing is written.
+	w = c.post("/config/tls", url.Values{configHashField: {c.hash()}, "ca": {"letsencrypt"}, "email": {"not-an-email"}})
+	wantStatus(t, w, http.StatusUnprocessableEntity)
+	if !strings.Contains(w.Body.String(), `tls.email &#34;not-an-email&#34; is not a valid email address`) ||
+		!strings.Contains(w.Body.String(), `value="not-an-email"`) {
+		t.Errorf("invalid save:\n%s", w.Body)
+	}
+	if c.readConfig() != doc {
+		t.Errorf("an invalid save wrote:\n%s", c.readConfig())
+	}
+}
+
+func TestConfigChangedOutsideAndAdopt(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+
+	// Never written by the UI: changed outside.
+	body := c.page()
+	if !strings.Contains(body, `id="config-outside"`) || !strings.Contains(body, "Adopt this file") || strings.Contains(body, `action="/config/tls"`) {
+		t.Fatalf("before adopting:\n%s", body)
+	}
+	hash := c.hash()
+	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
+	if c.readConfig() != configTestDoc {
+		t.Fatal("saved over a file changed outside")
+	}
+	wantStatus(t, c.post("/config/adopt", url.Values{configHashField: {strings.Repeat("0", 64)}}), http.StatusConflict)
+
+	c.adopt()
+	doc := c.readConfig()
+	if !strings.HasPrefix(doc, configHeader) || strings.Contains(doc, "# the VPS") {
+		t.Errorf("adopted:\n%s", doc)
+	}
+	if !reflect.DeepEqual(parseOK(t, doc), parseOK(t, configTestDoc)) {
+		t.Error("adopting changed a setting")
+	}
+	if body := c.page(); strings.Contains(body, `id="config-outside"`) || !strings.Contains(body, `action="/config/tls"`) {
+		t.Errorf("after adopting:\n%s", body)
+	}
+
+	// Edited by hand again, by an editor that keeps the link (in place).
+	c.writeConfig(doc + "tls:\n  email: hand@example.net\n")
+	if body := c.page(); !strings.Contains(body, `id="config-outside"`) || !strings.Contains(body, "email: hand@example.net") {
+		t.Errorf("after a hand edit:\n%s", body)
+	}
+	c.adopt()
+	if cfg := parseOK(t, c.readConfig()); cfg.TLSEmail != "hand@example.net" {
+		t.Errorf("adopted %q", cfg.TLSEmail)
+	}
+
+	// A hand edit that isn't valid can't be adopted, and says why.
+	bad := "edge:\n  address: 198.51.100.7\n  colour: blue\npublish:\n  a.example.net: a:80\n"
+	c.writeConfig(bad)
+	body = c.page()
+	if !strings.Contains(body, "can't be adopted") || !strings.Contains(body, "colour") || strings.Contains(body, `action="/config/adopt"`) {
+		t.Errorf("invalid hand edit:\n%s", body)
+	}
+	wantStatus(t, c.post("/config/adopt", url.Values{configHashField: {hashOf([]byte(bad))}}), http.StatusUnprocessableEntity)
+	if c.readConfig() != bad {
+		t.Error("adopting an invalid file wrote it")
+	}
+}
+
+func TestConfigTopLevelFileIsReadOnly(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	c.adopt()
+	saved := c.readConfig()
+	top := filepath.Join(c.s.dir, "hearthgate.yml")
+
+	// R5's link: editable.
+	if err := os.Symlink("generated/hearthgate.yml", top); err != nil {
+		t.Fatal(err)
+	}
+	if body := c.page(); strings.Contains(body, `id="config-readonly"`) || !strings.Contains(body, `action="/config/tls"`) {
+		t.Fatalf("behind the link:\n%s", body)
+	}
+	hash := c.hash()
+
+	// An editor replaced the link with a file.
+	os.Remove(top)
+	if err := os.WriteFile(top, []byte(saved+"tls:\n  email: top@example.net\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := c.page()
+	if !strings.Contains(body, `id="config-readonly"`) || strings.Count(body, "docker compose run --rm ctl apply</code> once") != 1 ||
+		!strings.Contains(body, "email: top@example.net") || strings.Contains(body, "<form method=\"post\" action=\"/config/") {
+		t.Errorf("read-only:\n%s", body)
+	}
+	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
+	if c.readConfig() != saved {
+		t.Error("saved while the top-level file was a file")
+	}
+	if _, err := (configPending{c.s}).Config(); !errors.Is(err, errConfigReadOnly) {
+		t.Errorf("Config: %v", err)
+	}
+	if err := c.s.setEdgeSSH("ubuntu@198.51.100.7"); !errors.Is(err, errConfigReadOnly) {
+		t.Errorf("setEdgeSSH: %v", err)
+	}
+
+	// Any other link is refused the same way.
+	os.Remove(top)
+	if err := os.Symlink("generated/state.json", top); err != nil {
+		t.Fatal(err)
+	}
+	if body := c.page(); !strings.Contains(body, `id="config-readonly"`) || !strings.Contains(body, "is a link to &#34;generated/state.json&#34;") {
+		t.Errorf("other link:\n%s", body)
+	}
+}
+
+// Plan A Verification: hostile config values can't escape the HTML.
+func TestConfigHostileValuesRenderInert(t *testing.T) {
+	evil := `<script>alert(1)</script>`
+	doc := "# </pre>" + evil + "\nedge:\n  address: 198.51.100.7\npublish:\n  \"<img src=x onerror=alert(2)>.example.net\": app:80\n"
+	c := newConfigHarness(t, doc)
+	body := c.page()
+	for _, raw := range []string{evil, "<img src=x", "</pre><script"} {
+		if strings.Contains(body, raw) {
+			t.Errorf("%q unescaped:\n%s", raw, body)
+		}
+	}
+	if !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt;") || !strings.Contains(body, "&lt;img src=x onerror=alert(2)&gt;.example.net") {
+		t.Errorf("not shown escaped:\n%s", body)
+	}
+
+	c.writeConfig(configTestDoc)
+	c.adopt()
+	w := c.post("/config/tls", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
+	wantStatus(t, w, http.StatusUnprocessableEntity)
+	if b := w.Body.String(); strings.Contains(b, evil) || strings.Contains(b, "<svg") {
+		t.Errorf("form errors unescaped:\n%s", b)
+	}
+}
+
+func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
+	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
+	c := newConfigHarness(t, configTestDoc)
+	// Set up, so Review can work out what is pending.
+	if _, err := (&project.Project{Dir: c.s.dir}).Init(parseOK(t, configTestDoc), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.writeConfig(configTestDoc)
+	c.adopt()
+	e := c.s.configEdit()
+	pend := configPending{c.s}
+	adopted := c.readConfig()
+
+	save := func(title, email string) {
+		t.Helper()
+		f := readConfigForm(postForm(url.Values{configHashField: {c.hash()}}))
+		if err := e.save(f, title, func(d *configDoc) error { d.TLSEmail = email; return nil }); err != nil {
+			t.Fatal(err, f.Errs)
+		}
+	}
+	save("Set the email to one", "one@example.net")
+	afterOne := c.readConfig()
+	save("Set the email to two", "two@example.net")
+	// The adoption changed no generated file, so the tray already counted
+	// it as applied.
+	edits := pend.Edits()
+	titles := []string{}
+	for _, ed := range edits {
+		titles = append(titles, ed.Title)
+	}
+	if !slices.Equal(titles, []string{"Set the email to one", "Set the email to two"}) {
+		t.Fatalf("edits: %q", titles)
+	}
+	last := edits[len(edits)-1]
+	if !last.Undo || last.Hash != c.hash() {
+		t.Fatalf("last edit: %+v", last)
+	}
+	if body := c.get("/review", c.token).Body.String(); !strings.Contains(body, `action="/config/undo"`) {
+		t.Errorf("review has no undo:\n%s", body)
+	}
+
+	// Undo needs the current hash.
+	wantStatus(t, c.post("/config/undo", url.Values{configHashField: {hashOf([]byte(afterOne))}}), http.StatusConflict)
+	wantRedirect(t, c.post("/config/undo", url.Values{configHashField: {last.Hash}, "back": {"/review"}}), "/review")
+	if c.readConfig() != afterOne {
+		t.Errorf("after undo:\n%s", c.readConfig())
+	}
+	save("Set the email to three", "three@example.net")
+	wantRedirect(t, c.post("/config/discard", url.Values{configHashField: {c.hash()}}), "/config?msg=discarded")
+	if c.readConfig() != adopted {
+		t.Errorf("after discard:\n%s", c.readConfig())
+	}
+	if n := len(pend.Edits()); n != 0 {
+		t.Errorf("after discard: %d edits", n)
+	}
+
+	// Applying the file as it is clears them; applying an older one keeps
+	// the later edits.
+	save("Set the email to four", "four@example.net")
+	four := parseOK(t, c.readConfig())
+	save("Set the email to five", "five@example.net")
+	pend.Applied(four)
+	if got := pend.Edits(); len(got) != 1 || got[0].Title != "Set the email to five" {
+		t.Errorf("after applying four: %+v", got)
+	}
+	pend.Applied(parseOK(t, c.readConfig()))
+	if got := pend.Edits(); got != nil {
+		t.Errorf("after applying all: %+v", got)
+	}
+
+	// P4's SSH switch keeps the file the UI's, and can't be undone.
+	save("Set the email to six", "six@example.net")
+	if err := c.s.setEdgeSSH("ubuntu@198.51.100.7"); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := e.load(); !f.Managed() || f.Cfg.SSH != "ubuntu@198.51.100.7" {
+		t.Errorf("after setEdgeSSH: %v", f.Status)
+	}
+	if got := pend.Edits(); len(got) != 1 || got[0].Undo {
+		t.Errorf("after setEdgeSSH: %+v", got)
+	}
+	wantStatus(t, c.post("/config/undo", url.Values{configHashField: {c.hash()}}), http.StatusConflict)
+
+	// A form can't set edge.ssh.
+	f := readConfigForm(postForm(url.Values{configHashField: {c.hash()}}))
+	if err := e.save(f, "x", func(d *configDoc) error { d.SSH = "root@198.51.100.7"; return nil }); !errors.Is(err, errConfigSSH) {
+		t.Errorf("setting edge.ssh: %v", err)
+	}
+}
+
+func TestConfigSaveCreatesMissingFile(t *testing.T) {
+	c := newConfigHarness(t, "")
+	if body := c.page(); !strings.Contains(body, "no hearthgate.yml yet") {
+		t.Errorf("missing:\n%s", body)
+	}
+	if _, err := (configPending{c.s}).Config(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Config: %v", err)
+	}
+	e := c.s.configEdit()
+	f := readConfigForm(postForm(url.Values{}))
+	err := e.save(f, "Set up Hearthgate", func(d *configDoc) error {
+		d.EdgeAddress, d.SSH = "198.51.100.7", "ubuntu@198.51.100.7"
+		d.Publish = []docHost{{"photos.example.net", "immich-server:2283"}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err, f.Errs)
+	}
+	cfg := parseOK(t, c.readConfig())
+	if cfg.SSH != "ubuntu@198.51.100.7" || len(cfg.Publish) != 1 {
+		t.Errorf("created %+v", cfg)
+	}
+	if fl, _ := e.load(); !fl.Managed() {
+		t.Error("the new file isn't the UI's")
+	}
+	// A second create is stale.
+	if err := e.save(readConfigForm(postForm(url.Values{})), "again", func(*configDoc) error { return nil }); !errors.Is(err, errConfigStale) {
+		t.Errorf("second create: %v", err)
+	}
+}
+
+func TestConfigFormPort(t *testing.T) {
+	f := readConfigForm(postForm(url.Values{"a": {""}, "b": {" 8443 "}, "c": {"x"}, "d": {"70000"}}))
+	if f.Port("a", "edge.ssh_port") != 0 || f.Port("b", "edge.https_port") != 8443 {
+		t.Error("ports")
+	}
+	f.Port("c", "edge.http_port")
+	f.Port("d", "edge.wireguard_port")
+	if !f.Errs.Has("edge.http_port") || !f.Errs.Has("edge.wireguard_port") || len(f.Errs) != 2 {
+		t.Errorf("errs: %v", f.Errs)
+	}
+}
+
+func postForm(form url.Values) *http.Request {
+	r, _ := http.NewRequest("POST", "https://"+testHost+"/", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return r
+}

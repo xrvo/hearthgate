@@ -277,9 +277,6 @@ func (s *server) trustHostKeys(lines []string) error {
 // ---------------------------------------------------------------------------
 // edge.ssh in hearthgate.yml
 
-// configMu serialises edits of hearthgate.yml from this file.
-var configMu sync.Mutex
-
 // readConfigDoc reads generated/hearthgate.yml as written.
 func (s *server) readConfigDoc() ([]byte, error) {
 	f, err := os.OpenInRoot(filepath.Join(s.dir, "generated"), "hearthgate.yml")
@@ -355,33 +352,14 @@ func withEdgeSSH(doc []byte, target string) ([]byte, *config.Config, error) {
 }
 
 // setEdgeSSH writes edge.ssh (or removes it, with "") in
-// generated/hearthgate.yml, in place, so the file keeps its owner and the
-// top-level link keeps pointing at it.
+// generated/hearthgate.yml through P0's editor, which writes it in place, so
+// the file keeps its owner and the top-level link keeps pointing at it, and
+// keeps it the UI's when it was.
 func (s *server) setEdgeSSH(target string) error {
-	configMu.Lock()
-	defer configMu.Unlock()
-	doc, err := s.readConfigDoc()
-	if err != nil {
-		return err
-	}
-	out, _, err := withEdgeSSH(doc, target)
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(filepath.Join(s.dir, "generated"))
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	f, err := root.OpenFile("hearthgate.yml", os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(out); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return s.configEdit().rewrite(func(doc []byte) ([]byte, error) {
+		out, _, err := withEdgeSSH(doc, target)
+		return out, err
+	})
 }
 
 // candidate returns the config with edge.ssh set for user: a user name, or
