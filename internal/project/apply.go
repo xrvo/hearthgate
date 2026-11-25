@@ -97,8 +97,8 @@ func (p *Project) Pending(files render.Files) (Changes, error) {
 	return out, nil
 }
 
-// Write stores changed files only, in place, so the bind mounts of running
-// containers keep pointing at the same files. Every file goes under
+// Write stores changed files only: in place, or by rename where caddy and
+// stream watch their directories (writeIn). Every file goes under
 // generated/, through an os.Root, except .env at the top level (confine.go).
 // Run as root, it hands them to the owner of the project directory.
 func (p *Project) Write(files render.Files) error {

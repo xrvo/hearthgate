@@ -48,7 +48,25 @@ services:
   # TLS and HTTP routing to the apps you publish.
   caddy:
     image: *caddy
-    command: ["caddy", "run", "--config", "/etc/hearthgate/Caddyfile", "--adapter", "caddyfile"]
+    # Reloads itself: every 2 s the loop hashes the files ctl writes and, on a
+    # change, sends Caddy SIGUSR1 to read its Caddyfile again. A Caddyfile that
+    # fails to load leaves the running config in place until the next good one.
+    # ($$ is one $ to the shell; compose would substitute a bare one.)
+    command:
+      - sh
+      - -c
+      - |
+        caddy run --config /etc/hearthgate/Caddyfile --adapter caddyfile &
+        pid=$$!
+        trap 'kill -TERM $$pid; wait $$pid; exit $$?' TERM INT
+        sum() { find /etc/hearthgate -type f -exec md5sum {} + | sort | md5sum; }
+        last=$$(sum)
+        while kill -0 $$pid 2>/dev/null; do
+          sleep 2 & wait $$!
+          now=$$(sum)
+          [ "$$now" = "$$last" ] || { last=$$now; echo "hearthgate: config changed, reloading"; kill -USR1 $$pid; }
+        done
+        wait $$pid
     network_mode: "service:gateway"
     depends_on: &after-gateway
       gateway:
@@ -62,7 +80,27 @@ services:
   # Connections from your monitoring hubs to agents on the edge.
   stream:
     image: *nginx
-    command: ["nginx", "-c", "/etc/hearthgate/nginx.conf", "-g", "daemon off;"]
+    # Reloads itself like caddy above, but only with a config that passes
+    # nginx -t: nginx keeps the old one otherwise. The image stops containers
+    # with SIGQUIT, so the loop passes that on too.
+    command:
+      - sh
+      - -c
+      - |
+        nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &
+        pid=$$!
+        trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT
+        sum() { find /etc/hearthgate -type f -exec md5sum {} + | sort | md5sum; }
+        last=$$(sum)
+        while kill -0 $$pid 2>/dev/null; do
+          sleep 2 & wait $$!
+          now=$$(sum)
+          if [ "$$now" != "$$last" ]; then
+            last=$$now
+            if nginx -t -c /etc/hearthgate/nginx.conf; then echo "hearthgate: reloading nginx"; kill -HUP $$pid; else echo "hearthgate: new nginx config rejected, keeping the old one"; fi
+          fi
+        done
+        wait $$pid
     network_mode: "service:gateway"
     depends_on: *after-gateway
     volumes:

@@ -431,3 +431,65 @@ func TestExampleConfigIsValid(t *testing.T) {
 		t.Errorf("example config resolved unexpectedly: %+v", c)
 	}
 }
+
+// The caddy and stream containers mount these directories and reload when a
+// file in them changes. Caddy reads one Caddyfile; keep it that way, with no
+// second directory level for a future import to hide in.
+func TestWatchedDirectoriesAreFlat(t *testing.T) {
+	files, _ := mustRender(t, sample)
+	for _, dir := range []string{HomeDir + "caddy/", HomeDir + "stream/"} {
+		n := 0
+		for p := range files {
+			rest, ok := strings.CutPrefix(p, dir)
+			if !ok {
+				continue
+			}
+			n++
+			if strings.Contains(rest, "/") {
+				t.Errorf("%s is below a second directory level in %s", p, dir)
+			}
+		}
+		if n == 0 {
+			t.Errorf("nothing rendered in %s", dir)
+		}
+	}
+}
+
+// caddy and stream reload themselves from a shell loop in their command:
+// Caddy on SIGUSR1 (not --watch, which stops for good after one bad
+// Caddyfile), nginx on HUP after nginx -t (spike S2). Compose substitutes a
+// bare $, so the loops must spell every shell $ as $$.
+func TestHomeComposeSelfReload(t *testing.T) {
+	data, err := os.ReadFile("../../docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := strings.ReplaceAll(string(data), "\r\n", "\n")
+	for _, s := range []struct {
+		service, next string
+		wants         []string
+	}{
+		{"caddy", "\n  stream:", []string{"caddy run --config /etc/hearthgate/Caddyfile --adapter caddyfile &", "kill -USR1 $$pid", "trap 'kill -TERM $$pid"}},
+		{"stream", "\n  ctl:", []string{"nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &", "if nginx -t -c /etc/hearthgate/nginx.conf; then", "kill -HUP $$pid", "trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT"}},
+	} {
+		_, block, ok := strings.Cut(compose, "\n  "+s.service+":\n")
+		if !ok {
+			t.Fatalf("docker-compose.yml has no %s service", s.service)
+		}
+		block, _, _ = strings.Cut(block, s.next)
+		wantAll(t, s.service, block, s.wants...)
+		wantAll(t, s.service, block, "find /etc/hearthgate -type f -exec md5sum {} +", "wait $$pid\n")
+		if strings.Contains(block, "--watch") {
+			t.Errorf("%s uses --watch", s.service)
+		}
+		var cmd []string
+		for _, line := range strings.Split(block, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				cmd = append(cmd, line)
+			}
+		}
+		if bare := strings.ReplaceAll(strings.Join(cmd, "\n"), "$$", ""); strings.Contains(bare, "$") {
+			t.Errorf("%s has a $ that compose would substitute; write $$", s.service)
+		}
+	}
+}

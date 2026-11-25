@@ -270,3 +270,61 @@ func TestSettleConfig(t *testing.T) {
 		}
 	})
 }
+
+// caddy and stream reload themselves when the files in their directories
+// change, so ctl replaces those files by rename, never leaving one
+// half-written. Other files keep their inode (writeIn).
+func TestWriteRenamesWatchedFiles(t *testing.T) {
+	p, files := renderTestFiles(t)
+	if err := p.Write(files); err != nil {
+		t.Fatal(err)
+	}
+	renamed := []string{render.HomeDir + "caddy/Caddyfile", render.HomeDir + "stream/nginx.conf"}
+	inPlace := render.HomeDir + "tunnel/wg0.conf"
+	before := map[string]os.FileInfo{}
+	for _, rel := range append(renamed, inPlace) {
+		info, err := os.Stat(filepath.Join(p.Dir, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[rel] = info
+		f := files[rel]
+		f.Content = append(bytes.Clone(f.Content), "\n# changed\n"...)
+		files[rel] = f
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	os.Remove(filepath.Join(p.Dir, renamed[0]))
+	symlink(t, outside, filepath.Join(p.Dir, renamed[0]))
+
+	if err := p.Write(files); err != nil {
+		t.Fatal(err)
+	}
+	mustNotExist(t, outside, "the rename followed a link out of generated/")
+	for _, rel := range append(renamed, inPlace) {
+		full := filepath.Join(p.Dir, rel)
+		info, err := os.Lstat(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm() != files[rel].Mode {
+			t.Errorf("%s is %v; want a regular file with mode %v", rel, info.Mode(), files[rel].Mode)
+		}
+		if got, _ := os.ReadFile(full); !bytes.Equal(got, files[rel].Content) {
+			t.Errorf("%s does not hold the new content", rel)
+		}
+		if same := os.SameFile(before[rel], info); same != (rel == inPlace) {
+			t.Errorf("%s: same file after Write is %v", rel, same)
+		}
+	}
+	for _, dir := range []string{"caddy", "stream"} {
+		entries, err := os.ReadDir(filepath.Join(p.Dir, render.HomeDir+dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.Contains(e.Name(), ".tmp-") {
+				t.Errorf("Write left %s in %s", e.Name(), dir)
+			}
+		}
+	}
+}
