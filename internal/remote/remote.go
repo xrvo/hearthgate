@@ -30,6 +30,18 @@ type Client struct {
 	Owner      int       // uid that owns the project directory, 0 if unknown
 	Stderr     io.Writer // receives ssh's own output and notices about the connection
 
+	// ControlDir, when set, makes commands share one connection through an
+	// SSH ControlMaster whose socket lives in this directory (see
+	// MultiplexOptions). It is opt-in, for the web UI's edge poll; ctl
+	// leaves it empty and its ssh command is unchanged. The directory must
+	// be absolute, at most MaxControlDir bytes of [A-Za-z0-9._/-], and
+	// mode 0700 on a tmpfs.
+	ControlDir string
+	// MaxOutput, when positive, is the most bytes a command may print on
+	// each of standard output and standard error; past it the command
+	// fails. ctl leaves it 0 (no limit).
+	MaxOutput int
+
 	tmp    string
 	auth   *authState
 	loaded bool
@@ -49,6 +61,13 @@ func (c *Client) args() ([]string, error) {
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile=" + c.KnownHosts,
 		"-o", "ConnectTimeout=15",
+	}
+	if c.ControlDir != "" {
+		opts, err := MultiplexOptions(c.ControlDir)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, opts...)
 	}
 	auth, err := c.identities()
 	if err != nil {
@@ -99,6 +118,7 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 		}}
 		cmd.Stdout = io.MultiWriter(&out, stream)
 	}
+	var capOut, capErr *capWriter
 	// ssh's standard error also carries what the edge's command wrote to its own.
 	shown := &lineWriter{fn: func(line string) {
 		if c.Stderr != nil && !strings.HasPrefix(line, "Warning: Permanently added") {
@@ -106,6 +126,11 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 		}
 	}}
 	cmd.Stderr = io.MultiWriter(shown, &errBuf)
+	if c.MaxOutput > 0 {
+		capOut = &capWriter{w: cmd.Stdout, max: c.MaxOutput}
+		capErr = &capWriter{w: cmd.Stderr, max: c.MaxOutput}
+		cmd.Stdout, cmd.Stderr = capOut, capErr
+	}
 	runErr := cmd.Run()
 	shown.Flush()
 	if stream != nil {
@@ -113,6 +138,9 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	}
 	announce()
 
+	if capOut != nil && (capOut.over || capErr.over) && ctx.Err() == nil {
+		return nil, fmt.Errorf("ssh %s: %w", c.Target, ErrTooMuchOutput)
+	}
 	if runErr == nil {
 		return out.Bytes(), nil
 	}
@@ -123,6 +151,9 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	var exit *exec.ExitError
 	if errors.As(runErr, &exit) {
 		code = exit.ExitCode()
+	}
+	if code == 255 && c.ControlDir != "" && multiplexFailed(errBuf.String()) {
+		return out.Bytes(), fmt.Errorf("ssh %s: %w", c.Target, ErrMultiplexUnavailable)
 	}
 	output := errBuf.String() + out.String()
 	if msg := c.explain(classify(code, output), output); msg != "" {

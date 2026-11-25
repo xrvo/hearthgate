@@ -1,0 +1,193 @@
+package project
+
+// This file extends the edge-state query with the sections the web UI's edge
+// poll needs (plan B, Decision B5; ticket M6): each container's state, the
+// VPS's load, memory and the disk holding edge.dir. Everything is parsed
+// into numbers and enums; the edge's text is never kept, because the edge is
+// not trusted.
+
+import (
+	"context"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+)
+
+// EdgeContainer is one container of the edge stack, as the edge reports it.
+type EdgeContainer struct {
+	Service  string    // one of EdgeServices
+	Running  bool      //
+	Started  time.Time // when it last started; zero when never or unknown
+	Restarts int       // Docker's restart count, 0 to MaxRestarts
+	// Image is the image the container was created from, kept only when it
+	// passes the check home's own images pass (else ""), so it can be
+	// compared with them and shown escaped.
+	Image string
+}
+
+// Bounds on what the edge may claim. Anything outside them is dropped, not
+// clamped: a value that large is not a reading.
+const (
+	MaxRestarts = 1 << 20
+	MaxLoad     = 1 << 20
+	// maxKiB is 2^50 KiB, an exbibyte: room for any disk or memory, and far
+	// from overflowing a uint64 once multiplied by 1024.
+	maxKiB = 1 << 50
+)
+
+// pollSections are the shell lines EdgePollScript adds to EdgeStateScript.
+// They run in edge.dir, after the tunnel section. The docker inspect format
+// prints one line per container: service, running, start time, restart
+// count, image.
+const pollSections = `echo ::containers
+docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Running}} {{.State.StartedAt}} {{.RestartCount}} {{.Config.Image}}' $(docker compose ps -aq 2>/dev/null) 2>/dev/null
+echo ::loadavg
+cat /proc/loadavg 2>/dev/null
+echo ::meminfo
+grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null
+echo ::df
+df -Pk . 2>/dev/null
+`
+
+// EdgePollScript is EdgeStateScript with the edge poll's sections: one
+// command returns everything Decision B5 lists. dir and paths are as for
+// EdgeStateScript, from the config and the renderer, never from the edge.
+func EdgePollScript(dir string, paths []string) string {
+	return edgeStateScript(dir, paths, pollSections)
+}
+
+// PollEdge is QueryEdge with EdgePollScript: in one connection, what is
+// installed and running, each container's state, and the VPS's load, memory
+// and disk.
+func PollEdge(ctx context.Context, c CheckRemote, cfg *config.Config, paths []string) (*EdgeState, error) {
+	if cfg.SSH == "" {
+		return nil, errEdgeNoSSH
+	}
+	out, err := c.Run(ctx, EdgePollScript(cfg.EdgeDir, paths), nil)
+	if err != nil {
+		return nil, err
+	}
+	return ParseEdgeState(string(out)), nil
+}
+
+// pollParser reads the sections of pollSections for ParseEdgeState. Each
+// section counts only its first well-formed answer; everything else is
+// skipped.
+type pollParser struct {
+	memTotal, memAvail int64   // KiB
+	memSeen            [2]bool // MemTotal, MemAvailable read
+	dfUnit             bool    // the df header said 1024-blocks
+}
+
+func (p *pollParser) line(st *EdgeState, section, line string) {
+	switch section {
+	case "::containers":
+		if c, ok := parseContainer(line); ok && !slices.ContainsFunc(st.Containers, func(o EdgeContainer) bool { return o.Service == c.Service }) {
+			st.Containers = append(st.Containers, c)
+		}
+	case "::loadavg":
+		if !st.HasLoad {
+			st.Load, st.HasLoad = parseLoad(line)
+		}
+	case "::meminfo":
+		f := strings.Fields(line)
+		if len(f) != 3 || f[2] != "kB" {
+			return
+		}
+		v, ok := parseKiB(f[1])
+		if !ok {
+			return
+		}
+		switch f[0] {
+		case "MemTotal:":
+			if !p.memSeen[0] {
+				p.memSeen[0], p.memTotal = true, v
+			}
+		case "MemAvailable:":
+			if !p.memSeen[1] {
+				p.memSeen[1], p.memAvail = true, v
+			}
+		}
+	case "::df":
+		f := strings.Fields(line)
+		switch {
+		case len(f) >= 2 && f[0] == "Filesystem":
+			p.dfUnit = f[1] == "1024-blocks"
+		case p.dfUnit && !st.HasDisk && len(f) >= 6:
+			total, ok1 := parseKiB(f[1])
+			avail, ok2 := parseKiB(f[3])
+			if ok1 && ok2 && avail <= total {
+				st.HasDisk, st.DiskTotal, st.DiskAvailable = true, uint64(total)*1024, uint64(avail)*1024
+			}
+		}
+	}
+}
+
+func (p *pollParser) finish(st *EdgeState) {
+	if p.memSeen[0] && p.memSeen[1] && p.memAvail <= p.memTotal {
+		st.HasMem, st.MemTotal, st.MemAvailable = true, uint64(p.memTotal)*1024, uint64(p.memAvail)*1024
+	}
+}
+
+// parseContainer reads one line of the docker inspect format in
+// pollSections.
+func parseContainer(line string) (EdgeContainer, bool) {
+	f := strings.Fields(line)
+	if len(f) != 5 || !slices.Contains(EdgeServices, f[0]) {
+		return EdgeContainer{}, false
+	}
+	c := EdgeContainer{Service: f[0]}
+	switch f[1] {
+	case "true":
+		c.Running = true
+	case "false":
+	default:
+		return EdgeContainer{}, false
+	}
+	// Docker prints 0001-01-01T00:00:00Z for a container that never started.
+	if t, err := time.Parse(time.RFC3339Nano, f[2]); err == nil && t.Year() >= 2000 && t.Year() < 10000 {
+		c.Started = t.UTC()
+	}
+	n, err := strconv.Atoi(f[3])
+	if err != nil || n < 0 || n > MaxRestarts || f[3] != strconv.Itoa(n) {
+		return EdgeContainer{}, false
+	}
+	c.Restarts = n
+	if reImage.MatchString(f[4]) { // as home's images are checked
+		c.Image = f[4]
+	}
+	return c, true
+}
+
+// parseLoad reads /proc/loadavg: "0.12 0.34 0.56 1/234 5678".
+func parseLoad(line string) ([3]float64, bool) {
+	var load [3]float64
+	f := strings.Fields(line)
+	if len(f) < 3 {
+		return load, false
+	}
+	for i := range load {
+		v, err := strconv.ParseFloat(f[i], 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > MaxLoad {
+			return [3]float64{}, false
+		}
+		load[i] = v
+	}
+	return load, true
+}
+
+// parseKiB reads a size in KiB: decimal digits only, at most maxKiB.
+func parseKiB(s string) (int64, bool) {
+	if s == "" || len(s) > 19 || strings.Trim(s, "0123456789") != "" {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v > maxKiB {
+		return 0, false
+	}
+	return v, true
+}

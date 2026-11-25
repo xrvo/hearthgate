@@ -85,6 +85,23 @@ type EdgeState struct {
 	// empty when the tunnel container did not answer. It is edge text: read
 	// it only through HandshakeAge.
 	HandshakeRaw string
+
+	// The rest is set only from the sections EdgePollScript adds (M6's edge
+	// poll); see edge_poll.go.
+
+	// Containers holds the edge stack's containers, at most one per service
+	// of EdgeServices, in the order the edge listed them.
+	Containers []EdgeContainer
+	// Load is /proc/loadavg's 1, 5 and 15 minute averages, when HasLoad.
+	HasLoad bool
+	Load    [3]float64
+	// MemTotal and MemAvailable are /proc/meminfo's, in bytes, when HasMem.
+	HasMem                 bool
+	MemTotal, MemAvailable uint64
+	// DiskTotal and DiskAvailable are `df -P` of edge.dir, in bytes, when
+	// HasDisk.
+	HasDisk                  bool
+	DiskTotal, DiskAvailable uint64
 }
 
 // HandshakeAge is how long ago home last completed a handshake with the
@@ -100,6 +117,12 @@ func (s *EdgeState) HandshakeAge() (time.Duration, error) {
 // paths are bundle paths, both from the config and the renderer, never from
 // the edge.
 func EdgeStateScript(dir string, paths []string) string {
+	return edgeStateScript(dir, paths, "")
+}
+
+// edgeStateScript is EdgeStateScript with extra, lines of shell that each
+// end in a newline, run before the final exit.
+func edgeStateScript(dir string, paths []string, extra string) string {
 	return fmt.Sprintf(`cd %s 2>/dev/null || { echo ::absent; exit 0; }
 test -f docker-compose.yml || { echo ::absent; exit 0; }
 echo ::files
@@ -108,7 +131,7 @@ echo ::running
 docker compose ps --services --status running || exit $?
 echo ::tunnel
 docker compose exec -T tunnel sh -c "wg show wg0 latest-handshakes; echo now; date +%%s" 2>/dev/null
-exit 0`, dir, strings.Join(append([]string{"/dev/null"}, paths...), " "))
+%sexit 0`, dir, strings.Join(append([]string{"/dev/null"}, paths...), " "), extra)
 }
 
 // QueryEdge asks the edge, in one connection, what is installed and running.
@@ -132,6 +155,7 @@ func ParseEdgeState(out string) *EdgeState {
 	st := &EdgeState{Installed: true, Files: map[string]string{}, Running: map[string]bool{}}
 	section := ""
 	var tunnel []string
+	var poll pollParser
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "::absent" {
@@ -155,9 +179,12 @@ func ParseEdgeState(out string) *EdgeState {
 			}
 		case "::tunnel":
 			tunnel = append(tunnel, line)
+		default:
+			poll.line(st, section, line)
 		}
 	}
 	st.HandshakeRaw = strings.Join(tunnel, "\n")
+	poll.finish(st)
 	return st
 }
 
