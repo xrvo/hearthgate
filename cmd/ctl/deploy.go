@@ -4,21 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/netip"
-	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	proj "github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
 const cmdDeploy = "docker compose run --rm ctl deploy"
-
-// Compose releases older than this cannot read the stacks' compose files.
-var minCompose = [2]int{2, 17}
 
 // lookupHost resolves a name. Tests replace it.
 var lookupHost = net.DefaultResolver.LookupHost
@@ -114,80 +108,10 @@ func (a *app) waitForTunnel(ctx context.Context, cfg *config.Config, wait time.D
 // mismatch is a warning, not a failure: DNS may be about to change, and
 // tls.ca "internal" is there for trying things out without it.
 func (a *app) reportDNS(ctx context.Context, r *reporter, cfg *config.Config) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	edge := map[string]bool{}
-	if ip, err := netip.ParseAddr(cfg.EdgeAddress); err == nil {
-		edge[ip.String()] = true
-	} else {
-		addrs, err := lookupHost(ctx, cfg.EdgeAddress)
-		if err != nil || len(addrs) == 0 {
-			r.warn("DNS: edge.address %s does not resolve from here, so hostnames cannot be compared with it", cfg.EdgeAddress)
-			return
-		}
-		for _, addr := range addrs {
-			edge[canonical(addr)] = true
-		}
-	}
-	edgeList := keys(edge)
-	edgeHasV6 := false
-	for _, e := range edgeList {
-		edgeHasV6 = edgeHasV6 || strings.Contains(e, ":")
-	}
-	certs := "a certificate cannot be issued for it until it does"
-	if cfg.TLSCA == config.CAInternal {
-		certs = "visitors cannot reach it by name until it does"
-	}
-
-	for _, p := range cfg.Publish {
-		addrs, err := lookupHost(ctx, p.Hostname)
-		if err != nil || len(addrs) == 0 {
-			r.warn("DNS: %s does not resolve yet; %s", p.Hostname, certs)
-			r.hint(fmt.Sprintf("create a DNS record for %s pointing at %s", p.Hostname, strings.Join(edgeList, " or ")))
-			continue
-		}
-		var stray []string
-		strayV6 := false
-		for _, addr := range addrs {
-			if c := canonical(addr); !edge[c] {
-				stray = append(stray, c)
-				strayV6 = strayV6 || strings.Contains(c, ":")
-			}
-		}
-		if len(stray) == 0 {
-			r.ok("DNS: %s points at the edge", p.Hostname)
-			continue
-		}
-		r.warn("DNS: %s resolves to %s, which is not the edge (%s)", p.Hostname, strings.Join(stray, ", "), strings.Join(edgeList, ", "))
-		hints := []string{
-			fmt.Sprintf("point its DNS record at %s; a change can take a while to spread", strings.Join(edgeList, " or ")),
-			"a proxying CDN in front (such as Cloudflare's orange cloud) will not work: TLS has to end at home",
-		}
-		if strayV6 && !edgeHasV6 {
-			hints = append(hints, "remove its AAAA (IPv6) record: certificate authorities prefer IPv6, and that address is not the edge")
-		}
-		r.hint(hints...)
-	}
+	proj.CheckDNS(ctx, lookupHost, cfg, r.finding)
 }
 
-func canonical(addr string) string {
-	if ip, err := netip.ParseAddr(addr); err == nil {
-		return ip.Unmap().String()
-	}
-	return addr
-}
-
-func keys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// preflight is what one query of the VPS returns before a deploy.
+// preflight is proj.Preflight under the names this package's tests use.
 type preflight struct {
 	docker    string
 	compose   string
@@ -197,124 +121,19 @@ type preflight struct {
 }
 
 func parsePreflight(out string) *preflight {
-	p := &preflight{running: map[string]bool{}, listening: map[string]bool{}}
-	section := ""
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "::") {
-			section = line
-			p.canList = p.canList || section == "::listen"
-			continue
-		}
-		if line == "" {
-			continue
-		}
-		switch section {
-		case "::docker":
-			p.docker = line
-		case "::compose":
-			p.compose = line
-		case "::running":
-			p.running[line] = true
-		case "::listen":
-			// "tcp 0.0.0.0:443", "udp [::]:51820", "tcp *:80"
-			if f := strings.Fields(line); len(f) == 2 {
-				if i := strings.LastIndex(f[1], ":"); i >= 0 {
-					p.listening[f[0]+":"+f[1][i+1:]] = true
-				}
-			}
-		}
-	}
-	return p
+	p := proj.ParsePreflight(out)
+	return &preflight{docker: p.Docker, compose: p.Compose, running: p.Running, listening: p.Listening, canList: p.CanList}
 }
 
-// composeTooOld reports whether a `docker compose version --short` string is
-// a release before minCompose. Versions it cannot read are let through.
-func composeTooOld(v string) bool {
-	parts := strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3)
-	if len(parts) < 2 {
-		return false
-	}
-	major, err1 := strconv.Atoi(parts[0])
-	minor, err2 := strconv.Atoi(parts[1])
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return major < minCompose[0] || (major == minCompose[0] && minor < minCompose[1])
-}
+func composeTooOld(v string) bool { return proj.ComposeTooOld(v) }
 
 // preflightEdge checks, before anything is sent, that the VPS can run the
 // edge: ssh works, Docker and a recent Compose answer, and nothing else
 // holds the public ports.
 func (a *app) preflightEdge(ctx context.Context, r *reporter, cfg *config.Config) {
-	const script = `echo ::docker
-docker version --format '{{.Server.Version}}' || exit $?
-echo ::compose
-docker compose version --short || exit $?
-echo ::running
-if cd %s 2>/dev/null && test -f docker-compose.yml; then docker compose ps --services --status running 2>/dev/null; fi
-if command -v ss >/dev/null 2>&1; then
-	echo ::listen
-	ss -H -ltn | awk '{print "tcp", $4}'
-	ss -H -lun | awk '{print "udp", $4}'
-elif command -v netstat >/dev/null 2>&1; then
-	echo ::listen
-	netstat -ltn | awk '$1 ~ /^tcp/ {print "tcp", $4}'
-	netstat -lun | awk '$1 ~ /^udp/ {print "udp", $4}'
-fi
-exit 0`
 	c := a.client(cfg)
 	defer c.Close()
-	out, err := c.Run(ctx, fmt.Sprintf(script, cfg.EdgeDir), nil)
-	if err != nil {
-		r.fail("the VPS is not ready (%s)", cfg.SSH)
-		r.detail(err)
-		return
-	}
-	p := parsePreflight(string(out))
-	r.ok("ssh to %s works", cfg.SSH)
-	if composeTooOld(p.compose) {
-		r.fail("Compose %s on the VPS is too old; Hearthgate needs %d.%d or newer", p.compose, minCompose[0], minCompose[1])
-		r.hint("update it there: sudo apt-get update && sudo apt-get install docker-compose-plugin, or see https://docs.docker.com/compose/install/linux/")
-	} else {
-		r.ok("Docker %s and Compose %s on the VPS", p.docker, p.compose)
-	}
-
-	want := []struct {
-		proto string
-		port  int
-	}{{"tcp", cfg.HTTPSPort}, {"tcp", cfg.HTTPPort}, {"udp", cfg.WireGuardPort}}
-	var names, busy []string
-	for _, w := range want {
-		name := fmt.Sprintf("%d/%s", w.port, w.proto)
-		names = append(names, name)
-		if p.listening[fmt.Sprintf("%s:%d", w.proto, w.port)] {
-			busy = append(busy, name)
-		}
-	}
-	switch {
-	case p.running["tunnel"]:
-		r.ok("the edge is already running there and holds its ports")
-	case !p.canList:
-		r.skip("could not list the ports in use on the VPS (no ss or netstat there)")
-	case len(busy) > 0:
-		r.fail("%s already in use on the VPS by another program: %s", plural(len(busy), "port"), strings.Join(busy, ", "))
-		r.hint(
-			"find what holds it, on the VPS: sudo ss -ltnup | grep -E ':("+portPattern(busy)+") '",
-			"it is often a web server (nginx, Apache, Caddy) or another container (docker ps); stop or move it",
-		)
-	default:
-		r.ok("ports %s are free on the VPS", strings.Join(names, ", "))
-	}
-}
-
-func portPattern(busy []string) string {
-	var ports []string
-	for _, b := range busy {
-		port, _, _ := strings.Cut(b, "/")
-		ports = append(ports, port)
-	}
-	return strings.Join(ports, "|")
+	proj.PreflightEdge(ctx, c, cfg, r.finding)
 }
 
 // stage previews pending changes to the generated files and, once confirmed,
