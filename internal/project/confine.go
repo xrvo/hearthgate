@@ -12,9 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/xrvo/hearthgate/internal/render"
@@ -93,18 +96,60 @@ func (p *Project) WriteGenerated(name string, data []byte, mode fs.FileMode) err
 	return nil
 }
 
-// writeIn writes name inside root in place, so the bind mounts of running
-// containers keep pointing at the same file.
+// writeIn writes name inside root. Most files are written in place, so a
+// bind mount of the file itself keeps pointing at it. The directories caddy
+// and stream watch (renamedDirs) are mounted whole, so a file there is
+// written to a temporary file beside it and renamed over it: their reload
+// loops never see a half-written config.
 func writeIn(root *os.Root, name string, data []byte, mode fs.FileMode) error {
-	if dir := path.Dir(name); dir != "." {
+	dir := path.Dir(name)
+	if dir != "." {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
+	}
+	if slices.Contains(renamedDirs, dir) {
+		return replaceIn(root, name, data, mode)
 	}
 	if err := root.WriteFile(name, data, mode); err != nil {
 		return err
 	}
 	return root.Chmod(name, mode)
+}
+
+// renamedDirs are the directories, relative to generated/, whose files
+// writeIn replaces by rename.
+var renamedDirs = []string{
+	strings.TrimPrefix(render.HomeDir, GeneratedDir+"/") + "caddy",
+	strings.TrimPrefix(render.HomeDir, GeneratedDir+"/") + "stream",
+}
+
+// replaceIn writes data to a new temporary file in name's directory and
+// renames it over name, all inside root. A link at name is replaced, not
+// followed.
+func replaceIn(root *os.Root, name string, data []byte, mode fs.FileMode) error {
+	tmp := path.Join(path.Dir(name), "."+path.Base(name)+".tmp-"+strconv.FormatUint(rand.Uint64(), 36))
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
+		root.Remove(tmp)
+	}
+	return err
 }
 
 // readProjectFile reads a rendered file by its path relative to the project:
