@@ -75,6 +75,7 @@ type data struct {
 	Preshared               string
 	RedirectPort            string
 	EdgeHash                string
+	AgentPorts              []int // the agents' listen ports, ascending
 	Images
 }
 
@@ -112,6 +113,10 @@ func Render(cfg *config.Config, st *state.State, images Images, owner *Owner) (F
 		Preshared: st.Preshared,
 		Images:    images,
 	}
+	for _, a := range cfg.Agents {
+		d.AgentPorts = append(d.AgentPorts, a.Listen)
+	}
+	sort.Ints(d.AgentPorts)
 	if cfg.HTTPSPort != 443 {
 		d.RedirectPort = ":" + strconv.Itoa(cfg.HTTPSPort)
 	}
@@ -130,8 +135,11 @@ func Render(cfg *config.Config, st *state.State, images Images, owner *Owner) (F
 		path, tmpl string
 		mode       fs.FileMode
 	}{
+		// The gateway's watcher (docker-compose.yml) reads these three as
+		// data and never runs a line of them: the web UI can write here.
 		{HomeDir + "tunnel/wg0.conf", "home-wg0.conf.tmpl", 0o600},
-		{HomeDir + "tunnel/firewall.sh", "home-firewall.sh.tmpl", 0o644},
+		{HomeDir + "tunnel/firewall.rules", "home-firewall.rules.tmpl", 0o644},
+		{HomeDir + "tunnel/agent-ports", "home-agent-ports.tmpl", 0o644},
 		{HomeDir + "caddy/Caddyfile", "home-Caddyfile.tmpl", 0o644},
 		{HomeDir + "stream/nginx.conf", "home-nginx.conf.tmpl", 0o644},
 		{EdgeDir + "tunnel/wg0.conf", "edge-wg0.conf.tmpl", 0o600},
