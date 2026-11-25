@@ -13,10 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
-	"github.com/xrvo/hearthgate/internal/render"
 )
 
 const testConfig = `
@@ -487,32 +485,6 @@ func TestEdgeDownAsksFirst(t *testing.T) {
 	}
 }
 
-func TestParseEdgeState(t *testing.T) {
-	st := parseEdgeState("::absent\n")
-	if st.installed {
-		t.Error("absent edge reported as installed")
-	}
-	st = parseEdgeState("::files\nabc123  docker-compose.yml\r\ndef456 *nginx.conf\n::running\ntunnel\n::tunnel\nKEY=\t1700000000\nnow\n1700000042\n")
-	if !st.installed || !st.running["tunnel"] || st.running["proxy"] {
-		t.Errorf("running = %v", st.running)
-	}
-	if st.sums["docker-compose.yml"] != "abc123" || st.sums["nginx.conf"] != "def456" {
-		t.Errorf("sums = %v", st.sums)
-	}
-	if age, err := handshakeAge(st.handshake); err != nil || age != 42*time.Second {
-		t.Errorf("handshake age = %v, %v", age, err)
-	}
-
-	bundle := render.Files{"a": {Content: []byte("abc")}, "b": {Content: []byte("x")}}
-	sums := map[string]string{"a": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "b": "wrong"}
-	if got := differing(bundle, sums); len(got) != 1 || got[0] != "b" {
-		t.Errorf("differing = %v", got)
-	}
-	if got := differing(bundle, nil); len(got) != 2 {
-		t.Errorf("differing with nothing on the edge = %v", got)
-	}
-}
-
 func TestColor(t *testing.T) {
 	changes := []change{{path: "generated/edge/proxy/nginx.conf", lines: []string{"- old", "+ new"}}}
 	var plain, coloured bytes.Buffer
@@ -578,27 +550,6 @@ func TestCheckHints(t *testing.T) {
 	cert := report(x509.UnknownAuthorityError{})
 	if !strings.Contains(cert, "is not valid") || !strings.Contains(cert, "docker compose logs caddy") {
 		t.Errorf("untrusted certificate:\n%s", cert)
-	}
-
-	var out bytes.Buffer
-	tunnelHints(&reporter{app: &app{out: &out}}, cfg)
-	for _, want := range []string{"docker compose up -d", "open 51820/udp", "edge.address (198.51.100.7)", "ctl rotate"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("tunnel hints lack %q:\n%s", want, out.String())
-		}
-	}
-}
-
-func TestHandshakeAge(t *testing.T) {
-	age, err := handshakeAge("abcKEY=\t1700000000\nnow\n1700000042\n")
-	if err != nil || age != 42*time.Second {
-		t.Errorf("age = %v, err = %v", age, err)
-	}
-	if _, err := handshakeAge("abcKEY=\t0\nnow\n1700000042\n"); err == nil || !strings.Contains(err.Error(), "never connected") {
-		t.Errorf("zero handshake: err = %v", err)
-	}
-	if _, err := handshakeAge("garbage"); err == nil {
-		t.Error("garbage output was accepted")
 	}
 }
 

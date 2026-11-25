@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	proj "github.com/xrvo/hearthgate/internal/project"
@@ -14,9 +13,6 @@ import (
 
 // The checks themselves are in internal/project (check*.go), which returns
 // them as proj.Findings; this file prints them.
-
-// A handshake older than this means the tunnel is down.
-const maxHandshakeAge = proj.MaxHandshakeAge
 
 type reporter struct {
 	app    *app
@@ -152,7 +148,7 @@ func (a *app) cmdCheck(ctx context.Context) error {
 		if files != nil {
 			bundle = files.WithPrefix(render.EdgeDir)
 		}
-		if st := a.reportEdge(ctx, r, cfg, bundle); st != nil && st.running["tunnel"] {
+		if st := a.reportEdge(ctx, r, cfg, bundle); st != nil && st.Running["tunnel"] {
 			a.probeHome(ctx, r, cfg)
 		}
 	}
@@ -171,11 +167,6 @@ func tlsFailure(r *reporter, cfg *config.Config, hostname, addr string, err erro
 	r.finding(proj.TLSFailure(cfg, hostname, addr, err))
 }
 
-// tunnelHints lists why home would not be connected to the edge.
-func tunnelHints(r *reporter, cfg *config.Config) {
-	r.hint(proj.TunnelHints(cfg)...)
-}
-
 // probeHome tries, from inside the edge's tunnel namespace, to open ports on
 // the home gateway. Only 443 may answer; anything else open is a hole in the
 // home firewall.
@@ -185,9 +176,5 @@ func (a *app) probeHome(ctx context.Context, r *reporter, cfg *config.Config) {
 	defer c.Close()
 	proj.ProbeHome(ctx, c, cfg, r.finding)
 }
-
-// handshakeAge parses the output of `wg show wg0 latest-handshakes`, followed
-// by a line "now" and the edge's current Unix time.
-func handshakeAge(out string) (time.Duration, error) { return proj.ParseHandshakeAge(out) }
 
 func parseProbe(out string) map[int]string { return proj.ParseHomeProbe(out) }

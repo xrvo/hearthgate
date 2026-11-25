@@ -74,7 +74,7 @@ func (a *app) cmdDeploy(ctx context.Context, yes bool, wait time.Duration) error
 			return ctx.Err()
 		}
 		fmt.Fprintf(a.out, "%s The edge is installed and running, so this is about the home side or the path to it:\n", a.paint(red, "Home has not connected."))
-		tunnelHints(r, cfg)
+		r.hint(proj.TunnelHints(cfg)...)
 		a.next(step{cmdUp, "start the home gateway, if it is not running"}, step{cmdCheck, "verify once it is up"})
 		return errReported
 	}
@@ -86,22 +86,7 @@ func (a *app) cmdDeploy(ctx context.Context, yes bool, wait time.Duration) error
 func (a *app) waitForTunnel(ctx context.Context, cfg *config.Config, wait time.Duration) bool {
 	c := a.client(cfg)
 	defer c.Close()
-	deadline := time.Now().Add(wait)
-	for {
-		if st, err := a.edgeState(ctx, c, cfg, nil); err == nil {
-			if age, err := handshakeAge(st.handshake); err == nil && age <= maxHandshakeAge {
-				return true
-			}
-		}
-		if ctx.Err() != nil || !time.Now().Add(3*time.Second).Before(deadline) {
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(3 * time.Second):
-		}
-	}
+	return proj.WaitForTunnel(ctx, c, cfg, wait, nil) == nil
 }
 
 // reportDNS checks that each published hostname resolves to the edge. A
