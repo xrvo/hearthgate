@@ -20,7 +20,7 @@ var ErrInitialized = errors.New("the project is already set up: generated/state.
 //
 // Init reports StepKeys, StepRender, StepSave and StepWrite.
 func (p *Project) Init(cfg *config.Config, progress Progress) (render.Files, error) {
-	if state.Exists(p.StatePath()) {
+	if p.HasState() {
 		return nil, ErrInitialized
 	}
 	progress.Emit(Event{Kind: EventStep, Step: StepKeys, Title: "Generate the tunnel keys"})
@@ -34,7 +34,7 @@ func (p *Project) Init(cfg *config.Config, progress Progress) (render.Files, err
 		return nil, err
 	}
 	progress.Emit(Event{Kind: EventStep, Step: StepSave, Title: "Save the keys"})
-	if err := st.Save(p.StatePath()); err != nil {
+	if err := p.SaveState(st); err != nil {
 		return nil, err
 	}
 	progress.Emit(Event{Kind: EventStep, Step: StepWrite, Title: "Write the generated files"})

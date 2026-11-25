@@ -236,26 +236,25 @@ func TestCustomPorts(t *testing.T) {
 	wantAll(t, "home wg0.conf", content(t, files, HomeDir+"tunnel/wg0.conf"), "Endpoint = vps.example.net:51900")
 }
 
-func TestHashesTrackContent(t *testing.T) {
-	envHash := func(f Files) string {
-		for _, line := range strings.Split(content(t, f, EnvFile), "\n") {
-			if v, ok := strings.CutPrefix(line, "HEARTHGATE_CONFIG_HASH="); ok {
-				return v
-			}
-		}
-		t.Fatal("no HEARTHGATE_CONFIG_HASH in .env")
-		return ""
-	}
+// A home-only change must leave .env alone: the web UI can't write .env, and
+// tells the user to run ctl whenever it would change (spike S3). The home
+// containers reload by themselves, so nothing in .env tracks their files.
+// A home-only change must not restart the edge either.
+func TestHomeChangeLeavesEnvAndEdge(t *testing.T) {
 	cfgA, _ := config.Parse([]byte(sample))
 	cfgB, _ := config.Parse([]byte(strings.Replace(sample, "paperless:8000", "paperless:8001", 1)))
 	st, _ := state.New()
 	a, _ := Render(cfgA, st, testImages, nil)
 	b, _ := Render(cfgB, st, testImages, nil)
-
-	if envHash(a) == envHash(b) {
-		t.Error("home hash did not change when a published target changed")
+	if bytes.Equal(a[HomeDir+"caddy/Caddyfile"].Content, b[HomeDir+"caddy/Caddyfile"].Content) {
+		t.Fatal("the change did not reach the home files; the test checks nothing")
 	}
-	// A home-only change must not restart the edge.
+	if !bytes.Equal(a[EnvFile].Content, b[EnvFile].Content) {
+		t.Errorf(".env changed for a home-only change:\n%s\n---\n%s", a[EnvFile].Content, b[EnvFile].Content)
+	}
+	if strings.Contains(string(a[EnvFile].Content), "CONFIG_HASH") {
+		t.Error(".env still carries a config hash")
+	}
 	if !bytes.Equal(a[EdgeDir+"docker-compose.yml"].Content, b[EdgeDir+"docker-compose.yml"].Content) {
 		t.Error("edge compose changed for a home-only change")
 	}

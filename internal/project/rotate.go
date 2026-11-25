@@ -14,7 +14,7 @@ import (
 // no keys to replace yet. Callers ask for confirmation first: the tunnel is
 // down until both sides have the new keys.
 func Rotate(ctx context.Context, statePath string, apply func(context.Context, *state.State) error, p Progress) error {
-	if _, err := state.Load(statePath); err != nil {
+	if _, err := loadStateAt(statePath); err != nil {
 		return err
 	}
 	p.Emit(Event{Kind: EventStep, Step: "rotate", Title: "Make new keys"})

@@ -48,37 +48,60 @@ func Exists(path string) bool {
 func Load(path string) (*State, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%s not found: run `ctl init` first", path)
+		return nil, NotFound(path)
 	}
 	if err != nil {
 		return nil, err
 	}
+	return Parse(data, path)
+}
+
+// NotFound is the error for a state file that doesn't exist at path.
+func NotFound(path string) error {
+	return fmt.Errorf("%s not found: run `ctl init` first", path)
+}
+
+// Parse sanity-checks the contents of a state file; name is how errors
+// refer to it.
+func Parse(data []byte, name string) (*State, error) {
 	var s State
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, fmt.Errorf("%s is corrupt: %w", path, err)
+		return nil, fmt.Errorf("%s is corrupt: %w", name, err)
 	}
 	for _, k := range []string{s.HomePrivate, s.EdgePrivate} {
 		if _, err := keys.Public(k); err != nil {
-			return nil, fmt.Errorf("%s is corrupt: %w", path, err)
+			return nil, fmt.Errorf("%s is corrupt: %w", name, err)
 		}
 	}
 	if s.Preshared == "" {
-		return nil, fmt.Errorf("%s is corrupt: missing preshared key", path)
+		return nil, fmt.Errorf("%s is corrupt: missing preshared key", name)
 	}
 	return &s, nil
 }
 
+// Mode is the state file's permission: readable by its owner only.
+const Mode fs.FileMode = 0o600
+
+// Encode returns the contents of the state file.
+func (s *State) Encode() ([]byte, error) {
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
 // Save writes the state file readable by its owner only.
 func (s *State) Save(path string) error {
-	data, err := json.MarshalIndent(s, "", "  ")
+	data, err := s.Encode()
 	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(path, data, Mode); err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	return os.Chmod(path, Mode)
 }

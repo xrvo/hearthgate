@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -16,37 +15,15 @@ import (
 
 // Project is a Hearthgate project directory: hearthgate.yml, the keys and the
 // generated files. ctl makes one from its -dir and -config flags; the web UI
-// from its mounted project directory.
+// from its mounted project directory. Its file access is in paths.go and
+// confine.go.
 type Project struct {
 	// Dir is the project directory, holding generated/ and .env.
 	Dir string
-	// ConfigPath is the hearthgate.yml to read and write. Empty means
-	// hearthgate.yml in Dir.
+	// ConfigPath is a hearthgate.yml named with ctl's -config, read and
+	// written as given. Empty means generated/hearthgate.yml, behind the
+	// top-level link (see SettleConfig).
 	ConfigPath string
-}
-
-// Config returns the path of hearthgate.yml.
-func (p *Project) Config() string {
-	if p.ConfigPath == "" {
-		return filepath.Join(p.Dir, "hearthgate.yml")
-	}
-	return p.ConfigPath
-}
-
-// StatePath returns the path of the saved keys, generated/state.json.
-func (p *Project) StatePath() string { return filepath.Join(p.Dir, "generated", "state.json") }
-
-// WriteConfig stores a new hearthgate.yml, owned like the project directory.
-// It does not check content: write only a document that config.Parse accepts.
-func (p *Project) WriteConfig(content []byte) error {
-	path := p.Config()
-	if err := os.WriteFile(path, content, 0o644); err != nil {
-		return err
-	}
-	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
-		os.Chown(path, uid, gid)
-	}
-	return nil
 }
 
 // Answers is what a first setup asks for: enough for a working tunnel with
