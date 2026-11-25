@@ -7,7 +7,8 @@ package project
 //     CheckHostnameDNS for one hostname);
 //   - check_tls.go: does each hostname answer through the edge with a valid
 //     certificate (CheckEndpoints, CheckTLS, and the classification
-//     TLSFailure and CertificateFinding that M5's probe reuses);
+//     TLSFailure and CertificateFinding that M5's probe reuses, and
+//     AppFailure, which only the probe makes);
 //   - check_edge.go: the checks run over ssh (PreflightEdge, ProbeHome) and
 //     the tunnel's handshake age and hints.
 //
