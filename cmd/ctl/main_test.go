@@ -154,6 +154,29 @@ func TestInitThenApply(t *testing.T) {
 	}
 }
 
+// A terminal on standard input means someone is there to be pointed at the web UI.
+func TestInitPointsAtWebUI(t *testing.T) {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		if tty, err = os.Open("/dev/null"); err != nil {
+			t.Skip("no character device to stand in for a terminal")
+		}
+	}
+	defer tty.Close()
+	dir := t.TempDir()
+	var out bytes.Buffer
+	code := run(context.Background(), []string{"init", "-dir", dir}, tty, &out, &out)
+	for _, want := range []string{"https://<this server>:8484", "docker compose logs hearthgate"} {
+		if code != 0 || !strings.Contains(out.String(), want) {
+			t.Errorf("init on a terminal: code %d, output lacks %q:\n%s", code, want, out.String())
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("init on a terminal wrote files: %v", entries)
+	}
+}
+
+// Without a terminal, init writes the example config; with one, it generates.
 func TestInitWritesStartingConfig(t *testing.T) {
 	dir := t.TempDir()
 	code, out := ctl(t, dir, "", "init")
