@@ -2,8 +2,9 @@
 // functions from numbers to markup, no state, no JavaScript needed to read
 // them.
 //
-// Ticket C0 fixed the types and signatures below; V1 fills in the bodies
-// (until then they return placeholders) and owns the golden-file tests.
+// Ticket C0 fixed the types and signatures below; V1 implemented them
+// (draw.go, format.go) with golden-file tests in testdata/ (go test
+// -update rewrites them).
 // Consumers: P5 (Dashboard, hostname page), P6 (Activity), P7 (Edge
 // meters), and L2's app.js, which reads the Attr* data attributes for the
 // crosshair readout.
@@ -21,7 +22,6 @@
 package chart
 
 import (
-	"fmt"
 	"html/template"
 	"math"
 	"time"
@@ -109,6 +109,20 @@ const (
 	ClassWarning   = "status-warning"
 	ClassCritical  = "status-critical"
 	ClassNone      = "status-none"
+
+	// Added by V1 beyond C0's list.
+	ClassBase    = "chart-base"     // with ClassGrid: the zero (or bottom) line, in the axis colour
+	ClassHit     = "chart-hit"      // a transparent hover target, one per step
+	ClassReadout = "chart-readout"  // the <p> app.js writes the hovered readout into
+	ClassEmpty   = "chart-empty"    // with ClassAxis: the "No data" text of an empty chart
+	ClassLegend  = "chart-legend"   // the <p> legend under a line chart
+	ClassKey     = "chart-key"      // a legend swatch <span>
+	ClassKeyLine = "chart-key-line" // with ClassKey: the series swatch (2 px line)
+	ClassKeyBar  = "chart-key-bar"  // with ClassKey and ClassCritical: the error bar swatch
+	ClassCell    = "chart-cell"     // an uptime strip cell; combined with a status class
+	ClassTrack   = "chart-track"    // a meter's background track
+	ClassFill    = "chart-fill"     // a meter's filled part; combined with a status class
+	ClassLabel   = "chart-label"    // a meter's label and value text
 )
 
 // The data attributes app.js (L2) reads for the crosshair. A chart's root
@@ -118,6 +132,17 @@ const (
 // whose textContent app.js sets, and one <line class="chart-crosshair">,
 // which it moves to AttrX. app.js only ever sets textContent and the line's
 // x1/x2: it builds no markup.
+//
+// In full: every chart's root <svg> has data-chart="sparkline", "line",
+// "bars", "strip" or "meter". In the <figure> charts (line, bars, strip)
+// each step is one element with data-x="<x centre>" and
+// data-readout="<text>" (a transparent <rect class="chart-hit"> for line and
+// bars, the coloured <rect class="chart-cell"> itself for the strip), and
+// the <figure> holds <line class="chart-crosshair" x1="-1" x2="-1"> inside
+// the <svg> and <p class="chart-readout" data-readout-target="">. app.js
+// sets the line's x1 and x2 to the hovered data-x (viewBox units, so no
+// conversion) and the readout's textContent to its data-readout. The
+// crosshair starts outside the viewBox; app.css hides it until hover.
 const (
 	AttrChart         = "data-chart"
 	AttrX             = "data-x"
@@ -164,35 +189,35 @@ type Slot struct {
 // cells. It returns an <svg> with a <title> naming the series and its last
 // value; no table twin (the number beside it is the text alternative).
 func Sparkline(s Series, size Size) template.HTML {
-	return placeholder("sparkline")
+	return sparkline(s, size)
 }
 
 // Line draws s as a line (or area) chart with time and value axis ticks,
 // optional error bars and bands. It returns a <figure> holding the <svg>,
 // the crosshair elements, and the table twin in <details>.
 func Line(s Series, opt LineOptions) template.HTML {
-	return placeholder("line")
+	return lineChart(s, opt)
 }
 
 // UptimeStrip draws one cell per slot, coloured by status, left to right:
 // availability over the range (P5), or Activity's 30-day strip (P6). It
 // returns a <figure> with the strip and its table twin in <details>.
 func UptimeStrip(title string, slots []Slot, size Size) template.HTML {
-	return placeholder("strip")
+	return uptimeStrip(title, slots, size)
 }
 
 // Meter draws a horizontal gauge of value out of max (VPS load, memory,
 // disk on the Edge page), coloured by status, with the label and the
 // formatted value as text. It returns an <svg> with a <title>; no twin.
 func Meter(label string, value, max float64, unit Unit, status Status, size Size) template.HTML {
-	return placeholder("meter")
+	return meter(label, value, max, unit, status, size)
 }
 
 // ErrorBars draws s as bars, one per step, in the critical colour where a
 // value is above zero (server errors over the range). It returns a <figure>
 // with the <svg>, the crosshair elements and the table twin in <details>.
 func ErrorBars(s Series, title string, size Size) template.HTML {
-	return placeholder("bars")
+	return errorBars(s, title, size)
 }
 
 // Format returns v as the UI writes numbers of unit u, so tiles and charts
@@ -202,10 +227,5 @@ func Format(v float64, u Unit) string {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return "–"
 	}
-	return fmt.Sprint(v) // placeholder until V1
-}
-
-// placeholder stands in for a chart until V1 implements it.
-func placeholder(kind string) template.HTML {
-	return template.HTML(`<svg class="` + ClassChart + `" data-placeholder="` + kind + `" viewBox="0 0 1 1"></svg>`)
+	return format(v, u)
 }
