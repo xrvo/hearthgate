@@ -1,0 +1,470 @@
+package monitor
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"log"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+)
+
+// KickMinGap is the least time between two kicked runs of one source
+// (Control.Kick): a kick sooner after the previous run waits until then.
+const KickMinGap = 5 * time.Second
+
+// edgeCloseTimeout bounds ending the SSH master (EdgePoller.Close), which
+// waits for the OpLock.
+const edgeCloseTimeout = 30 * time.Second
+
+// SamplerOptions configure NewSampler.
+type SamplerOptions struct {
+	// Store is where samples go; required. When it also has
+	// SetHistoryDays(int) (*HistoryStore does), history-length changes are
+	// applied to it.
+	Store Store
+	// Config returns the current hearthgate.yml, read on every run of every
+	// source; required. While it fails (not set up yet) nothing is sampled.
+	Config func() (*config.Config, error)
+
+	// The sources. A nil one is not run.
+	Probe     Probe
+	Gateway   GatewayStatus
+	AccessLog AccessLog
+	// Edge is the SSH poll. When it also has Close(context.Context) error
+	// (*EdgePoller does), it is closed, ending the shared SSH connection,
+	// when edge.ssh changes and when Run returns.
+	Edge EdgePoll
+	// EdgePaths returns the edge bundle's paths to checksum (EdgePoll.Poll).
+	EdgePaths func() []string
+
+	// SettingsRoot is the web-data volume, where the settings live
+	// (SettingsName). Nil keeps them in memory only.
+	SettingsRoot *os.Root
+
+	// Clock is the sampler's time; SystemClock when nil.
+	Clock Clock
+	// Logf receives the sampler's log lines; log.Printf when nil.
+	Logf func(format string, args ...any)
+}
+
+// Sampler runs every source at its cadence (B1) and feeds the store and the
+// event detector, from Run until its context ends, whether or not anyone is
+// signed in. Only the edge poll takes the OpLock (inside EdgePoll), so
+// probes and the status file keep running during operations. It is the
+// Control the pages use, and safe for concurrent use.
+type Sampler struct {
+	o      SamplerOptions
+	clock  Clock
+	logf   func(string, ...any)
+	events *EventDetector
+
+	kicks map[Source]chan struct{}
+
+	mu        sync.Mutex
+	settings  Settings
+	loadErr   error
+	changed   chan struct{}     // closed and replaced when settings change
+	gen       uint64            // counts settings changes
+	armed     map[Source]uint64 // per running loop, the gen its timer was last armed under (tests wait on it)
+	published []string          // hostnames last seen in the config, for Retain
+	ssh       string            // cfg.SSH last seen
+	sawConfig bool
+	cfg       *config.Config    // the config last read
+	errs      map[string]string // the last error logged per source, so a streak logs once
+
+	wg sync.WaitGroup // background work started outside the loops (closing the SSH master)
+}
+
+var _ Control = (*Sampler)(nil)
+
+// NewSampler returns a sampler with the settings loaded from
+// o.SettingsRoot. A settings file that can't be used starts from the
+// defaults; SettingsError says why. The store gets the history length now.
+func NewSampler(o SamplerOptions) (*Sampler, error) {
+	if o.Store == nil || o.Config == nil {
+		return nil, errors.New("sampler: Store and Config are required")
+	}
+	s := &Sampler{
+		o:       o,
+		clock:   o.Clock,
+		logf:    o.Logf,
+		events:  NewEventDetector(o.Store),
+		changed: make(chan struct{}),
+		errs:    map[string]string{},
+		kicks:   map[Source]chan struct{}{},
+		armed:   map[Source]uint64{},
+	}
+	if s.clock == nil {
+		s.clock = SystemClock
+	}
+	if s.logf == nil {
+		s.logf = log.Printf
+	}
+	for _, src := range []Source{SourceProbe, SourceGateway, SourceAccessLog, SourceEdge} {
+		s.kicks[src] = make(chan struct{}, 1)
+	}
+	s.settings = DefaultSettings()
+	if o.SettingsRoot != nil {
+		s.settings, s.loadErr = LoadSettings(o.SettingsRoot)
+		if s.loadErr != nil {
+			s.logf("monitor: using the default monitoring settings: %v", s.loadErr)
+		}
+	}
+	s.applyHistoryDays(s.settings.HistoryDays)
+	return s, nil
+}
+
+// Events is the sampler's event detector, for producers that feed it
+// samples of their own (none yet).
+func (s *Sampler) Events() *EventDetector { return s.events }
+
+// SettingsError is why the settings file was not used at start, or nil.
+func (s *Sampler) SettingsError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadErr
+}
+
+// Settings implements Control.
+func (s *Sampler) Settings() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.settings
+	st.HandshakeOnly = slices.Clone(st.HandshakeOnly)
+	return st
+}
+
+// SetSettings implements Control: it normalizes st, saves it to web-data,
+// then applies it at once: the cadences re-arm from each source's last run,
+// and the store keeps the new history length.
+func (s *Sampler) SetSettings(st Settings) error {
+	st, err := st.Normalize()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.o.SettingsRoot != nil {
+		if err := SaveSettings(s.o.SettingsRoot, st); err != nil {
+			return err
+		}
+	}
+	days := s.settings.HistoryDays
+	s.settings, s.loadErr = st, nil
+	close(s.changed)
+	s.changed = make(chan struct{})
+	s.gen++
+	if st.HistoryDays != days {
+		s.applyHistoryDays(st.HistoryDays)
+	}
+	return nil
+}
+
+func (s *Sampler) applyHistoryDays(days int) {
+	if h, ok := s.o.Store.(interface{ SetHistoryDays(int) }); ok {
+		h.SetHistoryDays(days)
+	}
+}
+
+// Kick implements Control.
+func (s *Sampler) Kick(src Source) {
+	if ch, ok := s.kicks[src]; ok {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// ResetHistory implements Control.
+func (s *Sampler) ResetHistory() error {
+	s.o.Store.Reset()
+	return nil
+}
+
+// AgentPorts returns the agent listen ports of the config last read, for
+// GatewayStatusOptions.AgentPorts. Nil (every agent line kept) before the
+// first config was read.
+func (s *Sampler) AgentPorts() []int {
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+	if cfg == nil {
+		return nil
+	}
+	ports := make([]int, 0, len(cfg.Agents))
+	for _, a := range cfg.Agents {
+		ports = append(ports, a.Listen)
+	}
+	return ports
+}
+
+// Run samples until ctx ends, then ends the SSH master and returns once
+// every source has stopped. Call it once.
+func (s *Sampler) Run(ctx context.Context) {
+	now := s.clock.Now()
+	s.events.Resume(s.o.Store.Events(time.Time{}, now.Add(maxFutureSkew)))
+
+	var loops sync.WaitGroup
+	start := func(src Source, ok bool, run func(context.Context)) {
+		if ok {
+			loops.Go(func() { s.loop(ctx, src, run) })
+		}
+	}
+	start(SourceProbe, s.o.Probe != nil, s.runProbes)
+	start(SourceGateway, s.o.Gateway != nil, s.runGateway)
+	start(SourceAccessLog, s.o.AccessLog != nil, s.runAccessLog)
+	start(SourceEdge, s.o.Edge != nil, s.runEdge)
+	loops.Wait()
+	s.mu.Lock()
+	clear(s.armed)
+	s.mu.Unlock()
+
+	if c, ok := s.o.AccessLog.(interface{ Close() error }); ok {
+		c.Close()
+	}
+	s.closeEdge(context.WithoutCancel(ctx))
+	s.wg.Wait()
+}
+
+// loop runs src at once (unless it runs only when asked), then every
+// cadence from the start of the previous run, and as soon as it can after a
+// kick (KickMinGap after the previous run at the earliest). A run that takes
+// longer than the cadence delays the next one; runs never overlap, and a
+// late run doesn't make the following ones bunch up.
+func (s *Sampler) loop(ctx context.Context, src Source, run func(context.Context)) {
+	// A zero timer is never registered as a waiter, so a fake clock's
+	// BlockUntil counts only armed loops.
+	t := s.clock.NewTimer(0)
+	t.Stop()
+	defer t.Stop()
+	var last time.Time // the start of the previous run
+	kicked := false
+	for {
+		s.mu.Lock()
+		every := s.interval(src)
+		changed, gen := s.changed, s.gen
+		s.mu.Unlock()
+
+		now := s.clock.Now()
+		armed, d := false, time.Duration(0)
+		if every > 0 {
+			armed = true
+			if !last.IsZero() {
+				d = last.Add(every).Sub(now)
+			}
+		}
+		if kicked {
+			k := time.Duration(0)
+			if !last.IsZero() {
+				k = last.Add(KickMinGap).Sub(now)
+			}
+			if !armed || k < d {
+				d = k
+			}
+			armed = true
+		}
+		if armed {
+			t.Reset(d)
+		} else {
+			t.Stop()
+		}
+		s.mu.Lock()
+		s.armed[src] = gen
+		s.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.kicks[src]:
+			kicked = true
+			continue
+		case <-changed:
+			continue
+		case fired := <-t.C():
+			// Keep to the cadence's grid: the next run is due a cadence after
+			// this one was due, unless this one is a whole cadence late (a
+			// run overran it) or was kicked.
+			now := s.clock.Now()
+			if kicked || every <= 0 || now.Sub(fired) >= every || fired.After(now) {
+				fired = now
+			}
+			last, kicked = fired, false
+		}
+		run(ctx)
+	}
+}
+
+// interval is src's cadence under the current settings; 0 runs it only when
+// kicked. Call with mu held.
+func (s *Sampler) interval(src Source) time.Duration {
+	switch src {
+	case SourceProbe:
+		return s.settings.ProbeInterval
+	case SourceGateway:
+		return GatewayStatusInterval
+	case SourceAccessLog:
+		return AccessLogInterval
+	case SourceEdge:
+		return s.settings.EdgePollInterval
+	}
+	return 0
+}
+
+// config reads the current config, and acts on what changed since the last
+// read: hostnames no longer published are forgotten by the detector, and a
+// change of edge.ssh ends the SSH master (M6: switching SSH off leaves Poll
+// running nothing, and a different login must not reuse the old master).
+func (s *Sampler) config(ctx context.Context) *config.Config {
+	cfg, err := s.o.Config()
+	if err != nil || cfg == nil {
+		if err == nil {
+			err = errors.New("no configuration")
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.report("config", err)
+		}
+		return nil
+	}
+	s.report("config", nil)
+	published := make([]string, 0, len(cfg.Publish))
+	for _, p := range cfg.Publish {
+		published = append(published, p.Hostname)
+	}
+	s.mu.Lock()
+	retain := s.sawConfig && !slices.Equal(published, s.published)
+	sshChanged := s.sawConfig && cfg.SSH != s.ssh
+	s.published, s.ssh, s.sawConfig, s.cfg = published, cfg.SSH, true, cfg
+	s.mu.Unlock()
+	if retain {
+		s.events.Retain(published)
+	}
+	if sshChanged {
+		s.wg.Go(func() { s.closeEdge(context.WithoutCancel(ctx)) })
+	}
+	return cfg
+}
+
+// closeEdge ends the edge poll's SSH master, if it has one.
+func (s *Sampler) closeEdge(ctx context.Context) {
+	c, ok := s.o.Edge.(interface{ Close(context.Context) error })
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, edgeCloseTimeout)
+	defer cancel()
+	if err := c.Close(ctx); err != nil {
+		s.logf("monitor: ending the edge's SSH connection: %v", err)
+	}
+}
+
+// report logs the first error of a streak for key, and once when it ends.
+func (s *Sampler) report(key string, err error) {
+	s.mu.Lock()
+	prev, had := s.errs[key]
+	switch {
+	case err == nil && had:
+		delete(s.errs, key)
+	case err != nil && prev != err.Error():
+		s.errs[key] = err.Error()
+	default:
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	if err != nil {
+		s.logf("monitor: %s: %v", key, err)
+	} else {
+		s.logf("monitor: %s: working again", key)
+	}
+}
+
+// runProbes probes every published hostname at once (each probe waits its
+// own jitter first) and records each sample as it arrives.
+func (s *Sampler) runProbes(ctx context.Context) {
+	cfg := s.config(ctx)
+	if cfg == nil {
+		return
+	}
+	ho := s.Settings().HandshakeOnly
+	var wg sync.WaitGroup
+	for _, p := range cfg.Publish {
+		t := ProbeTarget{Hostname: p.Hostname, HandshakeOnly: slices.Contains(ho, p.Hostname)}
+		wg.Go(func() {
+			smp := s.o.Probe.Probe(ctx, cfg, t)
+			if ctx.Err() != nil {
+				return
+			}
+			s.o.Store.AddProbe(smp)
+			s.events.Probe(cfg, smp)
+		})
+	}
+	wg.Wait()
+}
+
+// runGateway reads the status file. A missing file is quiet (the gateway
+// isn't up yet, or is older than the status file); an invalid one is
+// logged once.
+func (s *Sampler) runGateway(ctx context.Context) {
+	g, err := s.o.Gateway.Read(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		s.report(string(SourceGateway), err)
+		return
+	}
+	s.report(string(SourceGateway), nil)
+	s.o.Store.AddGateway(g)
+	s.events.Gateway(g)
+}
+
+// runAccessLog records what Caddy logged since the last read; on an error
+// it still records the samples counted before it (M4).
+func (s *Sampler) runAccessLog(ctx context.Context) {
+	cfg := s.config(ctx)
+	if cfg == nil {
+		return
+	}
+	samples, err := s.o.AccessLog.Collect(ctx, cfg)
+	if ctx.Err() == nil {
+		s.report(string(SourceAccessLog), err)
+	}
+	if err != nil && len(samples) == 0 {
+		return // nothing was read: the minutes stay gaps
+	}
+	s.o.Store.AddTraffic(s.clock.Now(), samples)
+}
+
+// runEdge polls the edge over SSH; without edge.ssh nothing runs. A failed
+// poll records nothing: the last sample stays until it goes stale.
+func (s *Sampler) runEdge(ctx context.Context) {
+	cfg := s.config(ctx)
+	if cfg == nil {
+		return
+	}
+	var paths []string
+	if s.o.EdgePaths != nil {
+		paths = s.o.EdgePaths()
+	}
+	e, err := s.o.Edge.Poll(ctx, cfg, paths)
+	if ctx.Err() != nil {
+		return
+	}
+	if errors.Is(err, ErrNoSSH) {
+		s.report(string(SourceEdge), nil)
+		return
+	}
+	s.report(string(SourceEdge), err)
+	if err == nil {
+		s.o.Store.AddEdge(e)
+	}
+}

@@ -1,0 +1,93 @@
+package main
+
+// Monitoring (M7): the store, the sampler and its sources, started with the
+// server and stopped by Close. The sampler runs whether or not anyone is
+// signed in; the edge poll shares s.opLock with the operations.
+
+import (
+	"path/filepath"
+	"sync"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+)
+
+// sshControlDir holds the edge poll's SSH control socket, on the
+// container's tmpfs /tmp (H4).
+const sshControlDir = "/tmp/hg-ssh"
+
+// metricsDir is the store's snapshot directory in web-data.
+const metricsDir = "metrics"
+
+// newMonitoredServer is newUI: newServer plus monitoring. Tests that build a
+// server with newServer get no sampler.
+func newMonitoredServer(st Startup) (UI, error) {
+	s, err := newServer(st)
+	if err != nil {
+		return nil, err
+	}
+	if s.monitored, err = s.startMonitoring(st.Version); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// startMonitoring wires the store and the sampler into s and runs them until
+// s.ctx ends. The returned channel closes once both have stopped.
+func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
+	store := monitor.NewHistoryStore(monitor.StoreOptions{
+		Dir: filepath.Join(s.state.Name(), metricsDir), Logf: s.log.Printf,
+	})
+	if version == "" {
+		version = "dev"
+	}
+	probe, err := monitor.NewPublicProbe(monitor.ProbeOptions{Version: version, Tunnel: store.LatestGateway})
+	if err != nil {
+		return nil, err
+	}
+	edge := monitor.NewEdgePoller(monitor.EdgePollConfig{
+		Project: s.ops.project(), Keys: s.ops.keys(), Lock: s.opLock,
+		ControlDir: sshControlDir, Logf: s.log.Printf,
+	})
+	var smp *monitor.Sampler
+	gateway := monitor.NewGatewayStatusFile(monitor.GatewayStatusOptions{
+		AgentPorts: func() []int { return smp.AgentPorts() }, // read only once smp runs
+	})
+	smp, err = monitor.NewSampler(monitor.SamplerOptions{
+		Store:     store,
+		Config:    func() (*config.Config, error) { return readConfig(s.dir) },
+		Probe:     probe,
+		Gateway:   gateway,
+		AccessLog: monitor.NewAccessLogTailer(monitor.AccessLogOptions{}),
+		Edge:      edge,
+		EdgePaths: func() []string {
+			paths := make([]string, 0, len(edgeFiles))
+			for _, f := range edgeFiles {
+				paths = append(paths, f.Path)
+			}
+			return paths
+		},
+		SettingsRoot: s.state,
+		Logf:         s.log.Printf,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.store, s.control = store, smp
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var saver sync.WaitGroup
+		saver.Go(func() { store.Run(s.ctx) })
+		smp.Run(s.ctx)
+		saver.Wait()
+		// Run saved as s.ctx ended; this saves what the sampler recorded
+		// after that.
+		if err := store.Save(); err != nil {
+			s.log.Printf("saving the history: %v", err)
+		}
+	}()
+	return done, nil
+}
