@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -12,84 +13,15 @@ import (
 	"github.com/xrvo/hearthgate/internal/config"
 )
 
-func TestInitAsksAndGenerates(t *testing.T) {
-	dir := t.TempDir()
-	code, out := ctl(t, dir, "198.51.100.7\nubuntu\nPhotos.Example.net\nimmich-server:2283\n", "init")
-	if code != 0 || !strings.Contains(out, "Generated the tunnel keys") {
-		t.Fatalf("init with answers: code %d\n%s", code, out)
-	}
-	yml := read(t, dir, "hearthgate.yml")
-	cfg, err := config.Parse([]byte(yml))
-	if err != nil {
-		t.Fatalf("written config is invalid: %v\n%s", err, yml)
-	}
-	if cfg.EdgeAddress != "198.51.100.7" || cfg.SSH != "ubuntu@198.51.100.7" || len(cfg.Publish) != 1 ||
-		cfg.Publish[0].Hostname != "photos.example.net" || cfg.Publish[0].Target.String() != "immich-server:2283" || len(cfg.Agents) != 0 {
-		t.Errorf("config does not hold the answers: %+v", cfg)
-	}
-	if !strings.Contains(yml, "# Optional settings") || !strings.Contains(yml, "#   wireguard_port: 51820") {
-		t.Errorf("config lacks the notes on optional settings:\n%s", yml)
-	}
-	// Home first, then one command for the edge.
-	up, deploy := strings.Index(out, "docker compose up -d"), strings.Index(out, "docker compose run --rm ctl deploy")
-	if up < 0 || deploy < up {
-		t.Errorf("next steps are not `up -d` then `deploy`:\n%s", out)
-	}
-	read(t, dir, "generated/state.json")
-}
-
-func TestInitReasksAndAllowsNoSSH(t *testing.T) {
-	dir := t.TempDir()
-	answers := "not an address!\n\n198.51.100.7\n\nBad_Host\nphotos.example.net\nnoport\napp:80\n"
-	code, out := ctl(t, dir, answers, "init")
-	if code != 0 {
-		t.Fatalf("init: code %d\n%s", code, out)
-	}
-	for _, want := range []string{"is not a valid IP address or hostname", "the VPS address is needed", "is not a valid hostname", "must look like container:port", "ctl bundle | ssh"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
-	}
-	yml := read(t, dir, "hearthgate.yml")
-	if cfg, err := config.Parse([]byte(yml)); err != nil || cfg.SSH != "" || !strings.Contains(yml, "# ssh: user@198.51.100.7") {
-		t.Errorf("config without ssh is wrong: %v\n%s", err, yml)
-	}
-	if strings.Contains(out, "ctl deploy") {
-		t.Errorf("deploy offered without edge.ssh:\n%s", out)
-	}
-}
-
-func TestInitAcceptsFullSSHTarget(t *testing.T) {
-	dir := t.TempDir()
-	if code, out := ctl(t, dir, "198.51.100.7\ndeploy@vps.example.net\na.example.net\napp:80\n", "init"); code != 0 {
-		t.Fatalf("init: code %d\n%s", code, out)
-	}
-	if !strings.Contains(read(t, dir, "hearthgate.yml"), "  ssh: deploy@vps.example.net\n") {
-		t.Error("a full user@host answer was not kept as given")
-	}
-}
-
-func TestInitAbandonedWritesNothing(t *testing.T) {
-	dir := t.TempDir()
-	code, out := ctl(t, dir, "198.51.100.7\nubuntu\n", "init")
-	if code != 1 || !strings.Contains(out, "Cancelled") {
-		t.Errorf("abandoned init: code %d\n%s", code, out)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "hearthgate.yml")); err == nil {
-		t.Error("an abandoned init wrote a config")
-	}
-}
-
 func TestAskStopsOnInterrupt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	var out bytes.Buffer
 	pr, pw, _ := os.Pipe() // never written to: the read blocks
 	defer pw.Close()
 	defer pr.Close()
-	code := run(ctx, []string{"init", "-dir", t.TempDir()}, pr, &out, &out)
-	if code != 1 || !strings.Contains(out.String(), "Cancelled") {
-		t.Errorf("interrupted prompt: code %d\n%s", code, out.String())
+	a := &app{in: bufio.NewReader(pr), out: &bytes.Buffer{}, ctx: ctx}
+	if _, err := a.ask("? "); !errors.Is(err, errCancelled) {
+		t.Errorf("interrupted prompt: %v", err)
 	}
 }
 

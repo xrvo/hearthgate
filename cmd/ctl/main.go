@@ -65,6 +65,7 @@ type app struct {
 	out     io.Writer
 	errw    io.Writer
 	color   bool
+	tty     bool            // standard input is a terminal
 	ctx     context.Context // cancelled by Ctrl-C
 }
 
@@ -73,7 +74,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, errw io.Writer) 
 		fmt.Fprint(out, usage)
 		return 0
 	}
-	a := &app{in: bufio.NewReader(in), out: out, errw: errw, color: useColor(out), ctx: ctx}
+	a := &app{in: bufio.NewReader(in), out: out, errw: errw, color: useColor(out), tty: isTerminal(in), ctx: ctx}
 	name, rest := args[0], args[1:]
 
 	fs := flag.NewFlagSet("ctl "+name, flag.ContinueOnError)
@@ -349,18 +350,13 @@ func (a *app) scaffold() error {
 
 func (a *app) cmdInit(ctx context.Context) error {
 	if _, err := os.Stat(a.cfgPath); errors.Is(err, fs.ErrNotExist) {
-		w, err := a.interview()
-		if errors.Is(err, errNoAnswer) {
-			fmt.Fprintln(a.out, "There is no terminal to ask on, so here is an example to edit instead.")
+		if !a.tty {
 			return a.scaffold()
 		}
-		if err != nil {
-			return err
-		}
-		if err := a.writeConfig(w.Document()); err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "\nWrote %s. Edit it any time to publish more hostnames or change settings.\n", filepath.Base(a.cfgPath))
+		fmt.Fprintf(a.out, "There is no %s yet. Set up Hearthgate in the web UI instead:\n", filepath.Base(a.cfgPath))
+		fmt.Fprintln(a.out, "  open https://<this server>:8484 (or the port set by HEARTHGATE_WEB_PORT)")
+		fmt.Fprintln(a.out, "  `docker compose logs hearthgate` shows the certificate fingerprint and the one-time code")
+		return nil
 	}
 	cfg, err := a.loadConfig()
 	if err != nil {
@@ -553,10 +549,10 @@ func (a *app) cmdBundle(ctx context.Context) error {
 	return err
 }
 
-// isTerminal reports whether w is a terminal. `docker compose run` gives the
-// container one unless it is passed -T.
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
+// isTerminal reports whether f, a reader or writer, is a terminal.
+// `docker compose run` gives the container one unless it is passed -T.
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
 	if !ok {
 		return false
 	}
