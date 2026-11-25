@@ -1,0 +1,393 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+)
+
+func TestPBKDF2(t *testing.T) {
+	if pbkdf2Iterations != 600_000 {
+		t.Fatalf("pbkdf2Iterations = %d, want 600000 (plan A decision 13)", pbkdf2Iterations)
+	}
+	old := pbkdf2Iterations
+	pbkdf2Iterations = 1000
+	defer func() { pbkdf2Iterations = old }()
+
+	a, err := hashPassword("correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := hashPassword("correct horse battery")
+	if !hashFormat.Match(a) || !strings.HasPrefix(string(a), "pbkdf2-sha256$1000$") {
+		t.Errorf("hash %q", a)
+	}
+	if bytes.Equal(a, b) {
+		t.Error("two hashes of one password are the same: no salt")
+	}
+	if !checkPassword(a, "correct horse battery") || !checkPassword(b, "correct horse battery") {
+		t.Error("the round trip fails")
+	}
+	if checkPassword(a, "correct horse batterY") || checkPassword(a, "") {
+		t.Error("a wrong password matches")
+	}
+	fields := strings.Split(strings.TrimSuffix(string(a), "\n"), "$")
+	for name, bad := range map[string]string{
+		"empty":           "",
+		"other count":     strings.Replace(string(a), "$1000$", "$1001$", 1),
+		"zero count":      strings.Replace(string(a), "$1000$", "$0$", 1),
+		"huge count":      strings.Replace(string(a), "$1000$", "$999999999$", 1),
+		"other scheme":    strings.Replace(string(a), "pbkdf2-sha256", "pbkdf2-sha1", 1),
+		"short key":       strings.Join(fields[:3], "$") + "$" + fields[3][:40] + "\n",
+		"trailing junk":   string(a) + "x",
+		"two lines":       string(a) + string(a),
+		"no key":          strings.Join(fields[:3], "$") + "\n",
+		"padded base64":   strings.Join(fields[:3], "$") + "$" + fields[3] + "=\n",
+		"leading space":   " " + string(a),
+		"plain password":  "correct horse battery",
+		"plain and dolls": "pbkdf2-sha256$1000$$\n",
+	} {
+		if checkPassword([]byte(bad), "correct horse battery") {
+			t.Errorf("%s: %q matches", name, bad)
+		}
+	}
+}
+
+func TestPasswordRules(t *testing.T) {
+	for _, c := range []struct {
+		pw, again string
+		ok        bool
+	}{
+		{"elevenchars", "elevenchars", false},
+		{"twelve chars", "twelve chars", true},
+		{"twelve chars", "twelve chars ", false},
+		{"ünïcödé pässwörd", "ünïcödé pässwörd", true},
+		{"\xff\xfe invalid utf8 here", "\xff\xfe invalid utf8 here", false},
+		{strings.Repeat("x", 1025), strings.Repeat("x", 1025), false},
+		{strings.Repeat("x", 1024), strings.Repeat("x", 1024), true},
+	} {
+		if got := passwordProblem(c.pw, c.again) == ""; got != c.ok {
+			t.Errorf("%q/%q: ok = %v", c.pw, c.again, got)
+		}
+	}
+}
+
+// Plan A § Verification: the claim code is single-use, and failed attempts
+// trigger backoff.
+func TestClaim(t *testing.T) {
+	h := newHarness(t)
+	wantRedirect(t, h.get("/login", ""), "/claim")
+	wantStatus(t, h.get("/claim", ""), http.StatusOK)
+
+	form := func(code, pw, again string) url.Values {
+		return url.Values{"code": {code}, "password": {pw}, "confirm": {again}}
+	}
+	for name, f := range map[string]url.Values{
+		"short":    form(h.code, "short", "short"),
+		"mismatch": form(h.code, testPassword, testPassword+"x"),
+	} {
+		w := h.request("POST", "/claim", "", f)
+		wantStatus(t, w, http.StatusBadRequest)
+		if sessionCookie(w) != nil || !h.s.code.Open() {
+			t.Fatalf("%s: the claim went ahead", name)
+		}
+	}
+	wantStatus(t, h.request("POST", "/claim", "", form("AAAA-AAAA-AAAA-AAAA", testPassword, testPassword)), http.StatusForbidden)
+	if !h.s.code.Open() {
+		t.Fatal("a wrong code closed the claim")
+	}
+	if _, set := h.s.readPassword(); set {
+		t.Fatal("a wrong code saved a password")
+	}
+
+	token := h.claim()
+	if h.s.code.Open() {
+		t.Error("the code still works after the claim")
+	}
+	info, err := h.s.state.Stat(filePassword)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the password file: %v, %v", info, err)
+	}
+	stored, _ := h.s.readPassword()
+	if !checkPassword(stored, testPassword) {
+		t.Error("the saved hash doesn't match the password")
+	}
+	if text, err := h.s.code.atStart(); text != "" || err != nil {
+		t.Errorf("W1 sees the UI as unclaimed after the claim: %q, %v", text, err)
+	}
+	wantStatus(t, h.get("/", token), http.StatusOK)
+
+	// The code works once: the claim is closed to everyone.
+	wantRedirect(t, h.request("POST", "/claim", "", form(h.code, "another password!", "another password!")), "/login")
+	wantRedirect(t, h.get("/claim", ""), "/login")
+	wantRedirect(t, h.get("/claim", token), "/")
+	stored2, _ := h.s.readPassword()
+	if !bytes.Equal(stored, stored2) {
+		t.Error("a second claim changed the password")
+	}
+}
+
+func TestClaimBackoff(t *testing.T) {
+	h := newHarness(t)
+	wrong := url.Values{"code": {"AAAA-AAAA-AAAA-AAAA"}, "password": {testPassword}, "confirm": {testPassword}}
+	for i := 0; i < freeFailures+1; i++ {
+		wantStatus(t, h.request("POST", "/claim", "", wrong), http.StatusForbidden)
+	}
+	right := url.Values{"code": {h.code}, "password": {testPassword}, "confirm": {testPassword}}
+	w := h.request("POST", "/claim", "", right)
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if w.Header().Get("Retry-After") != "1" || !h.s.code.Open() {
+		t.Fatalf("Retry-After %q; the code was checked during the wait: %v", w.Header().Get("Retry-After"), !h.s.code.Open())
+	}
+	h.advance(time.Second)
+	wantStatus(t, h.request("POST", "/claim", "", wrong), http.StatusForbidden)
+	w = h.request("POST", "/claim", "", right)
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if w.Header().Get("Retry-After") != "2" {
+		t.Errorf("the wait didn't double: Retry-After %q", w.Header().Get("Retry-After"))
+	}
+	h.advance(2 * time.Second)
+	h.claim()
+}
+
+func TestBackoffSchedule(t *testing.T) {
+	var b backoff
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	var waits []time.Duration
+	for i := 0; i < 12; i++ {
+		b.fail(now)
+		waits = append(waits, b.wait(now))
+		now = now.Add(b.wait(now))
+	}
+	want := []time.Duration{0, 0, 0, 1, 2, 4, 8, 16, 32, 60, 60, 60}
+	for i := range want {
+		if waits[i] != want[i]*time.Second {
+			t.Fatalf("waits %v, want %v (seconds)", waits, want)
+		}
+	}
+	b.fail(now.Add(forgetAfter + time.Second))
+	if b.failures != 1 {
+		t.Errorf("failures not forgotten after a quiet spell: %d", b.failures)
+	}
+	b.succeed()
+	if b.failures != 0 || b.wait(now) != 0 {
+		t.Error("success didn't reset")
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	h := newHarness(t)
+	claimed := h.claim()
+	wantStatus(t, h.get("/login", ""), http.StatusOK)
+	wantRedirect(t, h.get("/login", claimed), "/")
+
+	w := h.request("POST", "/login", "", url.Values{"password": {"wrong password!"}})
+	wantStatus(t, w, http.StatusForbidden)
+	if sessionCookie(w) != nil {
+		t.Fatal("a wrong password got a session")
+	}
+
+	w = h.request("POST", "/login", "", url.Values{"password": {testPassword}})
+	wantRedirect(t, w, "/")
+	c := sessionCookie(w)
+	if c == nil || c.Name != "__Host-hg" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode ||
+		c.Path != "/" || c.Domain != "" || !tokenFormat.MatchString(c.Value) || c.Value == claimed {
+		t.Fatalf("cookie %+v", c)
+	}
+	wantStatus(t, h.get("/", c.Value), http.StatusOK)
+	wantStatus(t, h.get("/", claimed), http.StatusOK)
+
+	// Signing in again from a signed-in browser ends its old session.
+	w = h.request("POST", "/login", c.Value, url.Values{"password": {testPassword}})
+	wantRedirect(t, w, "/")
+	wantRedirect(t, h.get("/", c.Value), "/login")
+	if e := h.ended(); len(e) != 1 || e[0] != (ended{idOf(c.Value), view.EndLogout}) {
+		t.Errorf("ended %v", e)
+	}
+}
+
+func TestSignInBackoff(t *testing.T) {
+	h := newHarness(t)
+	h.claim()
+	wrong := url.Values{"password": {"wrong password!"}}
+	for i := 0; i < freeFailures+1; i++ {
+		wantStatus(t, h.request("POST", "/login", "", wrong), http.StatusForbidden)
+	}
+	w := h.request("POST", "/login", "", url.Values{"password": {testPassword}})
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if sessionCookie(w) != nil {
+		t.Fatal("signed in during the wait")
+	}
+	h.advance(time.Second)
+	h.signIn(testPassword)
+
+	// Success forgets the failures: three more are free again.
+	for i := 0; i < freeFailures; i++ {
+		wantStatus(t, h.request("POST", "/login", "", wrong), http.StatusForbidden)
+	}
+	h.signIn(testPassword)
+}
+
+// Plan A § Verification: CSRF and Origin rejections.
+func TestCSRFAndOrigin(t *testing.T) {
+	h := newHarness(t)
+	token := h.claim()
+	other := h.signIn(testPassword)
+	csrf, otherCSRF := h.csrf(token), h.csrf(other)
+	if csrf == otherCSRF {
+		t.Fatal("two sessions share a CSRF token")
+	}
+	for name, w := range map[string]func() int{
+		"no token":           func() int { return h.request("POST", "/logout", token, url.Values{}).Code },
+		"wrong token":        func() int { return h.request("POST", "/logout", token, url.Values{csrfField: {"x" + csrf[1:]}}).Code },
+		"another's token":    func() int { return h.request("POST", "/logout", token, url.Values{csrfField: {otherCSRF}}).Code },
+		"token in the query": func() int { return h.request("POST", "/logout?csrf="+url.QueryEscape(csrf), token, url.Values{}).Code },
+		"another site": func() int {
+			return h.requestFrom("https://evil.test", "POST", "/logout", token, url.Values{csrfField: {csrf}}).Code
+		},
+		"plain http origin": func() int {
+			return h.requestFrom("http://"+testHost, "POST", "/logout", token, url.Values{csrfField: {csrf}}).Code
+		},
+		"no origin":   func() int { return h.requestFrom("", "POST", "/logout", token, url.Values{csrfField: {csrf}}).Code },
+		"null origin": func() int { return h.requestFrom("null", "POST", "/logout", token, url.Values{csrfField: {csrf}}).Code },
+		"sign-in, cross-site": func() int {
+			return h.requestFrom("https://evil.test", "POST", "/login", "", url.Values{"password": {testPassword}}).Code
+		},
+		"claim, no origin": func() int { return h.requestFrom("", "POST", "/claim", "", url.Values{"code": {h.code}}).Code },
+	} {
+		if code := w(); code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", name, code)
+		}
+	}
+	if len(h.ended()) != 0 {
+		t.Fatalf("a refused request ended a session: %v", h.ended())
+	}
+
+	// Sign-out, done right, ends exactly this session.
+	w := h.request("POST", "/logout", token, url.Values{csrfField: {csrf}})
+	wantRedirect(t, w, "/login")
+	if c := w.Result().Cookies(); len(c) != 1 || c[0].Name != cookieName || c[0].MaxAge >= 0 {
+		t.Errorf("sign-out didn't clear the cookie: %v", c)
+	}
+	if e := h.ended(); len(e) != 1 || e[0] != (ended{idOf(token), view.EndLogout}) {
+		t.Errorf("ended %v", e)
+	}
+	wantRedirect(t, h.get("/", token), "/login")
+	wantStatus(t, h.get("/", other), http.StatusOK)
+}
+
+func TestChangePassword(t *testing.T) {
+	h := newHarness(t)
+	a := h.claim()
+	b := h.signIn(testPassword)
+	csrf := h.csrf(a)
+	const next = "a brand new password"
+	change := func(current, pw, again string) int {
+		return h.request("POST", "/password", a, url.Values{csrfField: {csrf}, "current": {current}, "password": {pw}, "confirm": {again}}).Code
+	}
+	if c := change("wrong password!", next, next); c != http.StatusForbidden {
+		t.Errorf("wrong current password: %d", c)
+	}
+	if c := change(testPassword, "short", "short"); c != http.StatusBadRequest {
+		t.Errorf("short: %d", c)
+	}
+	if c := change(testPassword, next, next+"!"); c != http.StatusBadRequest {
+		t.Errorf("mismatch: %d", c)
+	}
+	if len(h.ended()) != 0 {
+		t.Fatalf("a refused change ended sessions: %v", h.ended())
+	}
+	wantStatus(t, h.get("/", b), http.StatusOK)
+
+	w := h.request("POST", "/password", a, url.Values{csrfField: {csrf}, "current": {testPassword}, "password": {next}, "confirm": {next}})
+	wantRedirect(t, w, "/password?changed=1")
+	if e := h.ended(); len(e) != 1 || e[0] != (ended{idOf(b), view.EndPasswordChanged}) {
+		t.Errorf("ended %v, want only the other session", e)
+	}
+	if body := h.get("/password?changed=1", a).Body.String(); !strings.Contains(body, "Other sessions were signed out") {
+		t.Errorf("no confirmation:\n%s", body)
+	}
+	wantStatus(t, h.get("/", a), http.StatusOK)
+	wantRedirect(t, h.get("/", b), "/login")
+	wantStatus(t, h.request("POST", "/login", "", url.Values{"password": {testPassword}}), http.StatusForbidden)
+	h.signIn(next)
+}
+
+// `web reset-password` runs in another process: it removes the password and
+// opens the claim. Every session ends with it.
+func TestResetPasswordEndsSessions(t *testing.T) {
+	h := newHarness(t)
+	a := h.claim()
+	b := h.signIn(testPassword)
+	other := &SetupCode{state: h.s.state, log: io.Discard} // reset-password's process
+	text, err := other.reset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRedirect(t, h.get("/", a), "/claim")
+	h.s.endAll(h.s.sessions.sweep()) // b makes no request: the sweep finds it
+	e := h.ended()
+	if len(e) != 2 || e[0].why != view.EndPasswordChanged || e[1] != (ended{idOf(b), view.EndPasswordChanged}) {
+		t.Errorf("ended %v", e)
+	}
+	h.code = text
+	h.claim()
+	wantRedirect(t, h.get("/", b), "/login")
+}
+
+// Plan A § Verification: session timeouts, 1 h idle and 12 h absolute.
+func TestSessionTimeouts(t *testing.T) {
+	h := newHarness(t)
+	h.s.views.Register(testView())
+	saved := serveLive
+	t.Cleanup(func() { serveLive = saved })
+	serveLive = func(*server, http.ResponseWriter, *http.Request, liveRequest) {}
+
+	idle := h.claim()
+	h.advance(59 * time.Minute)
+	wantStatus(t, h.get("/", idle), http.StatusOK)
+	h.advance(59 * time.Minute)
+	wantStatus(t, h.get("/", idle), http.StatusOK)
+	h.advance(sessionIdle)
+	wantRedirect(t, h.get("/", idle), "/login")
+	if e := h.ended(); len(e) != 1 || e[0] != (ended{idOf(idle), view.EndExpired}) {
+		t.Fatalf("ended %v", e)
+	}
+
+	// A live stream is not activity.
+	streaming := h.signIn(testPassword)
+	h.advance(50 * time.Minute)
+	wantStatus(t, h.get("/live?view=w2-test", streaming), http.StatusOK)
+	h.advance(10 * time.Minute)
+	wantStatus(t, h.get("/live?view=w2-test", streaming), http.StatusUnauthorized)
+
+	// Activity doesn't stretch a session past 12 hours.
+	busy := h.signIn(testPassword)
+	for i := 0; i < 23; i++ {
+		h.advance(30 * time.Minute)
+		wantStatus(t, h.get("/", busy), http.StatusOK)
+	}
+	h.advance(30 * time.Minute)
+	wantRedirect(t, h.get("/", busy), "/login")
+
+	// The sweep ends a session that makes no requests.
+	quiet := h.signIn(testPassword)
+	kept := h.signIn(testPassword)
+	h.advance(sessionIdle - time.Minute)
+	wantStatus(t, h.get("/", kept), http.StatusOK)
+	h.advance(time.Minute)
+	n := len(h.ended())
+	h.s.endAll(h.s.sessions.sweep())
+	if e := h.ended()[n:]; len(e) != 1 || e[0] != (ended{idOf(quiet), view.EndExpired}) {
+		t.Errorf("the sweep ended %v", e)
+	}
+	if !h.s.sessionAlive(idOf(kept)) || h.s.sessionAlive(idOf(quiet)) {
+		t.Error("sessionAlive disagrees with the sweep")
+	}
+}
