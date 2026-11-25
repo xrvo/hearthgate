@@ -17,6 +17,7 @@ reviewData. The diffs come redacted from internal/project (no keys). */}}
 <li>{{.Title}}</li>
 {{- end}}
 </ul>
+{{template "configedit-undo" (configUndo .Edits .CSRF "/review")}}
 </section>
 {{- end}}
 {{- if .EnvDiffers}}
