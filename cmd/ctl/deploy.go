@@ -335,14 +335,8 @@ func (a *app) stage(cfg *config.Config, st *state.State, files render.Files, yes
 			return nil, errCancelled
 		}
 	}
-	if saveState {
-		if err := st.Save(a.statePath()); err != nil {
-			return nil, err
-		}
-	}
-	if err := a.write(files); err != nil {
+	if _, err := a.project().Apply(st, files, saveState, a.printLog); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(a.out, "Wrote %s under generated/.\n", plural(len(changes), "file"))
 	return changes, nil
 }

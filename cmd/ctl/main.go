@@ -6,7 +6,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -16,12 +15,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
-	"github.com/xrvo/hearthgate/internal/diff"
+	proj "github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
@@ -194,46 +192,14 @@ func (a *app) loadConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-var reImage = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}$`)
+// edgeImages are the images the edge stack runs: see project.EdgeImages.
+func edgeImages() (render.Images, error) { return proj.EdgeImages() }
 
-// edgeImages are the images the edge stack runs. The home stack's compose
-// file passes its own in HEARTHGATE_WIREGUARD_IMAGE and HEARTHGATE_NGINX_IMAGE,
-// so both sides always run the same versions and docker-compose.yml is the
-// one place they are set.
-func edgeImages() (render.Images, error) {
-	wireguard, err := imageFromEnv("HEARTHGATE_WIREGUARD_IMAGE", "WireGuard")
-	if err != nil {
-		return render.Images{}, err
-	}
-	nginx, err := imageFromEnv("HEARTHGATE_NGINX_IMAGE", "nginx")
-	if err != nil {
-		return render.Images{}, err
-	}
-	return render.Images{WireGuard: wireguard, Nginx: nginx}, nil
-}
-
-func imageFromEnv(name, what string) (string, error) {
-	image := os.Getenv(name)
-	if image == "" {
-		return "", fmt.Errorf("%s is not set, so ctl cannot tell which %s the edge should run.\n"+
-			"Run ctl through the compose file, which sets it: docker compose run --rm ctl <command>", name, what)
-	}
-	if !reImage.MatchString(image) {
-		return "", fmt.Errorf("%s %q is not a valid image reference", name, image)
-	}
-	return image, nil
-}
+// project is the project directory ctl works in, from -dir and -config.
+func (a *app) project() *proj.Project { return &proj.Project{Dir: a.dir, ConfigPath: a.cfgPath} }
 
 func (a *app) renderAll(cfg *config.Config, st *state.State) (render.Files, error) {
-	images, err := edgeImages()
-	if err != nil {
-		return nil, err
-	}
-	var owner *render.Owner
-	if uid, gid, ok := fileOwner(a.dir); ok {
-		owner = &render.Owner{UID: uid, GID: gid}
-	}
-	return render.Render(cfg, st, images, owner)
+	return a.project().Render(cfg, st)
 }
 
 type change struct {
@@ -244,17 +210,13 @@ type change struct {
 // pending compares rendered files with what is on disk. Secrets are redacted
 // before comparing, so the result is safe to print.
 func (a *app) pending(files render.Files) ([]change, error) {
+	changes, err := a.project().Pending(files)
+	if err != nil {
+		return nil, err
+	}
 	var out []change
-	for _, p := range files.Paths() {
-		old, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(p)))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		if bytes.Equal(old, files[p].Content) {
-			continue
-		}
-		lines := diff.Lines(diff.Redact(string(old)), diff.Redact(string(files[p].Content)))
-		out = append(out, change{path: p, lines: lines})
+	for _, c := range changes {
+		out = append(out, change{path: c.Path, lines: c.Lines})
 	}
 	return out, nil
 }
@@ -268,31 +230,12 @@ func touches(changes []change, prefix string) bool {
 	return false
 }
 
-// write stores changed files only, in place, so the bind mounts of running
-// containers keep pointing at the same files.
-func (a *app) write(files render.Files) error {
-	uid, gid, owned := dirOwner(a.dir)
-	for _, p := range files.Paths() {
-		f := files[p]
-		full := filepath.Join(a.dir, filepath.FromSlash(p))
-		if old, err := os.ReadFile(full); err == nil && bytes.Equal(old, f.Content) {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(full, f.Content, f.Mode); err != nil {
-			return err
-		}
-		if err := os.Chmod(full, f.Mode); err != nil {
-			return err
-		}
+// printLog is the progress printer for init and apply: it prints their log
+// lines, such as "Wrote 3 files under generated/.", and no step headings.
+func (a *app) printLog(e proj.Event) {
+	if e.Kind == proj.EventLog {
+		fmt.Fprintln(a.out, e.Text)
 	}
-	if owned && uid != 0 && os.Geteuid() == 0 {
-		chownTree(filepath.Join(a.dir, "generated"), uid, gid)
-		os.Chown(filepath.Join(a.dir, render.EnvFile), uid, gid)
-	}
-	return nil
 }
 
 // errNoAnswer means a question could not be asked: standard input is closed,
@@ -430,7 +373,7 @@ func (a *app) cmdInit(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := a.writeConfig(w.document()); err != nil {
+		if err := a.writeConfig(w.Document()); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.out, "\nWrote %s. Edit it any time to publish more hostnames or change settings.\n", filepath.Base(a.cfgPath))
@@ -442,18 +385,8 @@ func (a *app) cmdInit(ctx context.Context) error {
 	if state.Exists(a.statePath()) {
 		return a.initStatus(cfg)
 	}
-	st, err := state.New()
+	files, err := a.project().Init(cfg, nil)
 	if err != nil {
-		return err
-	}
-	files, err := a.renderAll(cfg, st)
-	if err != nil {
-		return err
-	}
-	if err := st.Save(a.statePath()); err != nil {
-		return err
-	}
-	if err := a.write(files); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "Generated the tunnel keys and %s:\n", plural(len(files), "file"))
