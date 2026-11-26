@@ -1,0 +1,99 @@
+{{/* Ticket V2: the map (plan B Decision B11), the dashboard's centrepiece.
+"map" is the inner HTML of a live region; its data is a monitor.MapState
+(monitor.NewMapState), so the page and the live layer render it alike:
+
+  <section class="card mapcard" aria-labelledby="map-title"><div id="map" data-live>{{template "map" .Data.Map}}</div></section>
+
+Every number carries its age in an element with data-since and
+data-stale-after, which app.js keeps ticking and greys; the server adds
+"stale" itself when the value is already old. Status is an icon and a word,
+never colour alone (B10). No inline script or style. */}}
+
+{{define "map"}}<div class="map-head">
+<h2 class="h2" id="map-title">The path, right now</h2>
+<p class="small muted">{{.Caption}}</p>
+</div>
+{{- if .Broken}}{{template "map-notice" .Broken}}{{else if .Warning}}{{template "map-notice" .Warning}}{{end}}
+<div class="mapwrap">
+<div class="map">
+{{with .Visitors}}<div class="mnode vis s-{{.State}} {{.State.Class}}">
+<span class="mtitle">{{template "map-icon" .State}}<strong>{{.Title}}</strong></span>
+{{template "map-value" .Value}}
+</div>{{end}}
+{{template "map-link" .EdgeLink}}
+{{with .Edge}}<a class="mnode edge s-{{.State}} {{.State.Class}}{{if .First}} first{{end}}" href="/edge">
+<span class="trust">Cloud edge · low trust</span>
+<span class="mtitle">{{template "map-icon" .State}}<strong class="mono">{{.Title}}</strong></span>
+<span class="small ink2">{{.Line}}</span>
+{{template "map-chips" .Chips}}
+{{template "map-value" .Value}}
+</a>{{end}}
+{{template "map-link" .Tunnel}}
+{{with .Home}}<div class="mnode home s-{{.State}} {{.State.Class}}{{if .First}} first{{end}}">
+<span class="trust">Home · high trust</span>
+<span class="mtitle">{{template "map-icon" .State}}<strong>{{.Title}}</strong></span>
+<span class="small ink2">{{.Line}}</span>
+{{template "map-chips" .Chips}}
+{{template "map-value" .Value}}
+</div>{{end}}
+{{template "map-link" .AppLink}}
+<ul class="apps" aria-label="Published hostnames">
+{{- range .Apps}}
+<li>{{if .Href}}<a class="app s-{{.State}} {{.State.Class}}{{if .First}} first{{end}}" href="{{.Href}}">{{else}}<span class="app s-{{.State}} {{.State.Class}}{{if .First}} first{{end}}">{{end}}
+{{- template "map-icon" .State}}<span class="mono an">{{.Hostname}}</span>{{template "map-value" .Value}}
+{{- if .Href}}</a>{{else}}</span>{{end}}</li>
+{{- else}}
+<li class="small muted">No hostnames published yet</li>
+{{- end}}
+</ul>
+<div class="mnode sub agents">
+<span class="trust">Agents on the edge</span>
+{{- range .Agents}}
+<span class="small agent s-{{.State}} {{.State.Class}}">{{template "map-icon" .State}}<strong>{{.Name}}</strong> <span class="mono muted">{{.Target}}</span> {{template "map-value" .Value}}</span>
+{{- else}}
+<span class="small muted">None yet</span>
+{{- end}}
+</div>
+{{with .AgentLink}}<div class="link rev s-{{.State}} {{.State.Class}}">
+<span class="lt">{{.Label}}</span><span class="ln" aria-hidden="true"></span>
+<span class="lb">{{template "map-icon" .State}}{{template "map-value" .Value}}</span>
+</div>{{end}}
+<div class="mnode sub hubs">
+<span class="trust">Monitoring hubs</span>
+<span class="small">on <span class="mono">hearthgate-mgmt</span></span>
+<span class="small muted">connect to <span class="mono">gateway:{{range $i, $a := .Agents}}{{if $i}}, :{{end}}{{$a.Port}}{{else}}&lt;port&gt;{{end}}</span></span>
+</div>
+</div>
+</div>
+{{end}}
+
+{{/* map-link: an arrow between two nodes. Data: monitor.MapLink. */}}
+{{define "map-link"}}<div class="link s-{{.State}} {{.State.Class}}{{if .First}} first{{end}}">
+{{- if .Label}}<span class="lt">{{.Label}}</span>{{end}}<span class="ln" aria-hidden="true"></span>
+{{- if .First}}<span class="xm" aria-hidden="true"><svg class="ic" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></span>{{end}}
+{{- if .Value.Text}}<span class="lb">{{template "map-icon" .State}}{{template "map-value" .Value}}{{if .First}}<span class="sr"> (the first broken hop)</span>{{end}}</span>{{end}}
+</div>{{end}}
+
+{{/* map-chips: a node's chips. Data: []monitor.MapChip. */}}
+{{define "map-chips"}}{{if .}}<span class="chips">{{range .}}<span class="pill s-{{.State}} {{.State.Class}}">{{template "map-icon" .State}}{{.Label}}</span>{{end}}</span>{{end}}{{end}}
+
+{{/* map-value: a number with its age. Data: monitor.MapValue. */}}
+{{define "map-value"}}{{if .Text}}<span class="val{{if .Stale}} stale{{end}}">{{.Text}}
+{{- if .HasAge}} <span class="age{{if .Stale}} stale{{end}}" data-since="{{.SinceAttr}}" data-stale-after="{{.StaleAfterAttr}}">{{.Age}}</span>{{end}}</span>{{end}}{{end}}
+
+{{/* map-notice: the first broken hop, or the first warning, in a sentence
+with ctl check's hint. Data: monitor.MapNotice. */}}
+{{define "map-notice"}}<div class="note {{if eq .State "bad"}}bad{{else}}warn{{end}} map-notice" role="status">
+{{template "map-icon" .State}}
+<p><strong>{{.Where}} {{if eq .State "bad"}}is the first broken hop{{else}}needs a look{{end}}.</strong> {{.Message}}
+{{- with .Hint}}<br><span class="ink2">Try this: {{.}}</span>{{end}}</p>
+</div>{{end}}
+
+{{/* map-icon: a status's icon and, for screen readers, its word. Data:
+monitor.MapStatus. */}}
+{{define "map-icon"}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true">
+{{- if eq . "ok"}}<path d="M3 8.5l3 3 7-7"/>
+{{- else if eq . "warn"}}<path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/>
+{{- else if eq . "bad"}}<circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>
+{{- else if eq . "off"}}<path d="M3.5 8h9"/>
+{{- else}}<circle cx="8" cy="8" r="6.5" stroke-dasharray="2 2"/>{{end}}</svg><span class="sr">{{.Word}}: </span>{{end}}
