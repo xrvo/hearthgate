@@ -525,3 +525,97 @@ func TestProxyRanges(t *testing.T) {
 		t.Error("a mix of proxy and other addresses counts as proxied")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Review fixes
+
+// Once the checklist is done the wizard closes by itself: /setup and its
+// actions are gone even for a user who left by the nav.
+func TestWizardClosesWhenTheChecklistIsDone(t *testing.T) {
+	w := newGeneratedHarness(t)
+	now := w.s.now()
+	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
+		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	w.page("?step=install&how=manual") // starts the watch
+	deadline := time.Now().Add(5 * time.Second)
+	for w.s.wizardMarked() {
+		if time.Now().After(deadline) {
+			t.Fatal("the wizard stays open after Done")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	wantRedirect(t, w.get("/setup", w.token), "/")
+	wantRedirect(t, w.post("/setup/ssh/deploy", url.Values{"how": {"ssh"}}), "/")
+	wantRedirect(t, w.post("/setup/options", url.Values{"dir": {"x"}, configHashField: {w.configHash()}}), "/")
+	wantRedirect(t, w.post("/setup/finish", nil), "/") // the button still works
+}
+
+// A save that lost to another writer leaves no marker behind.
+func TestWizardStaleSaveDropsTheMarker(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	// Another writer got in between the draft and the save: the form's
+	// hash no longer matches.
+	r := w.post("/setup/generate", url.Values{"step": {"review"}, configHashField: {"not-the-hash"}})
+	wantRedirect(t, r, "/setup")
+	if w.s.wizardMarked() {
+		t.Error("the wizard owns a hearthgate.yml it didn't write")
+	}
+}
+
+// The watch's decision to stop clears watching, so the next ensureWatch
+// starts a loop instead of extending one that is gone.
+func TestWizardWatchStopClearsWatching(t *testing.T) {
+	w := newGeneratedHarness(t)
+	wz := w.s.wizard()
+	wz.mu.Lock()
+	wz.watching = true
+	wz.watchUntil = w.s.now().Add(-time.Second)
+	wz.mu.Unlock()
+	if wz.keepWatching() {
+		t.Fatal("watching past the window")
+	}
+	wz.mu.Lock()
+	still := wz.watching
+	wz.mu.Unlock()
+	if still {
+		t.Error("watching is still set after the loop decided to stop")
+	}
+	wz.ensureWatch()
+	wz.mu.Lock()
+	again := wz.watching
+	wz.mu.Unlock()
+	if !again {
+		t.Error("ensureWatch didn't start a new loop")
+	}
+}
+
+// A live edge that answers before the new files were copied isn't taken as
+// proof they were: only samples taken after Generate finished count.
+func TestWizardSettleNeedsSamplesAfterGenerate(t *testing.T) {
+	w := newGeneratedHarness(t)
+	now := w.s.now()
+	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
+		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	bundle, err := w.s.readEdgeFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wz := w.s.wizard()
+	wz.mu.Lock()
+	wz.genEnd = now.Add(time.Second) // Generate finished after those samples
+	wz.mu.Unlock()
+	wz.settle()
+	if len(w.s.edgeStale(bundle)) == 0 {
+		t.Fatal("old samples marked the new files as copied")
+	}
+	wz.mu.Lock()
+	wz.genEnd = now
+	wz.mu.Unlock()
+	wz.settle()
+	if stale := w.s.edgeStale(bundle); len(stale) != 0 {
+		t.Errorf("samples after Generate didn't mark: %v", stale)
+	}
+}

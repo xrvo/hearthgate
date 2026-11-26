@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -85,10 +86,12 @@ type edgeMarker struct {
 	// since is when it got that content.
 	seen  map[string]string
 	since map[string]time.Time
+	// logged is when each file's failed mark was last logged.
+	logged map[string]time.Time
 }
 
 func newEdgeMarker(s *server) *edgeMarker {
-	return &edgeMarker{s: s, onEdge: map[string][]byte{}, seen: map[string]string{}, since: map[string]time.Time{}}
+	return &edgeMarker{s: s, onEdge: map[string][]byte{}, seen: map[string]string{}, since: map[string]time.Time{}, logged: map[string]time.Time{}}
 }
 
 func (m *edgeMarker) settings() monitor.Settings {
@@ -139,7 +142,8 @@ func (m *edgeMarker) mark(bundle render.Files, paths []string, by string) {
 	}
 	slices.Sort(paths)
 	if _, err := m.s.markEdgeCopied(bundle, paths, by); err != nil {
-		return // the next check tries again
+		m.logFailure(paths, err) // the next check tries again
+		return
 	}
 	for _, p := range paths {
 		m.onEdge[p] = bundle[p].Content
@@ -304,4 +308,22 @@ func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.
 		}
 	}
 	return out
+}
+
+// logFailure logs a failed mark, at most once per file per minute.
+func (m *edgeMarker) logFailure(paths []string, err error) {
+	if m.s.log == nil {
+		return
+	}
+	now := m.s.now()
+	var fresh []string
+	for _, p := range paths {
+		if t, ok := m.logged[p]; !ok || now.Sub(t) >= time.Minute {
+			m.logged[p] = now
+			fresh = append(fresh, p)
+		}
+	}
+	if len(fresh) > 0 {
+		m.s.log.Printf("marking edge files as copied (%s): %v", strings.Join(fresh, ", "), err)
+	}
 }

@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -91,6 +92,9 @@ type wizWatch struct {
 	Hints  []string
 	Body   string // what "Hearthgate is running" says
 	Host   string
+	// Fresh is whether the samples behind Done were taken after the last
+	// Generate finished, so they show its files at work.
+	Fresh bool
 }
 
 // wizItem is one line of the checklist. State is ok, warn, run, wait or fail.
@@ -104,7 +108,7 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 	if err != nil {
 		return nil, err
 	}
-	if ph != phaseInstall && ph != phaseGenerate {
+	if ph != phaseInstall && ph != phaseGenerate && !s.wizard().isCompleted() {
 		return nil, errWizardClosed
 	}
 	f, err := s.configEdit().load()
@@ -175,6 +179,8 @@ func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, sta
 	pg.Note, pg.Errs = note, errs
 	if pg.Install.Gen == "done" && !pg.Install.Watch.Done {
 		s.wizard().ensureWatch() // it only watches while someone looks
+	} else if pg.Install.Gen == "done" {
+		s.wizard().complete()
 	}
 	pg.Install.DirErrs = errs.For("edge.dir")
 	pg.Install.PortErrs = errs.For("edge.ssh_port")
@@ -572,10 +578,12 @@ func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
 	}
 	in.EdgeSince, in.TunnelSince = wz.edgeSince, wz.tunnelSince
 	in.Install = wz.installState(s.ops)
+	genEnd := wz.genEnd
 	wz.mu.Unlock()
 
 	items := watchItems(in)
 	out := wizWatch{Items: items, Host: in.Host}
+	out.Fresh = !genEnd.IsZero() && in.HasPro && in.HasGW && !in.Probe.At.Before(genEnd) && !in.GW.Written.Before(genEnd)
 	last := items[len(items)-3:] // edge, tunnel, certificate
 	out.Done = true
 	certWarn := false
@@ -624,17 +632,15 @@ func (wz *wizard) ensureWatch() {
 }
 
 func (wz *wizard) watchLoop(every time.Duration) {
-	defer func() {
-		wz.mu.Lock()
-		wz.watching = false
-		wz.mu.Unlock()
-	}()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for wz.keepWatching() {
 		wz.kick()
 		select {
 		case <-wz.s.ctx.Done():
+			wz.mu.Lock()
+			wz.watching = false
+			wz.mu.Unlock()
 			return
 		case <-t.C:
 		}
@@ -642,24 +648,36 @@ func (wz *wizard) watchLoop(every time.Duration) {
 }
 
 // keepWatching reports whether the watch goes on, and notices when the
-// checklist is done.
+// checklist is done. When it says no it has already cleared watching, in the
+// same critical section that decided: an ensureWatch that comes later starts
+// a new loop, and one that came earlier has extended the window, which the
+// decision honours.
 func (wz *wizard) keepWatching() bool {
 	s := wz.s
 	wz.mu.Lock()
 	until := wz.watchUntil
 	wz.mu.Unlock()
-	if !s.now().Before(until) || s.ctx.Err() != nil || !s.wizardMarked() {
+	if s.ctx.Err() == nil && s.wizardMarked() && s.now().Before(until) {
+		if cfg, err := readConfig(s.dir); err == nil {
+			if w := wz.watch(cfg, cfg.SSH != ""); !w.Done {
+				return true
+			}
+			wz.complete()
+			until = time.Time{}
+		}
+	}
+	wz.mu.Lock()
+	defer wz.mu.Unlock()
+	if until.IsZero() || s.ctx.Err() != nil {
+		wz.watching = false
 		return false
 	}
-	cfg, err := readConfig(s.dir)
-	if err != nil {
-		return false
+	// Stopping for a reason, unless ensureWatch extended the window since.
+	if wz.watchUntil.After(until) && s.now().Before(wz.watchUntil) && s.wizardMarked() {
+		return true
 	}
-	if w := wz.watch(cfg, cfg.SSH != ""); w.Done {
-		wz.settle()
-		return false
-	}
-	return true
+	wz.watching = false
+	return false
 }
 
 // settle marks the edge files as on the VPS once the checklist is done after
@@ -670,7 +688,9 @@ func (wz *wizard) settle() {
 	if err != nil || cfg.SSH != "" {
 		return
 	}
-	if !wz.watch(cfg, false).Done {
+	// Done must come from samples taken after Generate finished: a live edge
+	// with reused keys answers the same before the files were copied.
+	if w := wz.watch(cfg, false); !w.Done || !w.Fresh {
 		return
 	}
 	wz.mu.Lock()
@@ -685,4 +705,24 @@ func (wz *wizard) settle() {
 			s.log.Printf("saving %s: %v", fileEdgeCopied, err)
 		}
 	}
+}
+
+// complete closes the wizard once the checklist is done: the marker goes, so
+// /setup and its actions (SSH deploy among them) stop being reachable, and
+// "Open the dashboard" removes it again, harmlessly. The page and its live
+// regions go on showing the finished checklist until a new run starts.
+func (wz *wizard) complete() {
+	wz.settle()
+	wz.mu.Lock()
+	wz.completed = true
+	wz.mu.Unlock()
+	if err := wz.s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		wz.s.log.Printf("setup: %v", err)
+	}
+}
+
+func (wz *wizard) isCompleted() bool {
+	wz.mu.Lock()
+	defer wz.mu.Unlock()
+	return wz.completed
 }
