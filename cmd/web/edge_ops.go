@@ -144,6 +144,29 @@ func (es *edgeState) setTest(t *sshTest) {
 	es.mu.Unlock()
 }
 
+// finishTest records res as the result of the test it has the ID of, unless
+// that test was cancelled or replaced while it ran.
+func (es *edgeState) finishTest(res *sshTest) {
+	es.mu.Lock()
+	if es.test != nil && es.test.ID == res.ID {
+		es.test = res
+	}
+	es.mu.Unlock()
+}
+
+// abortTest ends the unfinished test id as not passed, with msg. It does
+// nothing to a test that is finished, cancelled or replaced.
+func (es *edgeState) abortTest(id uint64, msg string) {
+	es.mu.Lock()
+	if t := es.test; t != nil && t.ID == id && !t.Done {
+		failed := *t
+		failed.Done, failed.Passed, failed.Err = true, false, msg
+		failed.seal()
+		es.test = &failed
+	}
+	es.mu.Unlock()
+}
+
 func (es *edgeState) setStatus(st *edgeStatus) {
 	es.mu.Lock()
 	es.status = st
@@ -629,12 +652,20 @@ func (s *server) edgeRotatePost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?rotate=1&msg=rotate-typo", http.StatusSeeOther)
 		return
 	}
-	cfg, err := s.ops.pending.Config()
+	// Rotating renders and writes every generated file from the saved
+	// config, and so would apply edits the user has not reviewed: it waits
+	// until nothing is pending.
+	pd, err := s.ops.compute()
 	if err != nil {
 		s.message(w, r, http.StatusConflict, "Keys not rotated", reviewError(err))
 		return
 	}
-	s.startEdgeOp(w, r, s.rotateSpec(cfg.SSH != ""))
+	if len(pd.edits) > 0 || len(pd.changes) > 0 {
+		s.message(w, r, http.StatusConflict, "Keys not rotated",
+			"There are changes waiting for review, and rotating would apply them too. Review and apply them first (the pending changes in the top bar), then rotate the keys.")
+		return
+	}
+	s.startEdgeOp(w, r, s.rotateSpec(pd.cfg.SSH != ""))
 }
 
 // ---------------------------------------------------------------------------

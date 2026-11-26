@@ -457,7 +457,7 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
 
-	wantRedirect(t, e.post("/edge/ssh/trust", nil), "/edge?setup=1&msg=trusted")
+	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, e.page(""))}}), "/edge?setup=1&msg=trusted")
 	if got := e.readFile("generated/known_hosts"); got != edgeTestHostKey+"\n" {
 		t.Errorf("known_hosts: %q", got)
 	}

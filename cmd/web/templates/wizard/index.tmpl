@@ -231,7 +231,7 @@ networks:
 <span class="mono small wrap">{{.}}</span>
 {{- end}}
 <div class="actions">
-<form method="post" action="/setup/ssh/trust">{{template "csrf" $}}<button class="btn" type="submit">It matches: trust it</button></form>
+<form method="post" action="/setup/ssh/trust">{{template "csrf" $}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/setup/ssh/cancel">{{template "csrf" $}}<button class="btn2" type="submit">It doesn’t match</button></form>
 </div>
 </div>
