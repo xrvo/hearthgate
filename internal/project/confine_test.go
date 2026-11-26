@@ -283,7 +283,15 @@ func TestWriteRenamesWatchedFiles(t *testing.T) {
 	inPlace := render.HomeDir + "tunnel/wg0.conf"
 	before := map[string]os.FileInfo{}
 	for _, rel := range append(renamed, inPlace) {
-		info, err := os.Stat(filepath.Join(p.Dir, rel))
+		// Keep the old file open: once its last link is gone the filesystem
+		// may hand its inode number to the replacement, and SameFile would
+		// then call a renamed file "the same".
+		old, err := os.Open(filepath.Join(p.Dir, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer old.Close()
+		info, err := old.Stat()
 		if err != nil {
 			t.Fatal(err)
 		}
