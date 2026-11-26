@@ -325,3 +325,24 @@ func TestErrorLogDropsHandshakeNoise(t *testing.T) {
 		t.Errorf("log %q", b.String())
 	}
 }
+
+// Plan B step 2 (spike S5): the HTTP server's limits, TLS 1.2 minimum, and
+// HTTP/2 left on.
+func TestNewHTTPServerSettings(t *testing.T) {
+	srv := newHTTPServer(http.NotFoundHandler(), tls.Certificate{}, io.Discard)
+	if srv.ReadHeaderTimeout != 10*time.Second || srv.ReadTimeout != 30*time.Second ||
+		srv.WriteTimeout != 60*time.Second || srv.IdleTimeout != 120*time.Second || srv.MaxHeaderBytes != 64<<10 {
+		t.Errorf("timeouts %v %v %v %v, header bytes %d", srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout, srv.MaxHeaderBytes)
+	}
+	if srv.TLSConfig == nil || srv.TLSConfig.MinVersion != tls.VersionTLS12 {
+		t.Errorf("TLS config %+v", srv.TLSConfig)
+	}
+	if srv.TLSNextProto != nil {
+		t.Error("TLSNextProto is set, which turns HTTP/2 off")
+	}
+	for _, p := range srv.TLSConfig.NextProtos {
+		if p == "http/1.1" && len(srv.TLSConfig.NextProtos) == 1 {
+			t.Error("NextProtos offers only http/1.1")
+		}
+	}
+}
