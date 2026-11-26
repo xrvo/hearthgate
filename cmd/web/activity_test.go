@@ -1,0 +1,110 @@
+package main
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
+)
+
+// p6 is an adopted harness with a fake store and control wired in.
+func p6(t *testing.T) (*configHarness, *fake.Store, *fake.Control) {
+	t.Helper()
+	c := p3(t)
+	st := &fake.Store{}
+	ctl := &fake.Control{Store: st}
+	c.s.store, c.s.control = st, ctl
+	return c, st, ctl
+}
+
+func TestActivityShowsEventsByDayWithFilters(t *testing.T) {
+	c, st, _ := p6(t)
+	now := c.s.now() // 1 Mar 2026 12:00 UTC
+	st.AddEvent(monitor.Event{At: now.Add(-time.Hour), Kind: monitor.EventHostnameDown, Hostname: "photos.example.net", Hop: project.HopTunnel, Message: "<b>no handshake</b>"})
+	st.AddEvent(monitor.Event{At: now.Add(-2 * time.Hour), Kind: monitor.EventApplied, Message: "Added docs"})
+	st.AddEvent(monitor.Event{At: now.AddDate(0, 0, -3), Kind: monitor.EventCertRenewed, Hostname: "photos.example.net", Expiry: now.AddDate(0, 3, 0)})
+	st.AddEvent(monitor.Event{At: now.AddDate(0, 0, -40), Kind: monitor.EventTunnelDown})
+
+	body := c.body("/activity")
+	wantContains(t, "/activity", body, "Sunday 1 March", "Thursday 26 February", "photos.example.net is unreachable",
+		"Failed at the tunnel. &lt;b&gt;no handshake&lt;/b&gt;", "A change to hearthgate.yml was applied", "Certificate renewed",
+		`data-chart="strip"`, `aria-current="page">Everything`)
+	if strings.Contains(body, "<b>no handshake") || strings.Contains(body, "The tunnel is down") {
+		t.Errorf("unescaped message, or an event older than 30 days\n%s", body)
+	}
+
+	body = c.body("/activity?filter=problems")
+	wantContains(t, "problems", body, "is unreachable", `aria-current="page">Problems`)
+	if strings.Contains(body, "was applied") || strings.Contains(body, "Certificate renewed") {
+		t.Errorf("problems filter shows other events\n%s", body)
+	}
+	if body = c.body("/activity?filter=certificates"); strings.Contains(body, "is unreachable") || !strings.Contains(body, "Certificate renewed") {
+		t.Errorf("certificates filter\n%s", body)
+	}
+	if body = c.body("/activity?filter=operations"); !strings.Contains(body, "Nothing in this view") {
+		t.Errorf("operations filter\n%s", body)
+	}
+	body = c.body("/activity?day=2026-03-01")
+	if !strings.Contains(body, "Showing Sunday 1 March only") || strings.Contains(body, "Certificate renewed") {
+		t.Errorf("day filter\n%s", body)
+	}
+	c.body("/activity?day=garbage&filter=nonsense")
+}
+
+func TestActivityWithoutAStore(t *testing.T) {
+	c := p3(t)
+	wantContains(t, "/activity", c.body("/activity"), "Monitoring isn't running")
+}
+
+func TestMonitoringSettingsApplyAtOnce(t *testing.T) {
+	c, _, ctl := p6(t)
+	wantContains(t, "page", c.body("/settings/monitoring"), `name="probe" value="1m" checked`, `name="history" value="90" checked`,
+		`name="edge" value="5m" checked`)
+	wantRedirect(t, c.post("/settings/monitoring/save", url.Values{"probe": {"30s"}, "edge": {"manual"}, "history": {"30"}}), "/settings/monitoring?msg=saved")
+	got := ctl.Settings()
+	if got.ProbeInterval != 30*time.Second || got.EdgePollInterval != 0 || got.HistoryDays != 30 {
+		t.Fatalf("settings = %+v", got)
+	}
+	wantContains(t, "page", c.body("/settings/monitoring"), `name="probe" value="30s" checked`, `name="edge" value="manual" checked`)
+	wantStatus(t, c.post("/settings/monitoring/save", url.Values{"probe": {"7s"}, "edge": {"5m"}, "history": {"30"}}), 422)
+	if ctl.Settings().ProbeInterval != 30*time.Second {
+		t.Fatal("a refused save changed the settings")
+	}
+}
+
+func TestMonitoringTrafficGoesThroughReview(t *testing.T) {
+	c, _, _ := p6(t)
+	wantRedirect(t, c.send("/settings/monitoring/traffic", "traffic", "on"), "/settings/monitoring?msg=traffic")
+	if !c.cfg().Traffic {
+		t.Fatal("traffic isn't on in hearthgate.yml")
+	}
+	if titles := c.editTitles(); len(titles) == 0 || titles[len(titles)-1] != "Turn traffic statistics on" {
+		t.Fatalf("tray = %v", titles)
+	}
+	wantContains(t, "page", c.body("/settings/monitoring"), "statistics are <strong>on</strong>", "Turn traffic statistics off")
+	wantStatus(t, c.post("/settings/monitoring/traffic", url.Values{"traffic": {"off"}, configHashField: {"stale"}}), 409)
+}
+
+func TestMonitoringResetAsksFirst(t *testing.T) {
+	c, st, _ := p6(t)
+	wantContains(t, "confirm", c.body("/settings/monitoring/reset"), "Reset the history?", `name="confirm" value="yes"`)
+	wantRedirect(t, c.post("/settings/monitoring/reset", url.Values{}), "/settings/monitoring/reset")
+	if st.Resets() != 0 {
+		t.Fatal("reset without confirmation")
+	}
+	wantRedirect(t, c.post("/settings/monitoring/reset", url.Values{"confirm": {"yes"}}), "/settings/monitoring?msg=reset")
+	if st.Resets() != 1 {
+		t.Fatal("history not reset")
+	}
+}
+
+func TestMonitoringPagesWithoutASampler(t *testing.T) {
+	c := p3(t)
+	wantContains(t, "page", c.body("/settings/monitoring"), "Monitoring isn't running")
+	wantStatus(t, c.post("/settings/monitoring/save", url.Values{}), 503)
+	wantStatus(t, c.post("/settings/monitoring/reset", url.Values{"confirm": {"yes"}}), 503)
+}

@@ -1,0 +1,30 @@
+{{/* Ticket P6: Activity. Data: *activityData. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">Activity</h1>
+<p class="ink2">What Hearthgate noticed over the last 30 days, newest first. Times are UTC.</p></div>
+{{- if not .Stored}}
+<div class="card cardp"><p>Monitoring isn't running, so there is no activity to show.</p></div>
+{{- else}}
+<section class="card cardp" aria-label="The last 30 days">{{.Strip}}</section>
+<nav class="seg" aria-label="Filter the activity">
+{{- range .Filters}}
+<a href="/activity{{if .Key}}?filter={{.Key}}{{end}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+{{- end}}
+</nav>
+{{- if .Day}}
+<p class="ink2">Showing {{.DayText}} only. <a href="/activity{{if .Filter}}?filter={{.Filter}}{{end}}">Show all days</a></p>
+{{- end}}
+{{- range .Days}}
+<section class="card cardp" aria-labelledby="day-{{.Date}}">
+<h2 id="day-{{.Date}}" class="h2">{{if not $.Data.Day}}<a href="/activity?day={{.Date}}{{if $.Data.Filter}}&amp;filter={{$.Data.Filter}}{{end}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</h2>
+<ul class="events">
+{{- range .Events}}
+<li class="event"><span class="mono ink2">{{.Time}}</span> <span class="pill {{.Class}}">{{.Word}}</span> <strong>{{.Title}}</strong>{{with .Detail}} <span class="ink2">{{.}}</span>{{end}}</li>
+{{- end}}
+</ul>
+</section>
+{{- else}}
+<div class="card cardp"><p>{{if .Total}}Nothing in this view. Try another filter or day.{{else}}No events yet. Outages, certificate renewals, applied changes and operations show up here as they happen.{{end}}</p></div>
+{{- end}}
+{{- end}}
+</div>{{end}}{{end}}

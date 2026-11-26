@@ -557,3 +557,6 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
   .hsub, .hints { grid-column: 2; }
   .herov { font-size: 32px; }
 }
+/* ---- P6 ---- */
+.events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.event { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
