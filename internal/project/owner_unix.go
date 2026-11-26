@@ -5,7 +5,7 @@ package project
 import (
 	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"syscall"
 )
 
@@ -35,11 +35,32 @@ func FileOwner(dir string) (uid, gid int, ok bool) {
 
 // ChownTree hands generated files back to the project owner. Failures are
 // ignored: ownership is a convenience, not something the stacks depend on.
+// It walks and chowns through an os.Root, so a subdirectory swapped for a
+// symlink while ctl runs as root cannot send an Lchown outside root.
 func ChownTree(root string, uid, gid int) {
-	filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
-		if err == nil {
-			os.Lchown(path, uid, gid)
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return
+	}
+	defer r.Close()
+	r.Lchown(".", uid, gid)
+	chownDir(r, ".", uid, gid)
+}
+
+func chownDir(r *os.Root, dir string, uid, gid int) {
+	entries, err := fs.ReadDir(r.FS(), dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := path.Join(dir, e.Name())
+		r.Lchown(name, uid, gid)
+		// Descend only into what is still a real directory when looked at
+		// through the root, not what the listing said it was.
+		if e.IsDir() {
+			if fi, err := r.Lstat(name); err == nil && fi.IsDir() {
+				chownDir(r, name, uid, gid)
+			}
 		}
-		return nil
-	})
+	}
 }

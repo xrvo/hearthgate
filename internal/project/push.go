@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
@@ -50,8 +51,10 @@ var tunnelPoll = 3 * time.Second
 
 // WaitForTunnel asks the edge, every few seconds for up to wait, until it
 // has a handshake with home no older than MaxHandshakeAge. It returns nil
-// once it has, ErrNotConnected when wait runs out, or ctx's error. Failing
-// to reach the edge only means asking again.
+// once it has, ErrNotConnected when wait runs out (saying why the edge could
+// not be reached, if that was the problem), or ctx's error. Failing to reach
+// the edge usually only means asking again; a sign-in or host-key refusal
+// cannot resolve by waiting, so it is returned at once.
 func WaitForTunnel(ctx context.Context, c *remote.Client, cfg *config.Config, wait time.Duration, p Progress) error {
 	if cfg.SSH == "" {
 		return errEdgeNoSSH
@@ -59,17 +62,50 @@ func WaitForTunnel(ctx context.Context, c *remote.Client, cfg *config.Config, wa
 	const step = "wait-tunnel"
 	defer edgeStderr(c, p, step)()
 	p.Emit(Event{Kind: EventStep, Step: step, Title: "Wait for home to connect"})
+	return waitForTunnel(ctx, c, cfg, wait)
+}
+
+// permanentEdgeError reports whether err is one of ssh's refusals that
+// waiting cannot fix: a rejected sign-in, or a host key that is unknown or
+// has changed. remote words these in explain; match on that wording.
+func permanentEdgeError(err error) bool {
+	msg := err.Error()
+	for _, s := range []string{
+		"refused the sign-in as",
+		"after too many keys were tried",
+		"presented a different host key",
+		"no saved host key for",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Config, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
+	var last error
 	for {
-		if st, err := QueryEdge(ctx, c, cfg, nil); err == nil {
+		st, err := QueryEdge(ctx, c, cfg, nil)
+		if err == nil {
+			last = nil
 			if age, err := st.HandshakeAge(); err == nil && age <= MaxHandshakeAge {
 				return nil
 			}
+		} else if ctx.Err() == nil {
+			if permanentEdgeError(err) {
+				return err
+			}
+			last = err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !time.Now().Add(tunnelPoll).Before(deadline) {
+			if last != nil {
+				return fmt.Errorf("%w: the edge could not be reached (%s)", ErrNotConnected, strings.TrimSpace(last.Error()))
+			}
 			return ErrNotConnected
 		}
 		select {

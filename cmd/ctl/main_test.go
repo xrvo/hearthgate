@@ -320,7 +320,7 @@ func TestFailedPushIsNotForgotten(t *testing.T) {
 	}
 
 	code, out = ctl(t, dir, "", "rotate", "-yes")
-	if code == 0 || !strings.Contains(out, "the edge still has the old ones") || !strings.Contains(out, "Do not run `docker compose up -d` yet") {
+	if code == 0 || !strings.Contains(out, "the edge still has the old ones") || !strings.Contains(out, "the tunnel is down until the edge has the new") {
 		t.Errorf("failed rotate: code %d\n%s", code, out)
 	}
 
@@ -645,4 +645,17 @@ func TestConfigLinkAndFlag(t *testing.T) {
 			t.Errorf("init -config generated no keys: %v", err)
 		}
 	})
+}
+
+// The .env file is counted on its own: it needs docker compose up -d, and
+// home does not reload it by itself.
+func TestSummarizeCountsEnvSeparately(t *testing.T) {
+	var out bytes.Buffer
+	(&app{out: &out}).summarize([]change{{path: ".env"}, {path: "generated/home/caddy/Caddyfile"}})
+	got := out.String()
+	for _, want := range []string{"home  1 file. Home reloads", ".env changed: run docker compose up -d"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got)
+		}
+	}
 }

@@ -135,15 +135,13 @@ const pushCommand = "docker compose run --rm ctl push"
 func afterFailedPush(rotated bool) string {
 	if rotated {
 		return `Where things stand: the new keys are saved at home, and the edge still has the old ones.
-The tunnel keeps working for now, because the running home gateway still uses the old keys,
-but it will not come back if the gateway restarts. Do not run ` + "`docker compose up -d`" + ` yet.
-Once the problem above is fixed, finish the rotation:
+Home's gateway reloads its new keys by itself, so the tunnel is down until the edge has the new
+keys too. Once the problem above is fixed, finish the rotation:
   ` + pushCommand + `
-  docker compose up -d`
+(or copy the edge files to the VPS and start them there yourself)`
 	}
 	return `Where things stand: the files at home are updated, and the edge still runs the previous
 configuration. Nothing is lost, and ` + "`ctl apply`" + ` will now report nothing to change.
 Once the problem above is fixed, send the edge its update:
-  ` + pushCommand + `
-  docker compose up -d`
+  ` + pushCommand
 }

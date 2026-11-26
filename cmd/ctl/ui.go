@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 // This file holds how ctl talks: colour, the summary before a diff, and the
@@ -79,11 +81,14 @@ func plural(n int, word string) string {
 // summarize says, before the diff, which side each change lands on and what
 // applying it interrupts.
 func (a *app) summarize(changes []change) {
-	edge, home := 0, 0
+	edge, home, env := 0, 0, 0
 	for _, c := range changes {
-		if strings.HasPrefix(c.path, "generated/edge/") {
+		switch {
+		case strings.HasPrefix(c.path, "generated/edge/"):
 			edge++
-		} else {
+		case c.path == render.EnvFile || strings.HasSuffix(c.path, "/"+render.EnvFile):
+			env++
+		default:
 			home++
 		}
 	}
@@ -93,6 +98,9 @@ func (a *app) summarize(changes []change) {
 	}
 	if home > 0 {
 		fmt.Fprintf(a.out, "  home  %s. Home reloads them by itself within a few seconds.\n", plural(home, "file"))
+	}
+	if env > 0 {
+		fmt.Fprintf(a.out, "  .env changed: run %s\n", cmdUp)
 	}
 }
 
