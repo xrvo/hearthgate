@@ -677,3 +677,11 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 
 /* ---- tt ---- */
 .timing-note { max-width: 76rem; margin: 0 auto; padding: 0 16px 24px; color: var(--muted); font-size: 12px; }
+
+/* ---- br2 ---- */
+@media (max-width: 600px) {
+  .cardp > .tbl { display: block; overflow-x: auto; }
+  .note { flex-wrap: wrap; }
+  .note > form { max-width: 100%; }
+}
+.term { scrollbar-width: thin; }
