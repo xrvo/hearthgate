@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -372,5 +374,23 @@ func TestEdgeMarksRunFollowsTheStore(t *testing.T) {
 	}
 	if ev := h.seen(); len(ev) != 1 || ev[0].By != seenByHandshake {
 		t.Fatalf("events: %+v", ev)
+	}
+}
+
+func TestEdgeMarkFailureLogsOncePerMinute(t *testing.T) {
+	var buf strings.Builder
+	s := &server{log: log.New(&buf, "", 0)}
+	clk := time.Unix(1000, 0)
+	s.now = func() time.Time { return clk }
+	m := newEdgeMarker(s)
+	err := errors.New("disk full")
+	m.logFailure([]string{"a"}, err)
+	m.logFailure([]string{"a"}, err)
+	clk = clk.Add(30 * time.Second)
+	m.logFailure([]string{"a", "b"}, err)
+	clk = clk.Add(31 * time.Second)
+	m.logFailure([]string{"a"}, err)
+	if n := strings.Count(buf.String(), "\n"); n != 3 || strings.Count(buf.String(), "(a)") != 2 || !strings.Contains(buf.String(), "(b)") {
+		t.Errorf("log:\n%s", buf.String())
 	}
 }

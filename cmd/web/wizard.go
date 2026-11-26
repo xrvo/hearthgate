@@ -286,6 +286,10 @@ type wizard struct {
 	// answer and the tunnel come up; zero while it hasn't.
 	edgeSince, tunnelSince time.Time
 	settled                bool            // the edge files were marked after a manual install
+	genEnd                 time.Time       // when the last Generate finished: only later samples show its files at work
+	saving                 int             // saves of the wizard's own in flight
+	saved                  bool            // the wizard's own save wrote hearthgate.yml
+	completed              bool            // the checklist was done and the wizard closed itself
 	install                wizInstallState // the edge install operation, as last seen
 }
 
@@ -669,7 +673,13 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		doc := wz.d.doc()
 		csrf := mustSession(r).csrf
+		wz.saving++
 		wz.mu.Unlock()
+		defer func() {
+			wz.mu.Lock()
+			wz.saving--
+			wz.mu.Unlock()
+		}()
 
 		if err := s.state.WriteFile(fileWizardRun, []byte("1\n"), 0o600); err != nil {
 			s.log.Printf("setup: %v", err)
@@ -693,7 +703,14 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 			s.renderWizard(w, r, http.StatusUnprocessableEntity, pg, nil)
 			return
 		case errors.Is(err, errConfigStale):
-			// Another request saved it first.
+			// Another request saved it first. Unless it was one of the
+			// wizard's own, the wizard doesn't own that file.
+			wz.mu.Lock()
+			own := wz.saved || wz.saving > 1
+			wz.mu.Unlock()
+			if !own {
+				s.state.Remove(fileWizardRun)
+			}
 			http.Redirect(w, r, "/setup", http.StatusSeeOther)
 			return
 		default:
@@ -708,6 +725,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		wz.mu.Lock()
 		wz.d = newWizDraft()
+		wz.saved = true
 		wz.mu.Unlock()
 	}
 	if _, err := s.ops.start(s.generateSpec()); err != nil {
@@ -740,6 +758,12 @@ func (s *server) generateSpec() opSpec {
 			if err != nil {
 				return opResult{}, fmt.Errorf("hearthgate.yml can't be read: %w", err)
 			}
+			defer func() {
+				wz := s.wizard()
+				wz.mu.Lock()
+				wz.genEnd, wz.settled, wz.completed = s.now(), false, false
+				wz.mu.Unlock()
+			}()
 			envDiffers, err := generateProject(s.ops.project(), cfg, p)
 			if err != nil {
 				return opResult{Link: "/setup?step=install"}, err
