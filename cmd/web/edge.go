@@ -282,16 +282,17 @@ func (s *server) pushedHash() string {
 // edgeMessages are the notes a redirect back to /edge may show (?msg=):
 // only these, never text from the request.
 var edgeMessages = map[string]struct{ Class, Text string }{
-	"copied":      {"ok", "Marked the edge files copied."},
-	"moved":       {"warn", "The edge files changed since you opened this page, so nothing was marked. Here they are as they stand now."},
-	"ssh-on":      {"ok", "SSH access is on: saved edge.ssh to hearthgate.yml. The remote control panel is live."},
-	"ssh-off":     {"ok", "SSH access is off: removed edge.ssh from hearthgate.yml. Hearthgate no longer connects to the VPS; the key stays, so turning it back on needs only a new test."},
-	"trusted":     {"ok", "Saved the VPS’s host key in generated/known_hosts, the same file ctl uses."},
-	"test-first":  {"warn", "Test the connection first, and trust the VPS’s host key, then turn SSH access on."},
-	"bad-user":    {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},
-	"rotate-typo": {"warn", "Type rotate to confirm. Nothing was changed."},
-	"stop-first":  {"warn", "Confirm stopping the edge first. Nothing was changed."},
-	"no-service":  {"warn", "Pick the tunnel or the proxy container."},
+	"copied":       {"ok", "Marked the edge files copied."},
+	"moved":        {"warn", "The edge files changed since you opened this page, so nothing was marked. Here they are as they stand now."},
+	"ssh-on":       {"ok", "SSH access is on: saved edge.ssh to hearthgate.yml. The remote control panel is live."},
+	"ssh-off":      {"ok", "SSH access is off: removed edge.ssh from hearthgate.yml. Hearthgate no longer connects to the VPS; the key stays, so turning it back on needs only a new test."},
+	"trusted":      {"ok", "Saved the VPS’s host key in generated/known_hosts, the same file ctl uses."},
+	"test-first":   {"warn", "Test the connection first, and trust the VPS’s host key, then turn SSH access on."},
+	"bad-user":     {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},
+	"rotate-typo":  {"warn", "Type rotate to confirm. Nothing was changed."},
+	"stop-first":   {"warn", "Confirm stopping the edge first. Nothing was changed."},
+	"follow-other": {"warn", "Another session is following the edge’s logs. It stops when that session stops it, signs out, or after 10 minutes."},
+	"no-service":   {"warn", "Pick the tunnel or the proxy container."},
 }
 
 type edgeNote struct{ Class, Text string }
