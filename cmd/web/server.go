@@ -94,7 +94,7 @@ type server struct {
 	table   map[string]map[string]route // path, then method
 
 	authMu   sync.Mutex // serialises password and code checks, and the backoff
-	limit    backoff
+	limit    limiter    // L8: per-client plus global backoff
 	sessions *sessionStore
 
 	pages map[string]*template.Template

@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -389,5 +391,121 @@ func TestSessionTimeouts(t *testing.T) {
 	}
 	if !h.s.sessionAlive(idOf(kept)) || h.s.sessionAlive(idOf(quiet)) {
 		t.Error("sessionAlive disagrees with the sweep")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// L8: per-client backoff with a global ceiling
+
+// postFrom posts a sign-in from the remote address addr.
+func (h *harness) postFrom(addr, pw string, hdr map[string]string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	r := httptest.NewRequest("POST", "https://"+testHost+"/login", strings.NewReader(url.Values{"password": {pw}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "https://"+testHost)
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	r.RemoteAddr = addr
+	w := httptest.NewRecorder()
+	h.s.ServeHTTP(w, r)
+	return w
+}
+
+func TestBackoffPerClient(t *testing.T) {
+	h := newHarness(t)
+	h.claim()
+	const a, b = "198.51.100.1:5000", "198.51.100.2:5000"
+	// Spoofed forwarding headers change nothing.
+	spoof := map[string]string{"X-Forwarded-For": "203.0.113.9", "X-Real-IP": "203.0.113.9"}
+	for i := 0; i < freeFailures+1; i++ {
+		wantStatus(t, h.postFrom(a, "wrong password!", spoof), http.StatusForbidden)
+	}
+	// A is held, with the same schedule as before (1 s, then 2 s).
+	w := h.postFrom(a, testPassword, nil)
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if w.Header().Get("Retry-After") != "1" {
+		t.Errorf("Retry-After %q", w.Header().Get("Retry-After"))
+	}
+	// A new port is the same client; B is not delayed at all.
+	wantStatus(t, h.postFrom("198.51.100.1:6000", testPassword, spoof), http.StatusTooManyRequests)
+	wantRedirect(t, h.postFrom(b, testPassword, nil), "/")
+	// B's success cleared only B: A is still waiting.
+	wantStatus(t, h.postFrom(a, testPassword, nil), http.StatusTooManyRequests)
+	h.advance(time.Second)
+	wantStatus(t, h.postFrom(a, "wrong password!", nil), http.StatusForbidden)
+	w = h.postFrom(a, testPassword, nil)
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if w.Header().Get("Retry-After") != "2" {
+		t.Errorf("A's wait didn't double: %q", w.Header().Get("Retry-After"))
+	}
+	h.advance(2 * time.Second)
+	wantRedirect(t, h.postFrom(a, testPassword, nil), "/")
+	if len(h.s.limit.clients) != 0 {
+		t.Errorf("entries left after both signed in: %d", len(h.s.limit.clients))
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	for addr, want := range map[string]string{
+		"192.0.2.7:1":                   "192.0.2.7",
+		"[::ffff:192.0.2.7]:1":          "192.0.2.7",
+		"[2001:db8:1:2:3:4:5:6]:9":      "2001:db8:1:2::/64",
+		"[2001:db8:1:2:ffff::1%eth0]:9": "2001:db8:1:2::/64",
+		"@":                             "@",
+	} {
+		if got := clientKey(&http.Request{RemoteAddr: addr}); got != want {
+			t.Errorf("%s: %q, want %q", addr, got, want)
+		}
+	}
+}
+
+func TestBackoffGlobalCeiling(t *testing.T) {
+	h := newHarness(t)
+	h.claim()
+	addr := func(i int) string { return fmt.Sprintf("10.%d.%d.1:1", i/250, i%250) }
+	// Each source fails once (still free for itself); the global count trips
+	// only after globalFreeFailures of them.
+	for i := 0; i < globalFreeFailures; i++ {
+		wantStatus(t, h.postFrom(addr(i), "wrong password!", nil), http.StatusForbidden)
+	}
+	// Nobody is held yet: a fresh source signs in...
+	wantRedirect(t, h.postFrom(addr(999), testPassword, nil), "/")
+	// ...but one more failure trips the ceiling, for every source.
+	wantStatus(t, h.postFrom(addr(100), "wrong password!", nil), http.StatusForbidden)
+	w := h.postFrom(addr(101), testPassword, nil)
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if w.Header().Get("Retry-After") != "1" {
+		t.Errorf("Retry-After %q", w.Header().Get("Retry-After"))
+	}
+	// From here on the whole server is limited as plan A limited it: its
+	// wait doubles to a minute and stays there however many sources fail.
+	for i := 0; i < 12; i++ {
+		h.advance(h.s.limit.global.wait(h.s.now()))
+		wantStatus(t, h.postFrom(addr(200+i), "wrong password!", nil), http.StatusForbidden)
+	}
+	if d := h.s.limit.global.wait(h.s.now()); d != maxWait {
+		t.Errorf("global wait %v, want %v", d, maxWait)
+	}
+}
+
+func TestLimiterBounded(t *testing.T) {
+	var l limiter
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < maxClients+500; i++ {
+		l.fail(fmt.Sprintf("c%d", i), now.Add(time.Duration(i)*time.Millisecond))
+		if len(l.clients) > maxClients {
+			t.Fatalf("%d entries", len(l.clients))
+		}
+	}
+	// The oldest went first; the newest are kept.
+	if l.clients["c0"] != nil || l.clients["c499"] != nil || l.clients["c500"] == nil || l.clients[fmt.Sprintf("c%d", maxClients+499)] == nil {
+		t.Error("eviction didn't drop the oldest first")
+	}
+	// Forgotten entries go before live ones.
+	later := now.Add(time.Hour)
+	l.fail("fresh", later)
+	if len(l.clients) != 1 || l.clients["fresh"] == nil {
+		t.Errorf("stale entries kept: %d", len(l.clients))
 	}
 }
