@@ -56,13 +56,17 @@ after edgeText has cleaned and cut it. */}}
 {{- end}}{{end}}
 
 {{define "edge-follow"}}<div class="sechead"><h3 class="h3">Follow the logs</h3>
+{{- if not .Other}}
 <div class="actions">
 <form method="post" action="/edge/follow" class="seg">{{template "csrf" .}}<button type="submit" name="service" value="tunnel"{{if and .Active (eq .Service "tunnel")}} aria-pressed="true"{{end}}>tunnel</button><button type="submit" name="service" value="proxy"{{if and .Active (eq .Service "proxy")}} aria-pressed="true"{{end}}>proxy</button></form>
 {{- if .Active}}
 <form method="post" action="/edge/follow/stop">{{template "csrf" .}}<button class="btn2" type="submit">Stop following</button></form>
 {{- end}}
-</div></div>
-{{- if .Active}}
+</div>
+{{- end}}</div>
+{{- if .Other}}
+<p class="small muted">Another session is following the edge’s logs. It stops when that session stops it, signs out, or after {{.Limit}}.</p>
+{{- else if .Active}}
 <p class="small muted">Following the {{.Service}} container: its last {{len .Lines}} lines, read from the VPS every few seconds{{template "edge-age" .Age}}. It stops by itself after {{.Limit}}, or when you sign out.</p>
 {{- else if .Note}}
 <p class="small muted">{{.Note}}</p>

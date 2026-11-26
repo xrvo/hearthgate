@@ -408,7 +408,7 @@ func TestEdgeFollowOwnerOnly(t *testing.T) {
 	wantAll(t, "why", e.region("edge-follow"), "stopped when you signed out")
 }
 
-// Over HTTP the other session gets a 409.
+// Over HTTP the other session is redirected with a note, and its region has no buttons.
 func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
@@ -417,11 +417,12 @@ func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	cur.mu.Lock()
 	cur.owner = "someone-else"
 	cur.mu.Unlock()
-	if w := e.post("/edge/follow/stop", nil); w.Code != 409 {
-		t.Errorf("stop: %d", w.Code)
-	}
-	if w := e.post("/edge/follow", url.Values{"service": {"tunnel"}}); w.Code != 409 {
-		t.Errorf("start: %d", w.Code)
+	wantRedirect(t, e.post("/edge/follow/stop", nil), "/edge?msg=follow-other")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"tunnel"}}), "/edge?msg=follow-other")
+	h := e.region("edge-follow")
+	wantAll(t, "other session", h, "Another session is following")
+	if strings.Contains(h, "Stop following") || strings.Contains(h, `value="tunnel"`) {
+		t.Error("buttons shown to a session that does not own the Follow")
 	}
 	cur.cancel(errFollowStopped)
 	e.s.follow().wg.Wait()

@@ -632,6 +632,7 @@ type followView struct {
 	Dropped int
 	Note    string
 	Limit   string
+	Other   bool // another session owns the running Follow: no buttons
 }
 
 func (f *followState) view(s *server, csrf string) *followView {
@@ -644,13 +645,22 @@ func (f *followState) view(s *server, csrf string) *followView {
 	}
 	cur.mu.Lock()
 	defer cur.mu.Unlock()
+	if cur.active && csrf != "" {
+		// The region is rendered per session; its CSRF token names it.
+		st := s.sessions
+		st.mu.Lock()
+		for id, p := range st.m {
+			if p.csrf == csrf {
+				v.Other = cur.owner != id
+				break
+			}
+		}
+		st.mu.Unlock()
+	}
 	v.Active, v.Service, v.Lines, v.Dropped, v.Note = cur.active, cur.service, append([]string(nil), cur.lines...), cur.dropped, cur.why
 	v.Age = s.monAge(cur.at, 3*followEvery)
 	return v
 }
-
-// followOther is the 409 body when another session's run is active.
-const followOther = "Another signed-in session is following the logs. Only it can stop it, or it ends by itself after a few minutes."
 
 func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
 	service := r.PostFormValue("service")
@@ -659,7 +669,7 @@ func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.follow().start(s, service, mustSession(r).id) {
-		http.Error(w, followOther, http.StatusConflict)
+		http.Redirect(w, r, "/edge?msg=follow-other", http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/edge", http.StatusSeeOther)
@@ -667,7 +677,7 @@ func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) edgeFollowStopPost(w http.ResponseWriter, r *http.Request) {
 	if !s.follow().stop(mustSession(r).id) {
-		http.Error(w, followOther, http.StatusConflict)
+		http.Redirect(w, r, "/edge?msg=follow-other", http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/edge", http.StatusSeeOther)
