@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -165,9 +168,13 @@ func TestEdgeMarksHandshakeOnlyForKeys(t *testing.T) {
 
 func TestEdgeMarksHandshakeNeedsAnEarlierMark(t *testing.T) {
 	h := newMarksHarness(t)
-	h.edit(pathWG, swapKey)
-	// A restart: the marker knows nothing of what the edge had.
+	// A restart that lost the saved baseline: the marker knows nothing of
+	// what the edge had.
+	if err := h.s.state.Remove(fileEdgeOnEdge); err != nil {
+		t.Fatal(err)
+	}
 	h.m = newEdgeMarker(h.s)
+	h.edit(pathWG, swapKey)
 	h.m.check()
 	h.advance(10 * time.Second)
 	h.gateway(time.Second, 0)
@@ -393,4 +400,95 @@ func TestEdgeMarkFailureLogsOncePerMinute(t *testing.T) {
 	if n := strings.Count(buf.String(), "\n"); n != 3 || strings.Count(buf.String(), "(a)") != 2 || !strings.Contains(buf.String(), "(b)") {
 		t.Errorf("log:\n%s", buf.String())
 	}
+}
+
+// L7: the baseline a waiting file changed from survives a restart.
+func TestEdgeMarksBaselineSurvivesARestart(t *testing.T) {
+	h := newMarksHarness(t)
+	h.edit(pathWG, swapKey)
+	h.m.check()
+	wantStrings(t, "key change waiting", h.stale(), []string{pathWG})
+
+	h.m = newEdgeMarker(h.s) // a restart: a new marker over the same web-data
+	h.m.check()
+	h.advance(10 * time.Second)
+	h.gateway(2*time.Second, 0)
+	h.m.check()
+	h.wantSeen(seenByHandshake, pathWG)
+
+	st, err := h.s.state.Stat(fileEdgeOnEdge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("%s mode %v, want 0600", fileEdgeOnEdge, st.Mode().Perm())
+	}
+}
+
+func TestEdgeMarksLostBaselineWaitsForTheUser(t *testing.T) {
+	for name, damage := range map[string]func(h *marksHarness){
+		"corrupt": func(h *marksHarness) {
+			if err := h.s.state.WriteFile(fileEdgeOnEdge, []byte("{not json"), 0o600); err != nil {
+				h.t.Fatal(err)
+			}
+		},
+		"missing": func(h *marksHarness) {
+			if err := h.s.state.Remove(fileEdgeOnEdge); err != nil {
+				h.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newMarksHarness(t)
+			h.edit(pathWG, swapKey)
+			h.m.check()
+			damage(h)
+			h.m = newEdgeMarker(h.s)
+			h.m.check()
+			h.advance(10 * time.Second)
+			h.gateway(2*time.Second, 0)
+			h.m.check()
+			h.wantNoSeen()
+			wantStrings(t, "still waiting", h.stale(), []string{pathWG})
+		})
+	}
+}
+
+// L7: the saved baseline holds no key material, and a handshake still marks
+// a rotated key after a restart.
+func TestEdgeMarksSavedBaselineHasNoKeys(t *testing.T) {
+	h := newMarksHarness(t)
+	raw, err := os.ReadFile(filepath.Join(h.dir, "generated", "edge", filepath.FromSlash(pathWG)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := reKeyValue.FindAllSubmatch(raw, -1)
+	if len(keys) == 0 {
+		t.Fatal("fixture wg0.conf has no key lines")
+	}
+	h.edit(pathWG, swapKey)
+	h.m.check()
+	h.m = newEdgeMarker(h.s) // restart
+	h.m.check()
+	f, err := h.s.state.Open(fileEdgeOnEdge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := io.ReadAll(f)
+	f.Close()
+	var rec edgeOnEdgeRecord
+	if err := json.Unmarshal(saved, &rec); err != nil {
+		t.Fatal(err)
+	}
+	for p, c := range rec.Files {
+		for _, k := range keys {
+			if v := string(k[2]); len(v) > 0 && strings.Contains(string(c), v) {
+				t.Errorf("%s keeps a key value from the fixture", p)
+			}
+		}
+	}
+	h.advance(10 * time.Second)
+	h.gateway(2*time.Second, 0)
+	h.m.check()
+	h.wantSeen(seenByHandshake, pathWG)
 }

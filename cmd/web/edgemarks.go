@@ -20,11 +20,14 @@ package main
 // one edge.files_seen event (edge.files_copied for the poll).
 //
 // What a file "changed" from is the content it had when it was last marked,
-// remembered while the process runs. After a restart, a file already waiting
+// remembered in edge-onedge.json in web-data (L7), so a restart keeps it. With
+// no usable record (missing, corrupt), a file already waiting
 // has no such content, so it waits for the user.
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -88,10 +91,77 @@ type edgeMarker struct {
 	since map[string]time.Time
 	// logged is when each file's failed mark was last logged.
 	logged map[string]time.Time
+	dirty  bool // onEdge differs from edge-onedge.json
 }
 
 func newEdgeMarker(s *server) *edgeMarker {
-	return &edgeMarker{s: s, onEdge: map[string][]byte{}, seen: map[string]string{}, since: map[string]time.Time{}, logged: map[string]time.Time{}}
+	m := &edgeMarker{s: s, onEdge: map[string][]byte{}, seen: map[string]string{}, since: map[string]time.Time{}, logged: map[string]time.Time{}}
+	m.load()
+	return m
+}
+
+// L7: the baseline survives a restart. It holds edge file content with the
+// values of wg0.conf's key lines replaced by their SHA-256 (redactKeys, done in
+// remember, so memory and file agree). Still mode 0600 and never
+// logged.
+const (
+	fileEdgeOnEdge = "edge-onedge.json"
+	maxEdgeOnEdge  = 1 << 20
+)
+
+type edgeOnEdgeRecord struct {
+	Files map[string][]byte `json:"files"` // base64 in JSON
+}
+
+// load restores onEdge. A missing, oversized or corrupt record, and entries
+// for unknown paths, are ignored.
+func (m *edgeMarker) load() {
+	if m.s.state == nil {
+		return
+	}
+	f, err := m.s.state.Open(fileEdgeOnEdge)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxEdgeOnEdge+1))
+	if err != nil || len(data) > maxEdgeOnEdge {
+		return
+	}
+	var rec edgeOnEdgeRecord
+	if json.Unmarshal(data, &rec) != nil {
+		return
+	}
+	for p, c := range rec.Files {
+		if _, ok := edgeFileByPath(p); ok {
+			m.onEdge[p] = c
+		}
+	}
+}
+
+// persist writes onEdge when remember changed it since the last write.
+func (m *edgeMarker) persist() {
+	if !m.dirty || m.s.state == nil {
+		return
+	}
+	data, err := json.Marshal(edgeOnEdgeRecord{Files: m.onEdge})
+	if err == nil {
+		err = writeFileAtomic(m.s.state, fileEdgeOnEdge, data, 0o600)
+	}
+	if err != nil {
+		m.logFailure([]string{fileEdgeOnEdge}, err) // the next check tries again
+		return
+	}
+	m.dirty = false
+}
+
+// remember records p's content as what the edge has.
+func (m *edgeMarker) remember(p string, content []byte) {
+	content = redactKeys(content)
+	if old, ok := m.onEdge[p]; !ok || string(old) != string(content) {
+		m.onEdge[p] = content
+		m.dirty = true
+	}
 }
 
 func (m *edgeMarker) settings() monitor.Settings {
@@ -111,6 +181,7 @@ func (m *edgeMarker) check() {
 	now := s.now()
 	waiting := s.edgeStale(bundle) // also takes an SSH push's word for it
 	m.track(bundle, waiting, now)
+	defer m.persist()
 	if len(waiting) == 0 {
 		return
 	}
@@ -146,7 +217,7 @@ func (m *edgeMarker) mark(bundle render.Files, paths []string, by string) {
 		return
 	}
 	for _, p := range paths {
-		m.onEdge[p] = bundle[p].Content
+		m.remember(p, bundle[p].Content)
 		delete(m.seen, p)
 		delete(m.since, p)
 	}
@@ -157,7 +228,7 @@ func (m *edgeMarker) mark(bundle render.Files, paths []string, by string) {
 func (m *edgeMarker) track(bundle render.Files, waiting []string, now time.Time) {
 	for p, f := range bundle {
 		if !slices.Contains(waiting, p) {
-			m.onEdge[p] = f.Content
+			m.remember(p, f.Content)
 			delete(m.seen, p)
 			delete(m.since, p)
 			continue
@@ -242,7 +313,7 @@ func (m *edgeMarker) freshGateway(set monitor.Settings, now time.Time) (monitor.
 
 func (m *edgeMarker) byHandshake(bundle render.Files, waiting []string, set monitor.Settings, now time.Time) []string {
 	was, known := m.onEdge[pathWG]
-	if !slices.Contains(waiting, pathWG) || !known || !onlyKeysChanged(was, bundle[pathWG].Content) {
+	if !slices.Contains(waiting, pathWG) || !known || !onlyKeysChanged(was, redactKeys(bundle[pathWG].Content)) {
 		return nil
 	}
 	g, ok := m.freshGateway(set, now)
@@ -326,4 +397,17 @@ func (m *edgeMarker) logFailure(paths []string, err error) {
 	if len(fresh) > 0 {
 		m.s.log.Printf("marking edge files as copied (%s): %v", strings.Join(fresh, ", "), err)
 	}
+}
+
+var reKeyValue = regexp.MustCompile(`(?m)^((?:PrivateKey|PublicKey|PresharedKey)\s*=\s*)(.*)$`)
+
+// redactKeys replaces the value of every key line with "sha256:<hex of the
+// value>", so a baseline can be kept and saved without key material, and two
+// texts differ in a key line exactly when their keys differ. Only wg0.conf has
+// such lines among the edge files.
+func redactKeys(b []byte) []byte {
+	return reKeyValue.ReplaceAllFunc(b, func(line []byte) []byte {
+		m := reKeyValue.FindSubmatch(line)
+		return append(append([]byte{}, m[1]...), "sha256:"+sha256Hex(m[2])...)
+	})
 }
