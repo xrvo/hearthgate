@@ -303,11 +303,10 @@ expect "the first hostname still answers" sh -c "curl -sk --max-time 10 --resolv
 
 
 echo "== The web UI: setup code, claim, sign-in, and what it must not do"
-# Z3: add monitoring checks (Activity, Edge page meters) to this section.
 WEB_PORT=${HEARTHGATE_WEB_PORT:-18484}
 export HEARTHGATE_WEB_PORT=$WEB_PORT
 UI="https://localhost:$WEB_PORT"
-JAR="$WORK/ui.jar"
+JAR="$(hostpath "$WORK")/ui.jar"   # Z3: native curl needs a Windows path; with the /c/... form no cookie was ever saved, so every "signed-in" request was anonymous
 # The UI refuses to run as root, so the project must belong to someone else.
 docker run --rm -v "$WORK_MOUNT:/w" "$ALPINE" chown 1000:1000 /w
 home up -d >/dev/null 2>&1 || true
@@ -338,7 +337,7 @@ if is "$(claim --data-urlencode "code=$code")" 403; then pass "a claim with no O
 if is "$(claim -H "Origin: $UI" --data-urlencode "code=000000-wrong")" 403; then pass "a wrong setup code is refused"; else fail "a wrong setup code is refused"; fi
 claim_rc=$(claim -H "Origin: $UI" --data-urlencode "code=$code")
 if is "$claim_rc" 303; then pass "the setup code claims the UI and sets the password"; else fail "the setup code claims the UI and sets the password (got $claim_rc)"; fi
-claim_loc=$(uc -s -D - -o /dev/null "$UI/claim" || true)
+claim_loc=$(curl -sk --max-time 10 -s -D - -o /dev/null "$UI/claim" || true)   # Z3: anonymous; a signed-in browser is sent to / instead
 if echo "$claim_loc" | grep -qi "^location: /login"; then pass "the claim page closes once claimed (single-use code)"; else fail "the claim page closes once claimed (single-use code)"; fi
 rm -f "$JAR"; t=$(tok /login)
 signin() { code_of -X POST "$UI/login" "$@" --data-urlencode "csrf=$t"; }
@@ -351,6 +350,46 @@ rc=$(code_of -X POST "$UI/logout" -H "Origin: https://evil.example"); if is "$rc
 rc=$(code_of -X POST "$UI/logout" -H "Origin: $UI"); if is "$rc" 403 || is "$rc" 303; then pass "a signed-in POST without the CSRF token is refused"; else fail "a signed-in POST without the CSRF token is refused (got $rc)"; fi
 home_loc=$(uc -o /dev/null -w "%{http_code} %{redirect_url}" "$UI/" || true)
 if echo "$home_loc" | grep -qE "/(login|claim)"; then fail "refused POSTs do not end the session ($home_loc)"; else pass "refused POSTs do not end the session"; fi
+# Z3: monitoring (signed in, before the must-nots).
+echo "== Monitoring: status file, tunnel state, access log without client data, Activity"
+sf=""
+for _ in $(seq 1 45); do
+	sf=$(docker run --rm -v hearthgate-e2e_gateway-status:/s:ro "$ALPINE" sh -c 'cat /s/status 2>/dev/null' || true)
+	[ -n "$sf" ] && break
+	sleep 2
+done
+if [ -n "$sf" ]; then pass "the gateway writes its status file"; else fail "the gateway writes its status file"; fi
+if echo "$sf" | grep -qi "PRIVATE KEY"; then fail "the status file holds no private key"; else pass "the status file holds no private key"; fi
+# The map draws a working tunnel as an ok link with its handshake age, and names no broken tunnel.
+tunnel_up() { grep -q 'class="link s-ok' <<<"$1" && grep -q "handshake" <<<"$1" && ! grep -qi "tunnel down" <<<"$1"; }  # here-strings: a pipe into grep -q dies of SIGPIPE under pipefail on a big page
+dash=""
+for _ in $(seq 1 45); do
+	dash=$(uc "$UI/" | tr '\n' ' ' || true)
+	tunnel_up "$dash" && break
+	sleep 2
+done
+if tunnel_up "$dash"; then pass "the dashboard shows the tunnel as up"; else fail "the dashboard shows the tunnel as up"; fi
+# Traffic counts: turn monitoring.traffic on and make requests through the edge.
+printf '\nmonitoring:\n  traffic: true\n' >> "$WORK/hearthgate.yml"
+ctl apply -yes >/dev/null 2>&1 || true
+home up -d gateway caddy stream hearthgate >/dev/null 2>&1 || true
+alog() { docker run --rm -v hearthgate-e2e_caddy-logs:/l:ro "$ALPINE" sh -c 'cat /l/access.log 2>/dev/null' || true; }
+for _ in $(seq 1 45); do fetch >/dev/null 2>&1 || true; alog | grep -q . && break; sleep 2; done
+log=$(alog)
+if [ -n "$log" ]; then pass "a request through the edge appears in the access log"; else fail "a request through the edge appears in the access log"; fi
+if echo "$log" | grep -qiE 'remote_ip|client_ip|remote_addr|"uri"|"headers"|"tls"|User-Agent'; then fail "the access log holds no client address, URI, headers or TLS fields"; else pass "the access log holds no client address, URI, headers or TLS fields"; fi
+if echo "$log" | grep -q "Hearthgate-probe"; then fail "the probe's requests are not logged"; else pass "the probe's requests are not logged"; fi
+# Activity: take a hostname down and bring it back.
+# The probe must see it down before it comes back, so wait (bounded) for the event first.
+docker stop e2e-app >/dev/null 2>&1 || true
+act=""
+for _ in $(seq 1 90); do
+	act=$(uc "$UI/activity" | tr '\n' ' ' || true)
+	grep -qE '(app|second)\.e2e\.test is unreachable' <<<"$act" && break
+	sleep 2
+done
+docker start e2e-app >/dev/null 2>&1 || true
+if grep -qE '(app|second)\.e2e\.test is unreachable' <<<"$act"; then pass "Activity lists the hostname going down"; else fail "Activity lists the hostname going down"; fi
 # Must-nots.
 refuse "the edge cannot reach the UI port" edge exec -T tunnel nc -z -w 3 "$HOME_IP" 8484
 ui_id=$(home ps -q hearthgate)
