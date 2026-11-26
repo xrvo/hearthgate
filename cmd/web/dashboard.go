@@ -211,11 +211,7 @@ func (s *server) dashStatus(rg rangeSpec) dashStatusData {
 	}
 	// P4: the stale-files banner. Without SSH the user copies the edge files
 	// themselves, so a changed file waits on them.
-	if cfg != nil && cfg.SSH == "" {
-		if bundle, err := s.readEdgeFiles(); err == nil {
-			d.StaleFiles = len(s.edgeStale(bundle))
-		}
-	}
+	d.StaleFiles = s.staleEdgeCount(cfg)
 	return d
 }
 

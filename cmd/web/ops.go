@@ -474,6 +474,11 @@ func (s *server) decorate(r *http.Request, p *page) {
 		back = r.URL.Path
 	}
 	p.Ops = s.ops.bar(p.CSRF, back)
+	if s.dir != "" { // le: the Edge item's badge
+		if cfg, err := readConfig(s.dir); err == nil {
+			p.EdgeStale = s.staleEdgeCount(cfg)
+		}
+	}
 	if p.Live == nil {
 		p.Live = s.liveOn(opsBarViewName, nil)
 	}

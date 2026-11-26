@@ -98,7 +98,7 @@ type rig struct {
 }
 
 func testConfig(ssh string, hosts ...string) *config.Config {
-	cfg := &config.Config{SSH: ssh, TLSCA: "letsencrypt", Agents: []config.Agent{{Name: "hub", Listen: 51821}}}
+	cfg := &config.Config{Traffic: true, SSH: ssh, TLSCA: "letsencrypt", Agents: []config.Agent{{Name: "hub", Listen: 51821}}}
 	for _, h := range hosts {
 		cfg.Publish = append(cfg.Publish, config.Published{Hostname: h})
 	}
@@ -465,4 +465,36 @@ func waitFor(t *testing.T, ok func() bool) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// monitoring.traffic gates the access log: off, it is not read and nothing
+// is recorded (gaps, not "no requests"); on again, it is read and recorded.
+func TestSamplerTrafficOffRecordsNothing(t *testing.T) {
+	r := newRig(t, false)
+	off := testConfig("deploy@vps", "a.example.com")
+	off.Traffic = false
+	r.cfg.Store(off)
+	r.start(4)
+	for range 12 {
+		r.step(4)
+	}
+	if n := r.log.collects.Load(); n != 0 {
+		t.Errorf("read the access log %d times with traffic off", n)
+	}
+	on := testConfig("deploy@vps", "a.example.com")
+	r.cfg.Store(on)
+	for range 6 {
+		r.step(4)
+	}
+	waitFor(t, func() bool { return r.log.collects.Load() >= 5 })
+	r.cfg.Store(off)
+	r.step(4)
+	n := r.log.collects.Load()
+	for range 6 {
+		r.step(4)
+	}
+	if got := r.log.collects.Load(); got != n {
+		t.Errorf("read the access log after traffic went off (%d → %d)", n, got)
+	}
+	r.finish()
 }
