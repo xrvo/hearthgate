@@ -1,0 +1,307 @@
+package main
+
+// Ticket P7: the Edge page's monitoring: the tiles from home (no SSH), the
+// containers and meters (SSH), Follow, and the CSP rules on all of it.
+
+import (
+	"context"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
+)
+
+// monHarness is an edge harness whose store is a fake.Store.
+func newMonHarness(t *testing.T, ssh bool) (*edgeHarness, *fake.Store) {
+	t.Helper()
+	e := newEdgeHarness(t, ssh)
+	st := &fake.Store{}
+	e.s.store, e.s.control = st, &fake.Control{Store: st}
+	e.s.views.Register(edgeLiveView())
+	return e, st
+}
+
+func (e *edgeHarness) fillHome(st *fake.Store) {
+	now := e.s.now()
+	st.AddProbe(monitor.ProbeSample{Hostname: "photos.example.net", At: now.Add(-20 * time.Second), Up: true,
+		Connect: 21 * time.Millisecond, TLS: 44 * time.Millisecond, Request: 60 * time.Millisecond, HTTPStatus: 200})
+	st.AddGateway(monitor.GatewaySample{At: now.Add(-4 * time.Second), Written: now.Add(-4 * time.Second),
+		WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: 31 * time.Second,
+		RxBytes: 5_000_000, TxBytes: 120_000_000})
+}
+
+func (e *edgeHarness) region(id string) string {
+	e.t.Helper()
+	v, ok := e.s.views.Lookup(edgeLiveName)
+	if !ok {
+		e.t.Fatal("the edge view is not registered")
+	}
+	r, ok := v.Region(id)
+	if !ok {
+		e.t.Fatalf("no region %s", id)
+	}
+	html, err := r.Render(context.Background(), e.s, view.Input{CSRF: e.csrfToken})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if p := inlineProblems(string(html)); len(p) > 0 {
+		e.t.Errorf("region %s: CSP: %v", id, p)
+	}
+	return string(html)
+}
+
+func TestEdgeMonitoringTilesWithoutSSH(t *testing.T) {
+	e, st := newMonHarness(t, false)
+	e.fillHome(st)
+	body := e.page("")
+	wantAll(t, "tiles", body,
+		"What Hearthgate sees from home", "These need no SSH",
+		`data-live-view="edge"`, `id="edge-home" data-live`,
+		"Public HTTPS port", "Answering", "198.51.100.7:443 · 21 ms to connect, 44 ms round trip",
+		"Tunnel", "Connected", "handshake 35 s ago", "Transfer through the tunnel", "125 MB",
+		"Agents", "Add one on the Agents page", "Edge files",
+		`data-since="2026-03-01T11:59:40Z" data-stale-after="180"`,
+		`data-since="2026-03-01T11:59:56Z" data-stale-after="30"`,
+	)
+	for _, no := range []string{`id="edge-vps"`, `id="edge-follow"`, "The edge’s containers"} {
+		if strings.Contains(body, no) {
+			t.Errorf("without SSH the page has %q", no)
+		}
+	}
+	if strings.Contains(body, `class="age stale"`) {
+		t.Error("fresh numbers are grey")
+	}
+	if got := e.region("edge-home"); !strings.Contains(got, "Answering") || strings.Contains(got, "<section") {
+		t.Errorf("edge-home region:\n%s", got)
+	}
+	if got := e.region("edge-vps"); got != "" {
+		t.Errorf("edge-vps without SSH: %q", got)
+	}
+
+	// Time passes with no new samples: the numbers go grey, and the tiles
+	// stop saying everything works.
+	e.advance(10 * time.Minute)
+	body = e.page("")
+	wantAll(t, "stale", body, `class="age stale"`, "No recent probe", "Status is old")
+	if strings.Contains(body, ">Answering<") || strings.Contains(body, ">Connected<") {
+		t.Errorf("stale samples read as working:\n%s", body)
+	}
+}
+
+func TestEdgeMonitoringTilesWithoutSamples(t *testing.T) {
+	e, _ := newMonHarness(t, false)
+	body := e.page("")
+	wantAll(t, "empty", body, "Not probed yet", "No status yet", "Edge files")
+	if strings.Contains(body, "NaN") {
+		t.Error("NaN on the page")
+	}
+}
+
+func TestEdgeMonitoringTunnelProblems(t *testing.T) {
+	e, st := newMonHarness(t, false)
+	now := e.s.now()
+	st.AddProbe(monitor.ProbeSample{Hostname: "photos.example.net", At: now, Finding: &project.Finding{}})
+	st.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 10 * time.Minute})
+	body := e.page("")
+	wantAll(t, "down", body, "Not answering", "No recent handshake", "last one 10 minutes ago")
+}
+
+func TestEdgeMonitoringWithSSH(t *testing.T) {
+	e, st := newMonHarness(t, true)
+	e.fillHome(st)
+	now := e.s.now()
+	st.AddEdge(monitor.EdgeSample{At: now.Add(-2 * time.Minute), Installed: true,
+		Containers: []monitor.EdgeContainer{
+			{Service: "proxy", Running: true, Started: now.Add(-3 * time.Hour), Restarts: 2, Image: "nginx:9.98-alpine"},
+			{Service: "tunnel", Running: false, Restarts: 0, Image: "linuxserver/wireguard:1.0.0"},
+		},
+		Load1: 0.14, Load5: 0.2, Load15: 0.1,
+		MemTotal: 2_000_000_000, MemAvailable: 1_000_000_000,
+		DiskTotal: 40_000_000_000, DiskAvailable: 2_000_000_000})
+	body := e.page("")
+	wantAll(t, "ssh", body,
+		`id="edge-vps" class="pagecol" data-live`, "The edge’s containers",
+		"Running", "up 3 hours", "restarts 2", "matches home",
+		"Stopped", "differs from home", "linuxserver/wireguard:1.0.0",
+		"The VPS itself", `data-chart="meter"`, "Memory", "Disk", "1 GB of 2 GB", "38 GB of 40 GB", "Broken",
+		"Load", "0.14", `id="edge-follow" data-live`, "Follow the logs",
+		`data-since="2026-03-01T11:58:00Z" data-stale-after="900"`,
+		"Compared over SSH",
+	)
+	wantAll(t, "vps region", e.region("edge-vps"), "restarts 2", `data-chart="meter"`)
+
+	// No poll yet, and a poll of an edge with nothing installed.
+	e2, _ := newMonHarness(t, true)
+	wantAll(t, "no poll", e2.page(""), "Not polled yet")
+	e3, st3 := newMonHarness(t, true)
+	st3.AddEdge(monitor.EdgeSample{At: e3.s.now(), Installed: false})
+	wantAll(t, "not installed", e3.page(""), "has no docker-compose.yml yet")
+}
+
+func (e *edgeHarness) followLines() (lines []string, active bool) {
+	f := e.s.follow()
+	f.mu.Lock()
+	cur := f.cur
+	f.mu.Unlock()
+	if cur == nil {
+		return nil, false
+	}
+	cur.mu.Lock()
+	defer cur.mu.Unlock()
+	return append([]string(nil), cur.lines...), cur.active
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func fastFollow(t *testing.T) {
+	old := followEvery
+	followEvery = 10 * time.Millisecond
+	t.Cleanup(func() { followEvery = old })
+}
+
+func TestEdgeFollowCap(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	e.logLines = []string{"<script>alert(1)</script>", "\x1b[31mred\x1b[0m ok", strings.Repeat("x", 5000)}
+	for i := 0; i < 900; i++ {
+		e.logLines = append(e.logLines, "line "+strings.Repeat("y", 300))
+	}
+	e.logLines = append(e.logLines, "<b>last</b>")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"proxy"}}), "/edge")
+	waitFor(t, "lines", func() bool { l, _ := e.followLines(); return len(l) > 0 })
+	e.post("/edge/follow/stop", nil)
+	e.s.follow().wg.Wait()
+
+	lines, active := e.followLines()
+	if active {
+		t.Error("still active after stop")
+	}
+	if len(lines) > followMaxLines {
+		t.Errorf("%d lines kept, cap %d", len(lines), followMaxLines)
+	}
+	total := 0
+	for _, l := range lines {
+		if n := utf8.RuneCountInString(l); n > opMaxLineRune {
+			t.Errorf("a line has %d runes", n)
+		}
+		total += utf8.RuneCountInString(l) + 1
+	}
+	if total > followMaxRunes {
+		t.Errorf("%d runes kept, cap %d", total, followMaxRunes)
+	}
+	if lines[len(lines)-1] != "<b>last</b>" {
+		t.Errorf("the newest line is missing: %q", lines[len(lines)-1])
+	}
+	html := e.region("edge-follow")
+	wantAll(t, "stopped", html, "&lt;b&gt;last&lt;/b&gt;", "Following stopped.", "Follow the logs")
+	if strings.Contains(html, "<b>") || strings.Contains(html, "Stop following") {
+		t.Errorf("unescaped or still following:\n%.400s", html)
+	}
+	body := e.page("")
+	wantAll(t, "page", body, "&lt;b&gt;last&lt;/b&gt;", `id="edge-follow" data-live`)
+}
+
+func TestEdgeFollowHostileLinesAreEscaped(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	e.logLines = []string{"<script>alert(1)</script><img src=x onerror=alert(2)>", "\x1b[31mred\x1b[0m \x1b]0;t\x07ok"}
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"tunnel"}}), "/edge")
+	waitFor(t, "lines", func() bool { l, _ := e.followLines(); return len(l) > 0 })
+	e.post("/edge/follow/stop", nil)
+	e.s.follow().wg.Wait()
+	html := e.region("edge-follow")
+	wantAll(t, "escaped", html, "&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt;", "red ok")
+	for _, bad := range []string{"<script", "<img", "\x1b", "\x07"} {
+		if strings.Contains(html, bad) {
+			t.Errorf("the region contains %q", bad)
+		}
+	}
+	// The page, with the region inside it, passes the CSP checks.
+	e.page("")
+}
+
+// Following reads through the log step on the operation lock, skips a round
+// while the lock is held, stops with its session, and is refused without SSH.
+func TestEdgeFollowLifecycle(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	e.logLines = []string{"one"}
+
+	// While an operation holds the lock, no SSH runs.
+	if !e.s.opLock.TryLock() {
+		t.Fatal("lock taken")
+	}
+	e.s.follow().start(e.s, "tunnel", "sess-1")
+	time.Sleep(100 * time.Millisecond)
+	if n := len(e.callList()); n != 0 {
+		t.Errorf("SSH ran %d times while an operation held the lock: %v", n, e.callList())
+	}
+	e.s.opLock.Unlock()
+	waitFor(t, "a read", func() bool { l, _ := e.followLines(); return len(l) == 1 })
+
+	// Another session ending changes nothing; its own ending stops it.
+	e.s.ends.End("sess-2", view.EndLogout)
+	time.Sleep(50 * time.Millisecond)
+	if _, active := e.followLines(); !active {
+		t.Fatal("stopped by another session's end")
+	}
+	e.s.ends.End("sess-1", view.EndLogout)
+	e.s.follow().wg.Wait()
+	if _, active := e.followLines(); active {
+		t.Error("still following after its session ended")
+	}
+	wantAll(t, "why", e.region("edge-follow"), "stopped when you signed out")
+	n := len(e.callList())
+	time.Sleep(60 * time.Millisecond)
+	if len(e.callList()) != n {
+		t.Error("SSH kept running after the session ended")
+	}
+
+	// An error ends it, and says so.
+	e.s.edge().steps.logs = func(context.Context, *remote.Client, *config.Config, string, int, project.Progress) error {
+		return context.DeadlineExceeded
+	}
+	e.s.follow().start(e.s, "proxy", "sess-3")
+	e.s.follow().wg.Wait()
+	wantAll(t, "error", e.region("edge-follow"), "Following stopped: ")
+
+	// Without SSH the route is refused and no run starts.
+	off, _ := newMonHarness(t, false)
+	if w := off.post("/edge/follow", url.Values{"service": {"tunnel"}}); w.Code == 303 && strings.Contains(w.Header().Get("Location"), "/edge") && off.s.follow().cur != nil {
+		t.Error("followed without SSH")
+	}
+	if off.s.follow().cur != nil {
+		t.Error("a run started without SSH")
+	}
+}
+
+func TestEdgeMonitoringRegionsAreInTheView(t *testing.T) {
+	v := edgeLiveView()
+	for _, id := range []string{"edge-home", "edge-vps", "edge-follow"} {
+		if _, ok := v.Region(id); !ok {
+			t.Errorf("no region %s", id)
+		}
+	}
+	re := regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	if !re.MatchString(v.Name) {
+		t.Errorf("view name %q", v.Name)
+	}
+}

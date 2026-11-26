@@ -1,0 +1,76 @@
+{{/* Ticket P7: the Edge page's monitoring (plan B Decision 23). Lives in
+partials/ because a page template can't fill another page's slots: every
+page parses the shared set, and index.tmpl's empty blocks don't replace a
+definition that already exists. "edge-monitoring" and
+"edge-remote-monitoring" take edgeView; the three regions of the "edge" view
+(edge-home, edge-vps, edge-follow) are rendered from the templates below, on
+the page and by /live alike. Text from the VPS (log lines) is escaped here,
+after edgeText has cleaned and cut it. */}}
+
+{{define "edge-monitoring"}}{{with .Mon}}<section class="pagecol" aria-labelledby="see-t">
+<div class="sechead"><h2 id="see-t" class="h2">What Hearthgate sees from home</h2><span class="small muted">These need no SSH</span></div>
+<div id="edge-home" data-live>{{template "edge-home" .Home}}</div>
+</section>{{end}}{{end}}
+
+{{define "edge-age"}}{{if .Has}} · <span class="age{{if .Stale}} stale{{end}}" data-since="{{.Since}}" data-stale-after="{{.StaleAfter}}">{{.Text}}</span>{{end}}{{end}}
+
+{{define "edge-home"}}<div class="tiles">
+{{- range .Tiles}}
+<div class="tile">
+<span class="lbl">{{.Label}}</span>
+<span class="mrow"><span class="dot {{.Dot}}"></span><span class="mval">{{.Value}}</span></span>
+<span class="small ink2">{{.Sub}}</span>
+{{- with .Spark}}<span class="sparkwrap">{{.}}</span>{{end}}
+<span class="small muted tilesrc">{{.Src}}{{template "edge-age" .Age}}</span>
+</div>
+{{- end}}
+</div>{{end}}
+
+{{define "edge-remote-monitoring"}}{{with .Mon}}{{with .VPS}}
+<div id="edge-vps" class="pagecol" data-live>{{template "edge-vps" .}}</div>
+{{- end}}
+{{- with .Follow}}
+<div class="edge-follow" id="follow"><div id="edge-follow" data-live>{{template "edge-follow" .}}</div></div>
+{{- end}}{{end}}{{end}}
+
+{{define "edge-vps"}}<div class="sechead"><h3 class="h3">The edge’s containers</h3><span class="small muted">Polled over SSH{{template "edge-age" .Age}}</span></div>
+{{- with .Empty}}
+<p class="small muted">{{.}}</p>
+{{- else}}
+<div>
+{{- range .Containers}}
+<div class="crow">
+<span class="crow-name"><span class="dot {{.Dot}}"></span><span class="crow-id"><strong class="mono">{{.Name}}</strong><span class="small muted">{{.What}}</span></span></span>
+<span class="small crow-state"><strong>{{.State}}</strong> <span class="muted">· {{.Since}} · {{.Restarts}}</span></span>
+<span class="crow-image">{{if .Image}}<span class="small mono">{{.Image}}</span>{{end}}{{if .ImgText}}<span class="pill {{.ImgPill}}">{{.ImgText}}</span>{{end}}</span>
+</div>
+{{- end}}
+</div>
+<h3 class="h3">The VPS itself</h3>
+<div class="gauges">
+<div class="gauge"><span class="gline"><strong>Load</strong><span class="small ink2">{{.Load.Value}}</span></span>{{with .Load.Spark}}<span class="sparkwrap">{{.}}</span>{{end}}<span class="small muted">{{.Load.Sub}}</span></div>
+{{- range .Meters}}
+<div class="gauge">{{.Meter}}<span class="small muted">{{.Sub}}</span></div>
+{{- end}}
+</div>
+{{- end}}{{end}}
+
+{{define "edge-follow"}}<div class="sechead"><h3 class="h3">Follow the logs</h3>
+<div class="actions">
+<form method="post" action="/edge/follow" class="seg">{{template "csrf" .}}<button type="submit" name="service" value="tunnel"{{if and .Active (eq .Service "tunnel")}} aria-pressed="true"{{end}}>tunnel</button><button type="submit" name="service" value="proxy"{{if and .Active (eq .Service "proxy")}} aria-pressed="true"{{end}}>proxy</button></form>
+{{- if .Active}}
+<form method="post" action="/edge/follow/stop">{{template "csrf" .}}<button class="btn2" type="submit">Stop following</button></form>
+{{- end}}
+</div></div>
+{{- if .Active}}
+<p class="small muted">Following the {{.Service}} container: its last {{len .Lines}} lines, read from the VPS every few seconds{{template "edge-age" .Age}}. It stops by itself after {{.Limit}}, or when you sign out.</p>
+{{- else if .Note}}
+<p class="small muted">{{.Note}}</p>
+{{- else}}
+<p class="small muted">Pick a container to keep its latest log lines up to date here. Nothing runs on the VPS while you aren’t following.</p>
+{{- end}}
+{{- with .Lines}}
+<pre class="term follow">{{range .}}{{.}}
+{{end}}</pre>
+<p class="hint">Output from the VPS is shown as plain text: colours stripped, long lines cut, never turned into links or actions.</p>
+{{- end}}{{end}}
