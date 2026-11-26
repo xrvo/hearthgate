@@ -401,6 +401,78 @@ refuse "the UI container has no docker socket" ui_exec test -e /var/run/docker.s
 expect "the project is mounted read-only into the UI" sh -c "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/work\"}}{{.RW}}{{end}}{{end}}' $ui_id | grep -qx false"
 refuse "the UI has no NET_ADMIN" ui_exec sh -c "$net_admin"
 expect "the UI runs with a read-only root filesystem" sh -c "docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' $ui_id | grep -qx true"
+# Z5: the UI's container is on neither hearthgate-dmz nor hearthgate-mgmt. A throwaway container shares its network
+# namespace (the image may have no nc); the control proves the probe itself works from there.
+ui_nc() { docker run --rm --network "container:$ui_id" "$ALPINE" nc -z -w 3 "$@"; }
+app_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "hearthgate-dmz").IPAddress}}' e2e-app 2>/dev/null || true)
+expect "the control: the UI's namespace can reach its own port" ui_nc 127.0.0.1 8484
+if [ -n "$app_ip" ]; then refuse "the UI's container cannot reach an app on hearthgate-dmz" ui_nc "$app_ip" 80; else fail "found e2e-app's address on hearthgate-dmz"; fi
+refuse "the UI's container cannot reach the host's address on hearthgate-mgmt" ui_nc "$MGMT_IP" "$AGENT_PORT"
+refuse "the UI's container cannot reach the gateway's agent listener on hearthgate-mgmt" ui_nc "$MGMT_IP" 443
+
+# Z5: entry points of the image.
+docker rm -f e2e-noargs >/dev/null 2>&1 || true
+docker run -d --name e2e-noargs hearthgate:e2e >/dev/null 2>&1 || true
+sleep 6
+noargs_out=$(docker logs e2e-noargs 2>&1 || true)
+docker rm -f e2e-noargs >/dev/null 2>&1 || true
+if grep -qE '^web: |Hearthgate web UI' <<<"$noargs_out"; then pass "the image with no arguments runs the web UI binary"; else fail "the image with no arguments runs the web UI binary"; echo "$noargs_out"; fi
+guard_out=$(docker run --rm hearthgate:e2e apply 2>&1 || true)
+says "apply without --entrypoint ctl prints the guard hint" "This image starts the Hearthgate web UI by default" "$guard_out"
+says "the guard hint names --entrypoint ctl" "--entrypoint ctl" "$guard_out"
+
+# Z5: with SSH off (no edge.ssh in the UI's view), the UI opens no SSH connection to the throwaway servers.
+ssh_count() { { docker logs e2e-sshd 2>&1; docker logs e2e-edge-ssh 2>&1; } | grep -cE 'Accepted |Connection from ' || true; }
+ssh_before=$(ssh_count)
+sleep 45
+ssh_after=$(ssh_count)
+if [ "$ssh_before" = "$ssh_after" ]; then pass "the UI opens no SSH connection while SSH is off"; else fail "the UI opens no SSH connection while SSH is off ($ssh_before -> $ssh_after)"; fi
+
+# Z5: the dmz warning. Where the host answers on hearthgate-dmz at the UI's port, the gateway must warn; where this
+# Docker host doesn't expose it, there is nothing to warn about, so skip. (No DOCKER-USER rule is added: the Docker host
+# is not ours to change, so the silent-with-the-rule half is covered by unit tests only.)
+if docker run --rm --network hearthgate-dmz "$ALPINE" nc -z -w 3 "$DMZ_IP" "$WEB_PORT" >/dev/null 2>&1; then
+	dmz_warn=""
+	for _ in $(seq 1 30); do
+		dmz_warn=$(home logs gateway 2>&1 || true)
+		grep -qF "WARNING: the web UI's port answers at" <<<"$dmz_warn" && break
+		sleep 2
+	done
+	says "the gateway warns that the web UI's port answers on hearthgate-dmz" "WARNING: the web UI's port answers at" "$dmz_warn"
+else
+	echo "  skip  the dmz warning: the web UI's port is not reachable on hearthgate-dmz on this Docker host"
+fi
+
+# Z5: plan B. Stop the edge's tunnel: the map shows the tunnel down and Activity records it; start it: it recovers.
+tun_id=$(edge ps -q tunnel 2>/dev/null || true)
+if [ -n "$tun_id" ]; then
+	docker stop "$tun_id" >/dev/null 2>&1 || true
+	dash=""; act=""
+	for _ in $(seq 1 90); do
+		dash=$(uc "$UI/" | tr '\n' ' ' || true)
+		tunnel_up "$dash" || break
+		sleep 2
+	done
+	if tunnel_up "$dash"; then fail "the dashboard shows the tunnel down once the edge's tunnel stops"; else pass "the dashboard shows the tunnel down once the edge's tunnel stops"; fi
+	for _ in $(seq 1 30); do
+		act=$(uc "$UI/activity" | tr '\n' ' ' || true)
+		grep -q "The tunnel is down" <<<"$act" && break
+		sleep 2
+	done
+	if grep -q "The tunnel is down" <<<"$act"; then pass "Activity records the tunnel going down"; else fail "Activity records the tunnel going down"; fi
+	docker start "$tun_id" >/dev/null 2>&1 || true
+	dash=""
+	for _ in $(seq 1 90); do
+		dash=$(uc "$UI/" | tr '\n' ' ' || true)
+		tunnel_up "$dash" && break
+		sleep 2
+	done
+	if tunnel_up "$dash"; then pass "the dashboard shows the tunnel up again once it restarts"; else fail "the dashboard shows the tunnel up again once it restarts"; fi
+else
+	fail "found the edge's tunnel container"
+fi
+
+# Z5: a hostile line in the edge's log renders inert: needs the UI's SSH set up, which Z6 does (see its wizard flow).
 rm -f "$JAR"
 
 echo "== ctl push over SSH (to a throwaway SSH server with a stand-in docker command)"
