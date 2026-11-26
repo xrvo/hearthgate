@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -257,11 +258,62 @@ func (s *server) staleEdgeCount(cfg *config.Config) int {
 	if cfg == nil || cfg.SSH != "" {
 		return 0
 	}
-	bundle, err := s.readEdgeFiles()
-	if err != nil {
-		return 0
+	// A render asks several times (the banner, the nav badge) and every live
+	// client re-renders on each store change, so the answer is kept for up to
+	// staleCountTTL, and dropped at once when an edge file, edge.pushed or the
+	// copied record changes (size or mtime).
+	sig := s.edgeSignature()
+	staleCountMu.Lock()
+	c, ok := staleCountCache[s.dir]
+	staleCountMu.Unlock()
+	if ok && c.sig == sig && time.Since(c.at) < staleCountTTL {
+		return c.n
 	}
-	return len(s.edgeStale(bundle))
+	n := 0
+	if bundle, err := s.readEdgeFiles(); err == nil {
+		n = len(s.edgeStale(bundle))
+	}
+	staleCountMu.Lock()
+	staleCountCache[s.dir] = staleCount{sig: sig, at: time.Now(), n: n}
+	staleCountMu.Unlock()
+	return n
+}
+
+const staleCountTTL = 5 * time.Second
+
+type staleCount struct {
+	sig string
+	at  time.Time
+	n   int
+}
+
+var (
+	staleCountMu    sync.Mutex
+	staleCountCache = map[string]staleCount{} // by data directory
+)
+
+// edgeSignature is the size and mtime of what staleEdgeCount depends on.
+func (s *server) edgeSignature() string {
+	var b strings.Builder
+	add := func(name string, fi os.FileInfo, err error) {
+		if err != nil {
+			fmt.Fprintf(&b, "%s:-;", name)
+			return
+		}
+		fmt.Fprintf(&b, "%s:%d:%d;", name, fi.Size(), fi.ModTime().UnixNano())
+	}
+	gen := filepath.Join(s.dir, "generated")
+	for _, f := range edgeFiles {
+		fi, err := os.Stat(filepath.Join(s.dir, filepath.FromSlash(render.EdgeDir), filepath.FromSlash(f.Path)))
+		add(f.Path, fi, err)
+	}
+	fi, err := os.Stat(filepath.Join(gen, "edge.pushed"))
+	add("pushed", fi, err)
+	if s.state != nil {
+		fi, err := s.state.Stat(fileEdgeCopied)
+		add("copied", fi, err)
+	}
+	return b.String()
 }
 
 // pushedHash reads generated/edge.pushed: the hash of the bundle the last

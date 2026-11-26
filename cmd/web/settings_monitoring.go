@@ -104,39 +104,39 @@ func (s *server) monitoringSave(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusServiceUnavailable, "Monitoring isn't running", "There is nothing to change.")
 		return
 	}
-	set := s.control.Settings()
+	var probe, edge time.Duration
+	var days int
 	bad := false
-	pick := func(v string) (time.Duration, bool) {
-		for _, c := range probeChoices {
-			if c.Value == v {
-				return c.D, true
-			}
-		}
-		return 0, false
-	}
-	if d, ok := pick(r.PostFormValue("probe")); ok {
-		set.ProbeInterval = d
-	} else {
-		bad = true
-	}
 	found := false
+	for _, c := range probeChoices {
+		if c.Value == r.PostFormValue("probe") {
+			probe, found = c.D, true
+		}
+	}
+	bad = bad || !found
+	found = false
 	for _, c := range edgeChoices {
 		if c.Value == r.PostFormValue("edge") {
-			set.EdgePollInterval, found = c.D, true
+			edge, found = c.D, true
 		}
 	}
 	bad = bad || !found
 	found = false
 	for _, c := range historyChoices {
 		if c.Value == r.PostFormValue("history") {
-			set.HistoryDays, found = c.Days, true
+			days, found = c.Days, true
 		}
 	}
 	bad = bad || !found
 
 	err := errors.New("choose one of the options")
 	if !bad {
-		err = s.control.SetSettings(set)
+		// Update, not Settings then SetSettings: overlapping saves (here, or
+		// with the probe method of a hostname) must not revert each other.
+		err = s.control.Update(func(set *monitor.Settings) error {
+			set.ProbeInterval, set.EdgePollInterval, set.HistoryDays = probe, edge, days
+			return nil
+		})
 	}
 	switch {
 	case err == nil:
@@ -151,7 +151,12 @@ func (s *server) monitoringSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) monitoringTraffic(w http.ResponseWriter, r *http.Request) {
 	f := readConfigForm(r)
-	on := f.Text("traffic") == "on"
+	v := f.Text("traffic")
+	if v != "on" && v != "off" { // a missing field is not "off"
+		s.renderMonitoring(w, r, http.StatusUnprocessableEntity, &monitoringData{Refusal: "Choose on or off. Nothing was changed."})
+		return
+	}
+	on := v == "on"
 	title := "Turn traffic statistics off"
 	if on {
 		title = "Turn traffic statistics on"

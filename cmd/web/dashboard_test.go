@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -312,5 +313,126 @@ func TestPostMethodNeedsCSRF(t *testing.T) {
 	w := d.request("POST", "/hostname/method", d.token, url.Values{"hostname": {"docs.example.com"}, "method": {"tls"}})
 	if w.Code == 303 {
 		t.Error("changed the probe method without a CSRF token")
+	}
+}
+
+func TestTrafficTableRowsSitOnUTCHoursAndDays(t *testing.T) {
+	mk := func(start time.Time, step time.Duration, n int) []monitor.Point {
+		var out []monitor.Point
+		for i := range n {
+			out = append(out, monitor.Point{T: start.Add(time.Duration(i) * step), V: 1, N: 1})
+		}
+		return out
+	}
+	// 30 d: steps of 6 h from 1 Jan 18:00 hold 1, 4 and 3 steps of three UTC days.
+	req := mk(time.Date(2026, 1, 1, 18, 0, 0, 0, time.UTC), 6*time.Hour, 8)
+	rows := trafficTable(rangeSpecs[2], req, req, req)
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.When+"="+r.Req)
+	}
+	if want := "3 Jan=3 2 Jan=4 1 Jan=1"; strings.Join(got, " ") != want {
+		t.Errorf("days: %v, want %s", got, want)
+	}
+	// 24 h: steps of 15 min from 14:15 hold 3, 4 and 1 steps of three hours.
+	req = mk(time.Date(2026, 1, 2, 14, 15, 0, 0, time.UTC), 15*time.Minute, 8)
+	rows = trafficTable(rangeSpecs[0], req, req, req)
+	got = nil
+	for _, r := range rows {
+		got = append(got, r.When+"="+r.Req)
+	}
+	if want := "2 Jan 16:00=1 2 Jan 15:00=4 2 Jan 14:00=3"; strings.Join(got, " ") != want {
+		t.Errorf("hours: %v, want %s", got, want)
+	}
+}
+
+func TestDashboardRequestsDeltaNeedsRetainedData(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
+	// fillSeries holds 30 days: the 7 d window's predecessor has data, the 30 d one has none.
+	wantAll(t, "7d", d.page("/?range=7d"), "on the previous 7 days")
+	if body := d.page("/?range=30d"); strings.Contains(body, "on the previous 30 days") {
+		t.Error("a delta against a window with no data")
+	}
+	// With 30 days of history kept, the 7 d window's predecessor (7-14 d back) is still whole,
+	// but the 30 d one (30-60 d back) is mostly past retention whatever it holds.
+	set := d.control.Settings()
+	set.HistoryDays = 30
+	if err := d.control.SetSettings(set); err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "7d kept", d.page("/?range=7d"), "on the previous 7 days")
+	if err := d.control.Update(func(s *monitor.Settings) error { s.HistoryDays = 30; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	w := newWindow(d.store, rangeSpecs[2], d.now)
+	if _, ok := d.s.prevRequests(w); ok {
+		t.Error("30 d: a previous window past the history kept was compared")
+	}
+}
+
+func TestRoundTripNinetyFivePercentIsTheWorstStepP95(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
+	at := d.now.UTC().Truncate(15 * time.Minute).Add(-2 * time.Hour)
+	d.store.SetSeries(monitor.Series{Metric: monitor.MetricTLSP95, Hostname: "docs.example.com"}, []monitor.Point{{T: at, V: 0.5, N: 1}})
+	want := "95% under " + ms(0.5)
+	wantAll(t, "dashboard", d.page("/"), want)
+	wantAll(t, "hostname", d.page("/hostname?name=docs.example.com"), want)
+}
+
+func TestCertificateDaysRoundDownAndExpiredShows(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for expiry, want := range map[time.Time]int{
+		now.Add(-time.Hour):          -1,
+		now.Add(-3 * 24 * time.Hour): -3,
+		now.Add(5 * time.Hour):       0,
+		now.Add(40 * 24 * time.Hour): 40,
+	} {
+		if got := certDays(expiry, now); got != want {
+			t.Errorf("certDays(%v) = %d, want %d", expiry.Sub(now), got, want)
+		}
+	}
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
+	d.store.AddProbe(monitor.ProbeSample{Hostname: "docs.example.com", At: d.now, Up: true, CertExpiry: d.now.Add(-time.Hour)})
+	body := d.page("/hostname?name=docs.example.com")
+	wantAll(t, "hostname", body, "expired")
+	if strings.Contains(body, "-1 day") {
+		t.Error("a negative day count")
+	}
+	wantAll(t, "dashboard", d.page("/"), "expired")
+}
+
+func TestHostnameMethodSaveErrorIsNotEchoed(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d.control.Err = errors.New("open /srv/web-data/settings.json.tmp4242: permission denied")
+	w := d.request("POST", "/hostname/method", d.token, url.Values{"hostname": {"docs.example.com"}, "method": {"tls"}, csrfField: {d.csrfToken}})
+	if strings.Contains(w.Body.String(), "web-data") || strings.Contains(w.Body.String(), "tmp4242") {
+		t.Errorf("the error text reached the page: %s", w.Body.String())
+	}
+}
+
+func TestStaleEdgeCountIsCachedAndFollowsTheFiles(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	cfg, _ := e.s.dashConfig()
+	n := e.s.staleEdgeCount(cfg)
+	if n == 0 {
+		t.Fatal("the harness has no stale files")
+	}
+	staleCountMu.Lock()
+	c, ok := staleCountCache[e.s.dir]
+	staleCountMu.Unlock()
+	if !ok || c.n != n || c.sig == "" {
+		t.Fatalf("not cached: %+v", c)
+	}
+	if again := e.s.staleEdgeCount(cfg); again != n {
+		t.Errorf("cached count %d, then %d", n, again)
+	}
+	// Marking the files copied changes the record, which drops the cache at once.
+	bundle, err := e.s.readEdgeFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.markEdgeCopied(bundle, bundle.Paths(), markedByUser)
+	if got := e.s.staleEdgeCount(cfg); got != 0 {
+		t.Errorf("after marking copied: %d stale", got)
 	}
 }
