@@ -661,7 +661,10 @@ func (wz *wizard) keepWatching() bool {
 	wz.mu.Unlock()
 	if s.ctx.Err() == nil && s.wizardMarked() && s.now().Before(until) {
 		if cfg, err := readConfig(s.dir); err == nil {
-			if w := wz.watch(cfg, cfg.SSH != ""); !w.Done {
+			// Done counts only from samples taken after Generate, as in
+			// settle: an edge already answering (another stack on the same
+			// host, reused keys) must not close the wizard before its install.
+			if w := wz.watch(cfg, cfg.SSH != ""); !w.Done || !w.Fresh {
 				return true
 			}
 			wz.complete()
