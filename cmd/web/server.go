@@ -73,6 +73,7 @@ type server struct {
 	dir   string          // the project; its config is dir/generated/hearthgate.yml
 	code  *SetupCode
 	log   *log.Logger
+	hsts  bool // send Strict-Transport-Security (Startup.OwnCert)
 
 	// Monitoring, for the pages. store and control stay nil until M7 wires
 	// them; pages test against internal/monitor/fake. opLock is the one
@@ -121,6 +122,7 @@ func newServer(st Startup) (*server, error) {
 		state:  st.State,
 		dir:    st.Dir,
 		code:   st.Code,
+		hsts:   st.OwnCert,
 		log:    log.New(st.Log, "web: ", 0),
 		opLock: new(monitor.OpLock),
 		now:    time.Now,
@@ -306,7 +308,7 @@ func buildTable(core, pages []route) (map[string]map[string]route, error) {
 // ServeHTTP is the whole UI: headers, then the route table, then auth,
 // CSRF and the SSH gate, then the route.
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	setSecurityHeaders(w.Header())
+	setSecurityHeaders(w.Header(), s.hsts)
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 
 	method := r.Method
@@ -367,9 +369,11 @@ func sameOrigin(r *http.Request) bool {
 	return o != "" && r.Host != "" && strings.EqualFold(o, "https://"+r.Host)
 }
 
-func setSecurityHeaders(h http.Header) {
+func setSecurityHeaders(h http.Header, hsts bool) {
 	h.Set("Content-Security-Policy", csp)
-	h.Set("Strict-Transport-Security", "max-age=31536000")
+	if hsts {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+	}
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "no-store")
