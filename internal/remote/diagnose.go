@@ -227,6 +227,7 @@ const (
 	problemNoRoute
 	problemUnresolved
 	problemHostKeyChanged
+	problemHostKeyUnknown
 	problemClosed
 	problemNoDocker
 	problemDockerDenied
@@ -259,7 +260,11 @@ func classify(code int, output string) problem {
 	}
 	if code == 255 {
 		switch {
-		case has("REMOTE HOST IDENTIFICATION HAS CHANGED", "Host key verification failed"):
+		case has("REMOTE HOST IDENTIFICATION HAS CHANGED"):
+			return problemHostKeyChanged
+		case has("host key is known for", "requested strict checking"):
+			return problemHostKeyUnknown
+		case has("Host key verification failed"):
 			return problemHostKeyChanged
 		case has("Too many authentication failures"):
 			return problemTooManyKeys
@@ -368,7 +373,19 @@ func (c *Client) explain(p problem, output string) string {
 		line("  - the VPS is not blocking this address, for example with fail2ban after failed attempts")
 		line("  - `%s` works from this machine", c.sshCommand())
 
+	case problemHostKeyUnknown:
+		line("Hearthgate has no saved host key for %s on port %d, so it did not connect.", c.host(), c.Port)
+		line("Run the connection test on the Edge page: it shows the VPS's host key for you to check and trust.")
+		line("This is expected after edge.address or edge.ssh_port changed.")
+
 	case problemHostKeyChanged:
+		if c.EffectiveHostKeys() == HostKeysStrict {
+			line("%s presented a different host key from the one Hearthgate trusts. Nothing was sent.", c.host())
+			line("  - If you reinstalled or replaced the VPS, this is expected: remove its old key from")
+			line("    generated/known_hosts, then run the connection test on the Edge page, which shows the new key.")
+			line("  - If you did not, something may be intercepting the connection. Find out before continuing.")
+			break
+		}
 		line("%s presented a different host key from the one saved on the first connection.", c.host())
 		line("ctl stopped before sending anything.")
 		line("  - If you reinstalled or replaced the VPS, this is expected: delete %s and run the", c.KnownHosts)

@@ -150,7 +150,7 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 <p class="mono small">{{.}}</p>
 {{- end}}
 <div class="actions">
-<form method="post" action="/edge/ssh/trust">{{template "csrf" $.Data}}<button class="btn" type="submit">It matches: trust it</button></form>
+<form method="post" action="/edge/ssh/trust">{{template "csrf" $.Data}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/edge/ssh/cancel">{{template "csrf" $.Data}}<button class="btn2" type="submit">It doesn’t match</button></form>
 </div>
 </div>

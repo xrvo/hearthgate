@@ -18,6 +18,36 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
+// HostKeyPolicy is what ssh does with a host whose key is not in KnownHosts
+// yet. A key that differs from a saved one is always refused.
+type HostKeyPolicy int
+
+const (
+	// HostKeysDefault follows DefaultHostKeys.
+	HostKeysDefault HostKeyPolicy = iota
+	// HostKeysAcceptNew saves a new host key on first use
+	// (StrictHostKeyChecking=accept-new), as ctl does.
+	HostKeysAcceptNew
+	// HostKeysStrict refuses any host without a saved key
+	// (StrictHostKeyChecking=yes).
+	HostKeysStrict
+)
+
+// DefaultHostKeys is the policy of a client whose HostKeys is the zero value.
+// ctl keeps accept-new. The web UI sets HostKeysStrict once at start-up, so
+// that every client it makes (operations, Follow, the edge poll) refuses an
+// unknown host, and only its connection test, which works on a copy of
+// known_hosts, sets HostKeysAcceptNew.
+var DefaultHostKeys = HostKeysAcceptNew
+
+// EffectiveHostKeys is c's policy with DefaultHostKeys resolved.
+func (c *Client) EffectiveHostKeys() HostKeyPolicy {
+	if c.HostKeys == HostKeysDefault {
+		return DefaultHostKeys
+	}
+	return c.HostKeys
+}
+
 // Client runs commands on the edge server.
 type Client struct {
 	Target     string // user@host, already validated by the config package
@@ -28,7 +58,11 @@ type Client struct {
 	KeyDirName string    // what to call KeyDir in messages; in the container, the host's path
 	AgentSock  string    // SSH agent socket, may be empty or not a socket
 	Owner      int       // uid that owns the project directory, 0 if unknown
-	Stderr     io.Writer // receives ssh's own output and notices about the connection
+	Stderr     io.Writer // receives ssh's own output and notices about the connection; nil drops them
+
+	// HostKeys says what ssh does with a host it has no key for; the zero
+	// value follows DefaultHostKeys.
+	HostKeys HostKeyPolicy
 
 	// ControlDir, when set, makes commands share one connection through an
 	// SSH ControlMaster whose socket lives in this directory (see
@@ -55,10 +89,14 @@ func (c *Client) Close() {
 }
 
 func (c *Client) args() ([]string, error) {
+	check := "accept-new"
+	if c.EffectiveHostKeys() == HostKeysStrict {
+		check = "yes"
+	}
 	args := []string{
 		"-F", "/dev/null",
 		"-p", strconv.Itoa(c.Port),
-		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "StrictHostKeyChecking=" + check,
 		"-o", "UserKnownHostsFile=" + c.KnownHosts,
 		"-o", "ConnectTimeout=15",
 	}
@@ -121,8 +159,8 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	var capOut, capErr *capWriter
 	// ssh's standard error also carries what the edge's command wrote to its own.
 	shown := &lineWriter{fn: func(line string) {
-		if c.Stderr != nil && !strings.HasPrefix(line, "Warning: Permanently added") {
-			fmt.Fprintln(c.Stderr, line)
+		if !strings.HasPrefix(line, "Warning: Permanently added") {
+			fmt.Fprintln(c.stderr(), line)
 		}
 	}}
 	cmd.Stderr = io.MultiWriter(shown, &errBuf)
@@ -177,6 +215,15 @@ func (c *Client) env() []string {
 	return env
 }
 
+// stderr is Stderr, or a writer that drops everything when it is nil: no
+// path through the client may write to a nil writer.
+func (c *Client) stderr() io.Writer {
+	if c.Stderr == nil {
+		return io.Discard
+	}
+	return c.Stderr
+}
+
 // announceHostKeys reports host keys that this run added to KnownHosts.
 // They are accepted on first use, so the user should at least see them.
 func (c *Client) announceHostKeys(before []byte) {
@@ -193,7 +240,7 @@ func (c *Client) announceHostKeys(before []byte) {
 			continue
 		}
 		if kind, fp, ok := fingerprint(l); ok {
-			fmt.Fprintf(c.Stderr, "First connection to %s: saved its %s host key in %s.\n  Fingerprint: %s\n  To verify, compare with `ssh-keygen -lf /etc/ssh/ssh_host_%s_key.pub` run on the VPS.\n",
+			fmt.Fprintf(c.stderr(), "First connection to %s: saved its %s host key in %s.\n  Fingerprint: %s\n  To verify, compare with `ssh-keygen -lf /etc/ssh/ssh_host_%s_key.pub` run on the VPS.\n",
 				c.host(), strings.ToUpper(kind), c.KnownHosts, fp, kind)
 		}
 	}

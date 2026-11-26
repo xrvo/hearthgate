@@ -119,7 +119,7 @@ func TestWizardSSHPath(t *testing.T) {
 
 	// Test again, trust it.
 	w.testSSH("ubuntu", nil)
-	wantRedirect(t, w.post("/setup/ssh/trust", nil), "/setup?how=ssh&msg=trusted&step=install")
+	wantRedirect(t, w.post("/setup/ssh/trust", url.Values{"test": {trustToken(t, w.page("?step=install&how=ssh"))}}), "/setup?how=ssh&msg=trusted&step=install")
 	if kh, _ := os.ReadFile(filepath.Join(w.s.dir, "generated", "known_hosts")); !strings.Contains(string(kh), wizHostKey) {
 		t.Errorf("known_hosts: %q", kh)
 	}

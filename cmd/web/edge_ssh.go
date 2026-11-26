@@ -25,6 +25,7 @@ import (
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -34,15 +35,22 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
 )
 
 func init() {
+	// Every SSH client the web UI makes refuses a host it has no saved key
+	// for; only the connection test, working on a copy of known_hosts,
+	// accepts a new one, and the user confirms that key before it is saved.
+	remote.DefaultHostKeys = remote.HostKeysStrict
+
 	addRoute("POST", "/edge/ssh/setup", (*server).sshSetup)
 	addRoute("POST", "/edge/ssh/test", (*server).sshTestPost)
 	addRoute("POST", "/edge/ssh/trust", (*server).sshTrust)
@@ -390,18 +398,43 @@ func (s *server) candidate(user string) (*config.Config, error) {
 
 // sshTest is the last connection test.
 type sshTest struct {
+	// ID tells one test from the next: a test that finishes after it was
+	// cancelled or replaced must not put its result back.
+	ID     uint64
 	Target string // user@host, as validated
 	Port   int
 	At     time.Time
-	Done   bool // the test finished
-	Passed bool // ssh worked and the VPS can run the edge
+	Done   bool   // the test finished
+	Passed bool   // ssh worked and the VPS can run the edge
+	Err    string // why a test that stopped early did not pass
 	// NewKeys are host key lines seen for the first time, cleaned; they
 	// wait for the user's confirmation. Known are the fingerprints of the
 	// keys generated/known_hosts already trusts for the host.
 	NewKeys, NewFPs []string
 	KnownFPs        []string
 	Trusted         bool // NewKeys were confirmed and saved, or there were none
+
+	token string // see Token
 }
+
+// sshTestIDs numbers the tests.
+var sshTestIDs atomic.Uint64
+
+// seal fixes the test's Token from what it found. Call it once, when the
+// test is finished.
+func (t *sshTest) seal() {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d|%s|%d|%d", t.ID, t.Target, t.Port, t.At.UnixNano())
+	for _, fp := range t.NewFPs {
+		fmt.Fprintf(h, "|%s", fp)
+	}
+	t.token = base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
+}
+
+// Token names this test and the host keys it shows. The trust form posts it,
+// so a click on a page that showed other keys, or an earlier test, trusts
+// nothing. It stays the same when the keys are trusted.
+func (t *sshTest) Token() string { return t.token }
 
 // ready reports whether t lets SSH be turned on for cfg's edge now.
 func (t *sshTest) ready(cfg *config.Config, now time.Time) bool {
@@ -445,9 +478,24 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 	return opSpec{
 		Kind: "ssh-test", Title: "Testing SSH to " + cand.SSH, Done: "Tested SSH to " + cand.SSH,
 		Steps: []opStep{{Key: "ssh-test", Title: "Connect as " + cand.SSH}},
-		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
-			t := &sshTest{Target: cand.SSH, Port: cand.SSHPort, At: s.now()}
+		Run: func(ctx context.Context, p project.Progress) (_ opResult, err error) {
+			t := &sshTest{ID: sshTestIDs.Add(1), Target: cand.SSH, Port: cand.SSHPort, At: s.now()}
 			es.setTest(t)
+			// However this ends, an error, a cancel or a panic included, the
+			// test finishes as not passed, so the page stops saying it runs.
+			// It does nothing to a test that finished, or that was cancelled
+			// or replaced meanwhile.
+			finished := false
+			defer func() {
+				msg := "The test stopped before it finished."
+				switch {
+				case err != nil:
+					msg = sentence(err.Error())
+				case !finished:
+					msg = "The test hit an internal error before it finished."
+				}
+				es.abortTest(t.ID, msg)
+			}()
 			p.Emit(project.Event{Kind: project.EventStep, Step: "ssh-test", Title: "Connect as " + cand.SSH})
 			known, err := s.readKnownHosts()
 			if err != nil {
@@ -462,9 +510,11 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 			if err := os.WriteFile(tmp, known, 0o600); err != nil {
 				return opResult{}, err
 			}
-			c := s.ops.project().Client(cand, s.ops.keys(), nil)
+			c := s.ops.project().Client(cand, s.ops.keys(), io.Discard)
 			defer c.Close()
 			c.KnownHosts = tmp
+			// The copy is where a new key may land; the real file never is.
+			c.HostKeys = remote.HostKeysAcceptNew
 
 			fails := 0
 			es.steps.preflight(ctx, c, cand, func(f project.Finding) {
@@ -479,7 +529,7 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 			after, _ := os.ReadFile(tmp)
 			oldLines, oldFPs := hostKeys(known, name)
 			newLines, newFPs := hostKeys(after, name)
-			res := sshTest{Target: t.Target, Port: t.Port, At: t.At, Done: true, KnownFPs: oldFPs}
+			res := sshTest{ID: t.ID, Target: t.Target, Port: t.Port, At: t.At, Done: true, KnownFPs: oldFPs}
 			for i, l := range newLines {
 				if !contains(oldLines, l) {
 					res.NewKeys, res.NewFPs = append(res.NewKeys, l), append(res.NewFPs, newFPs[i])
@@ -487,7 +537,9 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 			}
 			res.Trusted = len(res.NewKeys) == 0
 			res.Passed = fails == 0 && len(oldLines)+len(res.NewKeys) > 0
-			es.setTest(&res)
+			res.seal()
+			finished = true
+			es.finishTest(&res)
 			switch {
 			case !res.Passed:
 				return opResult{Failed: true, FailTitle: "SSH to " + cand.SSH + " didn't work",
@@ -509,13 +561,20 @@ func hostOf(target string) string {
 // be trusted.
 var errNoPassedTest = errors.New("there is no passed connection test")
 
+// errStaleTest: the trust form was for another test, or for other host keys,
+// than the current one.
+var errStaleTest = errors.New("the host keys shown are not those of the current test")
+
 // trustTest saves the new host keys of the last passed test and marks the
 // test trusted. P2: the wizard's install step shares it with sshTrust.
-func (s *server) trustTest() error {
+func (s *server) trustTest(token string) error {
 	es := s.edge()
 	t := es.getTest()
 	if t == nil || !t.Done || !t.Passed {
 		return errNoPassedTest
+	}
+	if token == "" || token != t.Token() {
+		return errStaleTest
 	}
 	if err := s.trustHostKeys(t.NewKeys); err != nil {
 		return err
@@ -534,9 +593,11 @@ func (s *server) trustTest() error {
 
 // sshTrust saves the new host keys of the last passed test.
 func (s *server) sshTrust(w http.ResponseWriter, r *http.Request) {
-	switch err := s.trustTest(); {
+	switch err := s.trustTest(r.PostFormValue("test")); {
 	case errors.Is(err, errNoPassedTest):
 		http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
+	case errors.Is(err, errStaleTest):
+		http.Redirect(w, r, "/edge?setup=1&msg=stale-test", http.StatusSeeOther)
 	case err != nil:
 		s.log.Printf("saving the host key: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")

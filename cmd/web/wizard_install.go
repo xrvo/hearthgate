@@ -303,9 +303,11 @@ func (s *server) setupSSHTrust(w http.ResponseWriter, r *http.Request) {
 	if !s.wizardInstallOnly(w, r) {
 		return
 	}
-	switch err := s.trustTest(); {
+	switch err := s.trustTest(r.PostFormValue("test")); {
 	case errors.Is(err, errNoPassedTest):
 		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "test-first"), http.StatusSeeOther)
+	case errors.Is(err, errStaleTest):
+		s.message(w, r, http.StatusConflict, "Nothing was trusted", "The host key you were shown is not the one from the latest connection test. Go back, compare the key shown now, and trust it if it matches.")
 	case err != nil:
 		s.log.Printf("setup: saving the host key: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")
