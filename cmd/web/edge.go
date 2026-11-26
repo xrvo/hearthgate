@@ -59,6 +59,8 @@ var edgeFiles = []edgeFile{
 	{"docker-compose.yml", "The two containers, their images and ports", 0o644, false},
 	{"proxy/nginx.conf", "Passes 443 through to home, untouched", 0o644, false},
 	{"tunnel/firewall.sh", "Default-deny firewall, loaded before the tunnel comes up", 0o644, false},
+	// E1: the script the tunnel runs at each start to tell the proxy.
+	{"tunnel-init/90-hearthgate-boot", "Tells the proxy each time the tunnel restarts", 0o755, false},
 	{"tunnel/wg0.conf", "The edge’s WireGuard key and the preshared key", 0o600, true},
 }
 

@@ -323,7 +323,7 @@ func TestEdgeBundleMatchesCtlBundle(t *testing.T) {
 // Plan A Verification: edge-copied.json marks exactly the files that changed.
 func TestEdgeCopiedMarksExactlyTheChangedFiles(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	all := []string{"docker-compose.yml", "proxy/nginx.conf", "tunnel/firewall.sh", "tunnel/wg0.conf"}
+	all := []string{"docker-compose.yml", "proxy/nginx.conf", "tunnel/firewall.sh", "tunnel-init/90-hearthgate-boot", "tunnel/wg0.conf"}
 	wantStrings(t, "never copied", e.stale(), all)
 
 	// A form from before a change marks nothing.
@@ -337,7 +337,7 @@ func TestEdgeCopiedMarksExactlyTheChangedFiles(t *testing.T) {
 	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {e.bundleHash()}}), "/edge?msg=copied")
 	wantStrings(t, "after I've copied them", e.stale(), nil)
 	var rec edgeCopied
-	if data, err := os.ReadFile(filepath.Join(e.s.state.Name(), fileEdgeCopied)); err != nil || json.Unmarshal(data, &rec) != nil || len(rec.Files) != 4 {
+	if data, err := os.ReadFile(filepath.Join(e.s.state.Name(), fileEdgeCopied)); err != nil || json.Unmarshal(data, &rec) != nil || len(rec.Files) != 5 {
 		t.Fatalf("edge-copied.json: %v %+v", err, rec)
 	}
 	if body := e.page(""); strings.Contains(body, "Changed: copy it") {
@@ -569,7 +569,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 		t.Fatalf("push: %+v", r)
 	}
 	wantStrings(t, "calls", e.callList(), []string{"push " + edgeTestTarget, "wait-tunnel"})
-	if len(e.pushed.WithPrefix(render.EdgeDir)) != 4 {
+	if len(e.pushed.WithPrefix(render.EdgeDir)) != 5 {
 		t.Errorf("pushed %v", e.pushed.Paths())
 	}
 	if strings.TrimSpace(e.readFile("generated/edge.pushed")) != e.bundleHash() {
@@ -588,7 +588,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	}
 	wantStrings(t, "calls", e.callList(), []string{"public", "query", "probe-home"})
 	body := e.page("")
-	for _, want := range []string{"proxy container is not running", "the edge is out of date: 4 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
+	for _, want := range []string{"proxy container is not running", "the edge is out of date: 5 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the status lacks %q", want)
 		}

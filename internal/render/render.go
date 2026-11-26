@@ -144,6 +144,7 @@ func Render(cfg *config.Config, st *state.State, images Images, owner *Owner) (F
 		{HomeDir + "stream/nginx.conf", "home-nginx.conf.tmpl", 0o644},
 		{EdgeDir + "tunnel/wg0.conf", "edge-wg0.conf.tmpl", 0o600},
 		{EdgeDir + "tunnel/firewall.sh", "edge-firewall.sh.tmpl", 0o644},
+		{EdgeDir + "tunnel-init/90-hearthgate-boot", "edge-boot.sh.tmpl", 0o755},
 		{EdgeDir + "proxy/nginx.conf", "edge-nginx.conf.tmpl", 0o644},
 	}
 	for _, s := range steps {

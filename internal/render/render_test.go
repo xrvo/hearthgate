@@ -649,14 +649,49 @@ func TestEdgeProxyRestartsWhenTunnelNamespaceIsLost(t *testing.T) {
 	if !ok {
 		t.Fatal("edge compose has no proxy service")
 	}
-	block, _, _ = strings.Cut(block, "\nnetworks:")
+	block, _, _ = strings.Cut(block, "\nvolumes:")
 	wantAll(t, "edge proxy", block,
 		"nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &",
-		"trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT",
+		"trap 'kill -QUIT $$pid 2>/dev/null; wait $$pid; exit $$?' TERM INT QUIT",
 		"[ -d /sys/class/net/wg0 ]", "[ -d /sys/class/net/eth0 ]",
-		"sleep 5 & wait $$!", "[ $$miss -ge 2 ]", "exit 1\n",
+		"sleep 2 & wait $$!", "[ $$miss -ge 3 ]", "exit 1\n",
 		`network_mode: "service:tunnel"`, "restart: unless-stopped", "restart: true")
+	// Exiting while the tunnel is down would leave the proxy stopped for good
+	// (Docker does not retry a failed namespace join), so it waits for the
+	// tunnel to announce a new start and lets it settle first.
+	wantAll(t, "edge proxy", block,
+		"cat /run/hearthgate-boot/id", `[ "$$now" != "$$boot" ]`, "sleep 3 & wait $$!",
+		"- tunnel-boot:/run/hearthgate-boot:ro")
 	if bare := strings.ReplaceAll(block, "$$", ""); strings.Contains(bare, "$") {
 		t.Errorf("edge proxy has a $ that compose would substitute; write $$")
+	}
+}
+
+// The tunnel announces each start to the proxy: the WireGuard image runs the
+// executable files in /custom-cont-init.d as root, and this one writes a new
+// id to a volume the proxy mounts read-only. Rule 7 (CONTRIBUTING.md): it
+// holds no key, and the tunnel is the only writer.
+func TestEdgeTunnelAnnouncesItsStarts(t *testing.T) {
+	files, st := mustRender(t, sample)
+	const path = EdgeDir + "tunnel-init/90-hearthgate-boot"
+	f, ok := files[path]
+	if !ok {
+		t.Fatalf("no %s in %v", path, files.Paths())
+	}
+	if f.Mode != 0o755 {
+		t.Errorf("%s is %v; the image skips a file that is not executable", path, f.Mode)
+	}
+	script := string(f.Content)
+	wantAll(t, "boot script", script, "#!/bin/sh", "/proc/sys/kernel/random/uuid", `"$dir/id.new"`, `mv "$dir/id.new" "$dir/id"`, "dir=/run/hearthgate-boot")
+	for _, secret := range []string{st.EdgePrivate, st.HomePrivate, st.Preshared} {
+		if strings.Contains(script, secret) {
+			t.Error("the boot script holds key material")
+		}
+	}
+	compose := content(t, files, EdgeDir+"docker-compose.yml")
+	wantAll(t, "edge compose", compose,
+		"- ./tunnel-init:/custom-cont-init.d:ro", "- tunnel-boot:/run/hearthgate-boot\n", "- tunnel-boot:/run/hearthgate-boot:ro\n", "tunnel-boot: {}")
+	if n := strings.Count(compose, "tunnel-boot:/run/hearthgate-boot"); n != 2 {
+		t.Errorf("tunnel-boot is mounted %d times; want the tunnel (rw) and the proxy (ro)", n)
 	}
 }
