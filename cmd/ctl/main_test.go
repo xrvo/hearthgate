@@ -659,3 +659,30 @@ func TestSummarizeCountsEnvSeparately(t *testing.T) {
 		}
 	}
 }
+
+// An apply that failed partway leaves the edge files written and the edge
+// without them; the rerun, which only has home files left to write, must
+// still push.
+func TestRerunAfterPartialApplyStillPushes(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no ssh client: every push fails
+	withSSH := strings.Replace(testConfig, "address: 198.51.100.7", "address: 198.51.100.7\n  ssh: me@198.51.100.7", 1)
+	dir := project(t, withSSH)
+	ctl(t, dir, "", "init")
+	if code, _ := ctl(t, dir, "", "apply", "-yes"); code != 0 {
+		t.Fatal("apply with nothing to change failed")
+	}
+
+	rules := filepath.Join(dir, "generated", "home", "tunnel", "firewall.rules")
+	old, err := os.ReadFile(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(rules, append(old, "# stale\n"...), 0o644)
+	code, out := ctl(t, dir, "", "apply", "-yes")
+	if code == 0 || !strings.Contains(out, "the edge was not updated") {
+		t.Errorf("a rerun with only home files left did not push: code %d\n%s", code, out)
+	}
+	if code, out := ctl(t, dir, "", "apply", "-yes", "-no-push"); code != 0 || strings.Contains(out, "edge was not updated") {
+		t.Errorf("-no-push still pushed: code %d\n%s", code, out)
+	}
+}

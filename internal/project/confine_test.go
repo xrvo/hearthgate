@@ -279,8 +279,8 @@ func TestWriteRenamesWatchedFiles(t *testing.T) {
 	if err := p.Write(files); err != nil {
 		t.Fatal(err)
 	}
-	renamed := []string{render.HomeDir + "caddy/Caddyfile", render.HomeDir + "stream/nginx.conf"}
-	inPlace := render.HomeDir + "tunnel/wg0.conf"
+	renamed := []string{render.HomeDir + "caddy/Caddyfile", render.HomeDir + "stream/nginx.conf", render.HomeDir + "tunnel/wg0.conf"}
+	inPlace := render.HomeDir + "tunnel/firewall.rules"
 	before := map[string]os.FileInfo{}
 	for _, rel := range append(renamed, inPlace) {
 		// Keep the old file open: once its last link is gone the filesystem

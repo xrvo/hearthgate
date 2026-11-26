@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -80,6 +81,9 @@ func (p *Project) WriteConfig(content []byte) error {
 //     ctl moves it there and leaves the link; if generated/hearthgate.yml is
 //     newer, ctl refuses and says which is which.
 //   - any other link, or anything else: ctl refuses.
+//
+// It takes the project lock (Lock) while it may change anything, and not when
+// the top-level file is a link, which it only checks.
 func (p *Project) SettleConfig() error {
 	if p.ConfigPath != "" {
 		return nil
@@ -89,6 +93,25 @@ func (p *Project) SettleConfig() error {
 	topMissing := errors.Is(err, fs.ErrNotExist)
 	if err != nil && !topMissing {
 		return err
+	}
+	if topMissing {
+		if _, err := os.Lstat(filepath.Join(p.Dir, GeneratedDir)); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+	}
+	if info == nil || info.Mode()&fs.ModeSymlink == 0 {
+		// A link is only checked, never changed: no lock for it.
+		unlock, err := p.Lock(context.Background())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		// Look again under the lock: another command may have settled it.
+		info, err = os.Lstat(top)
+		topMissing = errors.Is(err, fs.ErrNotExist)
+		if err != nil && !topMissing {
+			return err
+		}
 	}
 	gen, err := p.ReadGenerated(ConfigName)
 	genMissing := errors.Is(err, fs.ErrNotExist)
@@ -129,12 +152,28 @@ func (p *Project) SettleConfig() error {
 		}
 	}
 	if genMissing || !bytes.Equal(data, gen) {
+		if !genMissing {
+			// The top-level file is newer and wins; keep what it replaces.
+			bak := ConfigName + ".bak"
+			mode := fs.FileMode(0o644)
+			if genInfo, err := p.statGenerated(ConfigName); err == nil {
+				mode = genInfo.Mode().Perm()
+			}
+			if err := p.WriteGenerated(bak, gen, mode); err != nil {
+				return fmt.Errorf("keeping the old %s as %s/%s: %w", ConfigLink, GeneratedDir, bak, err)
+			}
+			SettleNotice(fmt.Sprintf("%s was replaced by the newer %s; the old one is kept as %s/%s.", ConfigLink, top, GeneratedDir, bak))
+		}
 		if err := p.WriteGenerated(ConfigName, data, info.Mode().Perm()); err != nil {
 			return err
 		}
 	}
 	return p.linkConfig()
 }
+
+// SettleNotice reports something SettleConfig did that the user should know:
+// it prints to standard error. Tests replace it.
+var SettleNotice = func(msg string) { fmt.Fprintln(os.Stderr, "note: "+msg) }
 
 // linkConfig replaces the top-level hearthgate.yml with the link to
 // generated/hearthgate.yml in one rename, so there is no moment without it.
@@ -177,11 +216,18 @@ func (p *Project) LoadState() (*state.State, error) {
 	return state.Parse(data, p.StatePath())
 }
 
-// SaveState saves the keys, readable by their owner only.
+// SaveState saves the keys, readable by their owner only. The file is
+// replaced by rename, so a crash or a full disk leaves the old keys whole;
+// the keys it replaces are kept as generated/state.json.bak (same mode).
 func (p *Project) SaveState(st *state.State) error {
 	data, err := st.Encode()
 	if err != nil {
 		return err
+	}
+	if old, err := p.ReadGenerated(stateName); err == nil && !bytes.Equal(old, data) {
+		if err := p.WriteGenerated(stateName+".bak", old, state.Mode); err != nil {
+			return fmt.Errorf("keeping the previous keys as %s.bak: %w", stateName, err)
+		}
 	}
 	return p.WriteGenerated(stateName, data, state.Mode)
 }

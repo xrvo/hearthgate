@@ -764,7 +764,7 @@ func (s *server) generateSpec() opSpec {
 				wz.genEnd, wz.settled, wz.completed = s.now(), false, false
 				wz.mu.Unlock()
 			}()
-			envDiffers, err := generateProject(s.ops.project(), cfg, p)
+			envDiffers, err := generateProject(ctx, s.ops.project(), cfg, p)
 			if err != nil {
 				return opResult{Link: "/setup?step=install"}, err
 			}
@@ -790,7 +790,14 @@ const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.Cha
 // (S3): it makes the keys unless generated/state.json has them, renders both
 // stacks and writes the files. It reports whether the rendered .env differs
 // from the project's, which only ctl can fix.
-func generateProject(p *project.Project, cfg *config.Config, progress project.Progress) (envDiffers bool, err error) {
+func generateProject(ctx context.Context, p *project.Project, cfg *config.Config, progress project.Progress) (envDiffers bool, err error) {
+	// The project lock keeps ctl init (or another request) from saving other
+	// keys between the HasState check and the write.
+	unlock, err := p.Lock(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	var st *state.State
 	if p.HasState() {
 		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Use the tunnel keys already made"})
