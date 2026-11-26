@@ -501,3 +501,50 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 		t.Error("holdsSecret is wrong")
 	}
 }
+
+// Plan B step 3: /live takes only the view's declared parameters, and each
+// is validated by the view: an undeclared one changes nothing, a bad range
+// shows the 24-hour default, and a name that isn't published renders as
+// unknown (not another host's data).
+func TestLiveParamsAreTheViewsOwn(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	ts := liveServer(t, d.harness, true, time.Second)
+	regions := func(path string, n int) map[string]string {
+		t.Helper()
+		st := openStream(t, ts, path, d.token)
+		if st.resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d", path, st.resp.StatusCode)
+		}
+		got := st.initial(t, n)
+		st.cancel()
+		waitStreams(t, d.s, 0)
+		return got
+	}
+	same := func(what string, a, b map[string]string, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if a[id] == "" || a[id] != b[id] {
+				t.Errorf("%s: region %s differs or is empty:\n%q\n%q", what, id, a[id], b[id])
+			}
+		}
+	}
+	dash := []string{"dash-status", "map", "dash-body"}
+	base := regions("/live?view="+dashViewName+"&range=7d", 5)
+	same("undeclared param", base, regions("/live?view="+dashViewName+"&range=7d&evil=1", 5), dash...)
+	if !strings.Contains(base["dash-body"], "7 days") {
+		t.Errorf("range=7d not applied: %q", base["dash-body"])
+	}
+	def := regions("/live?view="+dashViewName, 5)
+	bogus := regions("/live?view="+dashViewName+"&range=bogus", 5)
+	same("bad range", def, bogus, dash...)
+	if !strings.Contains(bogus["dash-body"], "24 hours") {
+		t.Errorf("bad range isn't the default: %q", bogus["dash-body"])
+	}
+
+	good := regions("/live?view="+hostViewName+"&name=docs.example.com", 4)
+	same("host extra", good, regions("/live?view="+hostViewName+"&name=docs.example.com&evil=1", 4), "host-status", "host-body")
+	bad := regions("/live?view="+hostViewName+"&name=%3Cscript%3E.invalid", 4)
+	if bad["host-status"] == good["host-status"] || strings.Contains(bad["host-status"]+bad["host-body"], "<script>") {
+		t.Errorf("unpublished name: %q", bad["host-status"])
+	}
+}
