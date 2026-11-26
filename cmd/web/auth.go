@@ -1,6 +1,6 @@
 // Ticket W2: auth.go. Plan A step 2 and its defaults: one account whose
-// password is a PBKDF2 hash in web-data, in-memory sessions, a global
-// backoff on wrong passwords and setup codes, and CSRF tokens.
+// password is a PBKDF2 hash in web-data, in-memory sessions, a per-client and
+// global backoff on wrong passwords and setup codes, and CSRF tokens.
 //
 // Sessions: a 256-bit random token in the cookie __Host-hg (Secure,
 // HttpOnly, SameSite=Strict, Path=/); 1 h idle and 12 h absolute timeouts.
@@ -27,7 +27,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -146,11 +148,10 @@ func (s *server) claimOpen() bool { return s.code != nil && s.code.Open() }
 // ---------------------------------------------------------------------------
 // Backoff
 
-// backoff is the global limit on wrong passwords and setup codes (plan A
-// decision 12): a few free tries, then a wait that doubles with each wrong
-// one up to a minute, during which nothing is checked. Failures are
-// forgotten after a quiet quarter of an hour or a success. Global, not per
-// client: an attacker can make the owner wait, but not guess faster.
+// backoff is one limit on wrong passwords and setup codes (plan A decision
+// 12): a few free tries, then a wait that doubles with each wrong one up to a
+// minute, during which nothing is checked. Failures are forgotten after a
+// quiet quarter of an hour or a success.
 type backoff struct {
 	failures int
 	last     time.Time // the last failure
@@ -161,6 +162,18 @@ const (
 	freeFailures = 3
 	maxWait      = time.Minute
 	forgetAfter  = 15 * time.Minute
+
+	// L8: plan A kept one global backoff, so any anonymous client could make
+	// the owner wait up to a minute. Now each client (remote address) has its
+	// own backoff, and a global one, with globalFreeFailures free tries
+	// instead of freeFailures, bounds the guesses of all clients together.
+	// Once it has tripped, all sources together get what plan A gave
+	// everyone: at most one check a minute. Before that it allows a burst of
+	// globalFreeFailures-freeFailures more guesses than plan A, once per
+	// quiet quarter of an hour.
+	globalFreeFailures = 30
+	// maxClients bounds the per-client table; the oldest entry goes first.
+	maxClients = 4096
 )
 
 // wait returns how long checks are still refused.
@@ -171,13 +184,16 @@ func (b *backoff) wait(now time.Time) time.Duration {
 	return 0
 }
 
-func (b *backoff) fail(now time.Time) {
+func (b *backoff) fail(now time.Time) { b.failAfter(now, freeFailures) }
+
+// failAfter counts a failure; the first free are not penalised.
+func (b *backoff) failAfter(now time.Time, free int) {
 	if now.Sub(b.last) > forgetAfter {
 		b.failures = 0
 	}
 	b.failures++
 	b.last = now
-	if n := b.failures - freeFailures; n > 0 {
+	if n := b.failures - free; n > 0 {
 		d := maxWait
 		if n <= 6 {
 			d = min(time.Second<<(n-1), maxWait)
@@ -187,6 +203,80 @@ func (b *backoff) fail(now time.Time) {
 }
 
 func (b *backoff) succeed() { *b = backoff{} }
+
+// limiter is the backoff of every check: one per client and a global one.
+// Callers hold s.authMu. The zero value is ready.
+type limiter struct {
+	global  backoff
+	clients map[string]*backoff
+}
+
+// clientKey names the client of r by the connection's remote address, never
+// by a header: nothing sits in front of the UI (compose publishes its port
+// directly) and X-Forwarded-For would be the attacker's to choose. IPv6
+// addresses count by their /64, which one subscriber controls whole.
+func clientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	ip = ip.WithZone("").Unmap()
+	if ip.Is6() {
+		p, _ := ip.Prefix(64)
+		return p.String()
+	}
+	return ip.String()
+}
+
+// wait returns how long checks from key are refused: the longer of its own
+// wait and the global one.
+func (l *limiter) wait(key string, now time.Time) time.Duration {
+	d := l.global.wait(now)
+	if c := l.clients[key]; c != nil {
+		d = max(d, c.wait(now))
+	}
+	return d
+}
+
+func (l *limiter) fail(key string, now time.Time) {
+	l.global.failAfter(now, globalFreeFailures)
+	c := l.clients[key]
+	if c == nil {
+		if l.clients == nil {
+			l.clients = map[string]*backoff{}
+		}
+		if len(l.clients) >= maxClients {
+			l.evict(now)
+		}
+		c = &backoff{}
+		l.clients[key] = c
+	}
+	c.fail(now)
+}
+
+// evict makes room: it drops the entries forgotten by now, or if there are
+// none the one whose last failure is oldest.
+func (l *limiter) evict(now time.Time) {
+	oldest, oldestKey := now, ""
+	for k, c := range l.clients {
+		if now.Sub(c.last) > forgetAfter {
+			delete(l.clients, k)
+		} else if oldestKey == "" || c.last.Before(oldest) {
+			oldest, oldestKey = c.last, k
+		}
+	}
+	if len(l.clients) >= maxClients {
+		delete(l.clients, oldestKey)
+	}
+}
+
+// succeed forgets key's failures. The global count stays: it is the sum of
+// everyone's, and only a quiet spell clears it.
+func (l *limiter) succeed(key string) { delete(l.clients, key) }
 
 // tooMany answers a check refused by the backoff. Callers hold s.authMu.
 func (s *server) tooMany(w http.ResponseWriter, r *http.Request, d time.Duration, form string, f authForm) {
@@ -478,9 +568,10 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	if d := s.limit.wait(s.now()); d > 0 {
+	if d := s.limit.wait(key, s.now()); d > 0 {
 		s.tooMany(w, r, d, "claim", authForm{})
 		return
 	}
@@ -502,7 +593,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	case errors.Is(err, ErrSetupCodeWrong):
-		s.limit.fail(s.now())
+		s.limit.fail(key, s.now())
 		s.renderForm(w, r, http.StatusForbidden, "claim", authForm{Error: "That setup code is not right. Copy it again from the server's log."})
 		return
 	default:
@@ -511,7 +602,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 			"Something went wrong saving it. If the server's log shows a new setup code, use it to try again.")
 		return
 	}
-	s.limit.succeed()
+	s.limit.succeed(key)
 	if err := s.signIn(w, r); err != nil {
 		s.internal(w, r, err)
 		return
@@ -533,6 +624,7 @@ func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	pw := r.PostFormValue("password")
+	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	stored, set := s.readPassword()
@@ -544,16 +636,16 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "No password is set. Run web reset-password on the server for a setup code."})
 		return
 	}
-	if d := s.limit.wait(s.now()); d > 0 {
+	if d := s.limit.wait(key, s.now()); d > 0 {
 		s.tooMany(w, r, d, "signin", authForm{})
 		return
 	}
 	if !checkPassword(stored, pw) {
-		s.limit.fail(s.now())
+		s.limit.fail(key, s.now())
 		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "That password is not right."})
 		return
 	}
-	s.limit.succeed()
+	s.limit.succeed(key)
 	if err := s.signIn(w, r); err != nil {
 		s.internal(w, r, err)
 		return
@@ -581,19 +673,20 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.renderForm(w, r, http.StatusBadRequest, "password", authForm{Error: msg})
 		return
 	}
+	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	if d := s.limit.wait(s.now()); d > 0 {
+	if d := s.limit.wait(key, s.now()); d > 0 {
 		s.tooMany(w, r, d, "password", authForm{})
 		return
 	}
 	stored, _ := s.readPassword()
 	if !checkPassword(stored, r.PostFormValue("current")) {
-		s.limit.fail(s.now())
+		s.limit.fail(key, s.now())
 		s.renderForm(w, r, http.StatusForbidden, "password", authForm{Error: "Your current password is not right."})
 		return
 	}
-	s.limit.succeed()
+	s.limit.succeed(key)
 	hash, err := hashPassword(pw)
 	if err != nil {
 		s.internal(w, r, err)
