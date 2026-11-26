@@ -50,7 +50,7 @@ func TestApplyWritesPendingChanges(t *testing.T) {
 		t.Errorf("steps = %v, want [write]", got)
 	}
 	last := (*events)[len(*events)-1]
-	if want := "Wrote " + plural(len(changes), "file") + " under generated/."; last.Kind != EventLog || last.Text != want || last.Step != StepWrite || last.Edge {
+	if want := wroteLine(changes); last.Kind != EventLog || last.Text != want || last.Step != StepWrite || last.Edge {
 		t.Errorf("last event = %+v, want the log line %q", last, want)
 	}
 	for _, c := range changes {
@@ -144,5 +144,23 @@ func TestChangesTouches(t *testing.T) {
 	}
 	if (Changes{}).Edge() || Changes(nil).Home() {
 		t.Error("no changes touch something")
+	}
+}
+
+func TestWroteLineCountsEnvApart(t *testing.T) {
+	g := Change{Path: "generated/home/caddy/Caddyfile"}
+	e := Change{Path: render.EnvFile}
+	for _, c := range []struct {
+		in   Changes
+		want string
+	}{
+		{Changes{g}, "Wrote 1 file under generated/."},
+		{Changes{g, e}, "Wrote 1 file under generated/ and .env."},
+		{Changes{g, g, e}, "Wrote 2 files under generated/ and .env."},
+		{Changes{e}, "Wrote .env."},
+	} {
+		if got := wroteLine(c.in); got != c.want {
+			t.Errorf("wroteLine(%v) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }

@@ -92,7 +92,9 @@ func (a *app) summarize(changes []change) {
 			home++
 		}
 	}
-	fmt.Fprintf(a.out, "This changes %s:\n", plural(len(changes), "generated file"))
+	if gen := len(changes) - env; gen > 0 {
+		fmt.Fprintf(a.out, "This changes %s:\n", plural(gen, "generated file"))
+	}
 	if edge > 0 {
 		fmt.Fprintf(a.out, "  edge  %s. The edge restarts when it receives them, and open connections drop for a moment.\n", plural(edge, "file"))
 	}
@@ -100,7 +102,7 @@ func (a *app) summarize(changes []change) {
 		fmt.Fprintf(a.out, "  home  %s. Home reloads them by itself within a few seconds.\n", plural(home, "file"))
 	}
 	if env > 0 {
-		fmt.Fprintf(a.out, "  .env changed: run %s\n", cmdUp)
+		fmt.Fprintf(a.out, "  .env  changed, and compose reads it only on %s. Home does not reload it by itself.\n", cmdUp)
 	}
 }
 
