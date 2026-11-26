@@ -194,8 +194,8 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 		return out.Bytes(), fmt.Errorf("ssh %s: %w", c.Target, ErrMultiplexUnavailable)
 	}
 	output := errBuf.String() + out.String()
-	if msg := c.explain(classify(code, output), output); msg != "" {
-		return out.Bytes(), errors.New(msg)
+	if err := c.explainErr(classify(code, output), output); err != nil {
+		return out.Bytes(), err
 	}
 	return out.Bytes(), fmt.Errorf("ssh %s: %w", c.Target, runErr)
 }

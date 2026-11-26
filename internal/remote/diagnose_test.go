@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,5 +227,35 @@ func TestExplainOtherProblems(t *testing.T) {
 	wantAll(t, c.explain(problemPortInUse, "address already in use"), "a port it needs is already in use")
 	if msg := c.explain(problemUnknown, ""); msg != "" {
 		t.Errorf("explain(unknown) = %q", msg)
+	}
+}
+
+func TestExplainErrWrapsSentinels(t *testing.T) {
+	c := &Client{Target: "ubuntu@vps.example", Port: 2222, KnownHosts: "generated/known_hosts", KeyDir: t.TempDir(), KeyDirName: "/home/me/.ssh", Owner: 1000}
+	t.Cleanup(c.Close)
+	for _, tc := range []struct {
+		p    problem
+		want error
+	}{
+		{problemAuth, ErrAuthRefused},
+		{problemTooManyKeys, ErrAuthRefused},
+		{problemHostKeyChanged, ErrHostKeyChanged},
+		{problemHostKeyUnknown, ErrHostKeyUnknown},
+	} {
+		err := c.explainErr(tc.p, "")
+		if !errors.Is(err, tc.want) {
+			t.Errorf("problem %d: err = %v, want %v", tc.p, err, tc.want)
+			continue
+		}
+		if err.Error() != c.explain(tc.p, "") {
+			t.Errorf("problem %d: message changed", tc.p)
+		}
+	}
+	err := c.explainErr(problemTimeout, "")
+	if err == nil || errors.Is(err, ErrAuthRefused) || errors.Is(err, ErrHostKeyChanged) || errors.Is(err, ErrHostKeyUnknown) {
+		t.Errorf("timeout err = %v", err)
+	}
+	if c.explainErr(problemUnknown, "") != nil {
+		t.Error("unknown problem explained")
 	}
 }

@@ -3,12 +3,14 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/remote"
 )
 
 type errRemote struct {
@@ -36,13 +38,33 @@ func TestWaitForTunnelSaysWhyTheEdgeWasUnreachable(t *testing.T) {
 	}
 
 	// A refusal that waiting cannot fix returns at once, with its own text.
-	f = &errRemote{err: errors.New("198.51.100.7 presented a different host key from the one Hearthgate trusts.")}
+	f = &errRemote{err: fmt.Errorf("198.51.100.7 presented a different host key from the one Hearthgate trusts.: %w", remote.ErrHostKeyChanged)}
 	err = waitForTunnel(context.Background(), f, cfg, time.Minute)
 	if err == nil || errors.Is(err, ErrNotConnected) || f.calls != 1 || !strings.Contains(err.Error(), "different host key") {
 		t.Errorf("host key change: err = %v after %d calls", err, f.calls)
 	}
-	f = &errRemote{err: errors.New("198.51.100.7 refused the sign-in as \"me\".")}
+	f = &errRemote{err: fmt.Errorf("198.51.100.7 refused the sign-in as \"me\".: %w", remote.ErrAuthRefused)}
 	if err = waitForTunnel(context.Background(), f, cfg, time.Minute); f.calls != 1 || err == nil {
 		t.Errorf("auth refusal: err = %v after %d calls", err, f.calls)
+	}
+}
+
+func TestPermanentEdgeError(t *testing.T) {
+	for name, sentinel := range map[string]error{
+		"auth":    remote.ErrAuthRefused,
+		"changed": remote.ErrHostKeyChanged,
+		"unknown": remote.ErrHostKeyUnknown,
+	} {
+		if !permanentEdgeError(sentinel) || !permanentEdgeError(fmt.Errorf("query: %w", sentinel)) {
+			t.Errorf("%s: not permanent", name)
+		}
+	}
+	transient := errors.New("Could not reach 198.51.100.7 on port 22: no answer.")
+	if permanentEdgeError(transient) || permanentEdgeError(fmt.Errorf("query: %w", transient)) {
+		t.Error("transient error reported permanent")
+	}
+	// Wording alone no longer decides it.
+	if permanentEdgeError(errors.New("x presented a different host key")) {
+		t.Error("matched on wording")
 	}
 }
