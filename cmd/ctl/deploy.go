@@ -141,6 +141,9 @@ func (a *app) stage(cfg *config.Config, st *state.State, files render.Files, yes
 			return nil, errCancelled
 		}
 	}
+	if cfg.SSH != "" && touches(changes, render.EdgeDir) {
+		a.setPushPending(files) // before the edge files change: see pendingName
+	}
 	if _, err := a.project().Apply(st, files, saveState, a.printLog); err != nil {
 		return nil, err
 	}

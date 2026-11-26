@@ -116,6 +116,7 @@ const pushedName = "edge.pushed"
 
 func (a *app) markPushed(files render.Files) {
 	a.project().WriteGenerated(pushedName, []byte(files.WithPrefix(render.EdgeDir).Hash()+"\n"), 0o644)
+	a.project().WriteGenerated(pendingName, nil, 0o644)
 }
 
 // edgeBehind reports whether ctl is set up to push but has not pushed this
@@ -126,6 +127,22 @@ func (a *app) edgeBehind(cfg *config.Config, files render.Files) bool {
 	}
 	data, _ := a.project().ReadGenerated(pushedName)
 	return strings.TrimSpace(string(data)) != files.WithPrefix(render.EdgeDir).Hash()
+}
+
+// pendingName, in generated/, is non-empty while a push is owed: an apply
+// with SSH writes it before it writes new edge files, and a push that
+// succeeds empties it. So a rerun after an apply that failed partway (or a
+// crash) still pushes, while a home-only change leaves an edge that was
+// installed by hand alone.
+const pendingName = "edge.pending"
+
+func (a *app) setPushPending(files render.Files) {
+	a.project().WriteGenerated(pendingName, []byte(files.WithPrefix(render.EdgeDir).Hash()+"\n"), 0o644)
+}
+
+func (a *app) pushPending() bool {
+	data, _ := a.project().ReadGenerated(pendingName)
+	return strings.TrimSpace(string(data)) != ""
 }
 
 const pushCommand = "docker compose run --rm ctl push"

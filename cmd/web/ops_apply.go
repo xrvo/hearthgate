@@ -424,6 +424,9 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 				res.Next = envCommands
 			}
 			proj := o.project()
+			if edge && pd.cfg.SSH != "" {
+				o.setPushPending(pd.files) // before the edge files change: see edgeNeedsFiles
+			}
 			if _, err := proj.Apply(pd.st, pd.files, false, p); err != nil {
 				return res, fmt.Errorf("writing the generated files: %w", err)
 			}
@@ -531,16 +534,50 @@ func (o *opsState) markPushed(files render.Files) {
 	}
 	fmt.Fprintln(f, files.WithPrefix(render.EdgeDir).Hash())
 	f.Close()
+	o.writeGenerated("edge.pending", "")
 }
 
 // edgeNeedsFiles reports whether Apply must give the edge its files: they
 // changed now, or an earlier Apply that failed partway wrote them already and
-// the edge never got them. With SSH, the second is "the edge files are not
-// what generated/edge.pushed names" (ctl's edgeBehind); without it nothing is
-// known, and only a change now counts.
+// the edge never got them. With SSH, the second is "generated/edge.pending is
+// set": an Apply writes it before it changes the edge files and a push that
+// succeeds empties it (ctl keeps the same file). Without SSH only a change now
+// counts. An edge installed by hand is left alone by a home-only change.
 func (o *opsState) edgeNeedsFiles(pd *pending) bool {
 	if pd.changes.Edge() {
 		return true
 	}
-	return pd.cfg.SSH != "" && len(pd.changes) > 0 && o.s.pushedHash() != pd.files.WithPrefix(render.EdgeDir).Hash()
+	return pd.cfg.SSH != "" && len(pd.changes) > 0 && o.pushPending()
+}
+
+// setPushPending and pushPending keep generated/edge.pending (see
+// edgeNeedsFiles; ctl keeps the same file). A failure to write it only costs
+// the retry.
+func (o *opsState) setPushPending(files render.Files) {
+	o.writeGenerated("edge.pending", files.WithPrefix(render.EdgeDir).Hash()+"\n")
+}
+
+func (o *opsState) pushPending() bool {
+	f, err := os.OpenInRoot(filepath.Join(o.s.dir, "generated"), "edge.pending")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	data, _ := io.ReadAll(io.LimitReader(f, 256))
+	return strings.TrimSpace(string(data)) != ""
+}
+
+func (o *opsState) writeGenerated(name, content string) {
+	root, err := os.OpenRoot(filepath.Join(o.s.dir, "generated"))
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		o.s.log.Printf("writing generated/%s: %v", name, err)
+		return
+	}
+	fmt.Fprint(f, content)
+	f.Close()
 }

@@ -23,11 +23,14 @@ func TestApplyPushesWhenTheEdgeIsBehind(t *testing.T) {
 	homeOnly := project.Changes{{Path: render.HomeDir + "caddy/Caddyfile"}}
 	pd := &pending{cfg: &config.Config{SSH: "me@192.0.2.1"}, files: files, changes: homeOnly}
 
+	if o.edgeNeedsFiles(pd) {
+		t.Error("a home-only change pushed to an edge nobody owes a push (installed by hand)")
+	}
+	o.setPushPending(files) // an earlier Apply wrote the edge files, then failed
 	if !o.edgeNeedsFiles(pd) {
 		t.Error("the edge never got these files, but a home-only change did not push")
 	}
-	hash := files.WithPrefix(render.EdgeDir).Hash()
-	os.WriteFile(filepath.Join(dir, "generated", "edge.pushed"), []byte(hash+"\n"), 0o644)
+	o.markPushed(files)
 	if o.edgeNeedsFiles(pd) {
 		t.Error("the edge has these files already, but a home-only change pushed")
 	}
