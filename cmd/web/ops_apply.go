@@ -418,8 +418,15 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 
 	return opSpec{
 		Kind: "apply", Title: "Applying " + what, Done: "Applied " + what, Steps: steps,
-		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
-			var res opResult
+		Run: func(ctx context.Context, p project.Progress) (res opResult, err error) {
+			pushed := false
+			// L6: a finished Apply asks for fresh samples, so the dashboard
+			// doesn't show the state from before it until the next tick.
+			defer func() {
+				if err == nil {
+					o.s.kickAfterApply(pushed)
+				}
+			}()
 			if pd.envDiffers {
 				res.Next = envCommands
 			}
@@ -458,6 +465,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 						"Fix that, then install them from the Edge page", err)
 				}
 				o.markPushed(pd.files)
+				pushed = true
 				o.record(monitor.Event{At: o.now(), Kind: monitor.EventEdgeFilesCopied, Files: edgeFiles, By: "push"})
 				if err := o.apply.waitTunnel(ctx, c, cfg, tunnelWait, p); err != nil {
 					if ctx.Err() != nil {
@@ -493,6 +501,19 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			}
 			return res, nil
 		},
+	}
+}
+
+// kickAfterApply asks the sampler for a fresh probe, and for an edge poll
+// when Apply pushed the edge's files (which needs SSH). The sampler spaces
+// kicks by KickMinGap itself.
+func (s *server) kickAfterApply(pushed bool) {
+	if s.control == nil {
+		return
+	}
+	s.control.Kick(monitor.SourceProbe)
+	if pushed {
+		s.kickEdgePoll()
 	}
 }
 
