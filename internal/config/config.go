@@ -364,8 +364,10 @@ func orDefault(v, def int) int {
 func validPort(p int) bool { return p >= 1 && p <= 65535 }
 
 func validAddress(s string) bool {
-	if _, err := netip.ParseAddr(s); err == nil {
-		return true
+	if a, err := netip.ParseAddr(s); err == nil {
+		// A zone (fe80::1%eth0) names a local interface: it makes no sense for
+		// the VPS's public address, and is free text in rendered files.
+		return a.Zone() == ""
 	}
 	return reAddress.MatchString(s) && !strings.Contains(s, "..")
 }
