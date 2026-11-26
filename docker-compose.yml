@@ -145,7 +145,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     read_only: true
     tmpfs:
-      - /tmp                        # the edge poll's SSH control socket lives here
+      - /tmp                        # the edge poll's SSH control socket, and the passwd/group files /etc links to (ssh needs the uid in them)
     volumes:
       # The project, read-only: the UI reads docker-compose.yml and .env but
       # can neither change them nor add a compose file beside them.

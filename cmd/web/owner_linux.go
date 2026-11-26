@@ -49,7 +49,109 @@ Give the project to the user who runs Hearthgate, then start the UI again:
 			fmt.Fprintf(log, "web: handing %s to uid %d: %v\n", d, uid, err)
 		}
 	}
+	if err := prepareAccount(accountsDir, accountsBase, accountHome, uid, gid); err != nil {
+		fmt.Fprintf(log, "web: giving uid %d a passwd entry (ssh needs one): %v\n", uid, err)
+	}
 	return dropPrivileges(uid, gid)
+}
+
+// OpenSSH's client refuses to run as a uid with no passwd entry ("No user
+// exists for uid"), and the owner of /work is any uid the host happens to
+// use. The image's /etc/passwd and /etc/group are symlinks into accountsDir
+// (on the web service's tmpfs /tmp), because its root filesystem is
+// read-only; the Dockerfile keeps the original files as /etc/passwd.base and
+// /etc/group.base, and bakes copies into /tmp/etc so a container without a
+// tmpfs (ctl) finds working files behind the links.
+const (
+	accountsDir  = "/tmp/etc"
+	accountsBase = "/etc"
+	accountHome  = "/tmp/home"
+	accountName  = "hearthgate"
+)
+
+// prepareAccount, still as root and before the drop, writes dir's passwd and
+// group as the base files (baseDir/passwd.base, group.base) plus an entry for
+// uid:gid unless the base already has one. For a new passwd entry it makes
+// home (0700, the uid's) and points HOME at it so ssh doesn't look in /. The
+// files are 0644 and root's: the dropped process can read but not change them.
+func prepareAccount(dir, baseDir, home string, uid, gid int) error {
+	base, err := os.ReadFile(filepath.Join(baseDir, "passwd.base"))
+	if err != nil {
+		return err
+	}
+	groups, err := os.ReadFile(filepath.Join(baseDir, "group.base"))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if !hasID(base, uid) {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			return err
+		}
+		// Chmod first: after the chown root, with no CAP_FOWNER, may not.
+		if err := os.Chmod(home, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chown(home, uid, gid); err != nil {
+			return err
+		}
+		line := fmt.Sprintf("%s:x:%d:%d:Hearthgate:%s:/sbin/nologin\n", accountName, uid, gid, home)
+		base = append(withNewline(base), line...)
+		os.Setenv("HOME", home)
+	}
+	if !hasID(groups, gid) {
+		groups = append(withNewline(groups), fmt.Sprintf("%s:x:%d:\n", accountName, gid)...)
+	}
+	if err := replaceFile(filepath.Join(dir, "passwd"), base); err != nil {
+		return err
+	}
+	return replaceFile(filepath.Join(dir, "group"), groups)
+}
+
+// hasID reports whether a passwd or group file has a line whose id, field 2
+// (a passwd line's uid, a group line's gid), is id.
+func hasID(file []byte, id int) bool {
+	want := strconv.Itoa(id)
+	for _, line := range strings.Split(string(file), "\n") {
+		if f := strings.Split(line, ":"); len(f) > 2 && f[2] == want {
+			return true
+		}
+	}
+	return false
+}
+
+func withNewline(b []byte) []byte {
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		b = append(b, '\n')
+	}
+	return b
+}
+
+// replaceFile writes data as a root-owned 0644 file by renaming a new one
+// over path, so a link at path is replaced, never followed.
+func replaceFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".new-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func dirOwner(dir string) (uid, gid int, err error) {
