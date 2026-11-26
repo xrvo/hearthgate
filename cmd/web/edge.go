@@ -224,7 +224,7 @@ func (s *server) markEdgeCopied(bundle render.Files, paths []string, by string) 
 		return nil, err
 	}
 	if len(marked) > 0 {
-		s.ops.record(monitor.Event{At: s.now(), Kind: monitor.EventEdgeFilesCopied, Files: marked, By: by})
+		s.ops.record(monitor.Event{At: s.now(), Kind: edgeMarkKind(by), Files: marked, By: by}) // P8: "seen" when home observed it
 	}
 	return marked, nil
 }
