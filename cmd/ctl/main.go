@@ -483,10 +483,10 @@ func (a *app) applyState(ctx context.Context, cfg *config.Config, st *state.Stat
 	}
 
 	// Push when the edge bundle changed now, or when an earlier apply wrote it
-	// and then failed before the edge got it (edge.pushed names another bundle):
-	// what the edge has decides, not only what this run changed.
+	// and the push it owed never happened (edge.pending). An edge installed by
+	// hand is left alone by a home-only change.
 	var steps []step
-	if touches(changes, render.EdgeDir) || (cfg.SSH != "" && !noPush && a.edgeBehind(cfg, files)) {
+	if touches(changes, render.EdgeDir) || (cfg.SSH != "" && !noPush && a.pushPending()) {
 		switch {
 		case cfg.SSH != "" && !noPush:
 			if err := a.push(ctx, cfg, files); err != nil {

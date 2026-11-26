@@ -677,12 +677,49 @@ func TestRerunAfterPartialApplyStillPushes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(rules, append(old, "# stale\n"...), 0o644)
+	stale := func() { os.WriteFile(rules, append(old, "# stale\n"...), 0o644) }
+	pending := filepath.Join(dir, "generated", "edge.pending")
+
+	// An edge nobody pushed to (installed by hand) is left alone by a
+	// home-only change.
+	stale()
+	if code, out := ctl(t, dir, "", "apply", "-yes"); code != 0 || strings.Contains(out, "edge was not updated") {
+		t.Errorf("a home-only change pushed to an edge installed by hand: code %d\n%s", code, out)
+	}
+	// An apply that wrote new edge files and failed before its push leaves
+	// edge.pending: the rerun, with only home files left, still pushes.
+	os.WriteFile(pending, []byte("owed\n"), 0o644)
+	stale()
 	code, out := ctl(t, dir, "", "apply", "-yes")
 	if code == 0 || !strings.Contains(out, "the edge was not updated") {
 		t.Errorf("a rerun with only home files left did not push: code %d\n%s", code, out)
 	}
+	stale()
 	if code, out := ctl(t, dir, "", "apply", "-yes", "-no-push"); code != 0 || strings.Contains(out, "edge was not updated") {
 		t.Errorf("-no-push still pushed: code %d\n%s", code, out)
+	}
+}
+
+// An apply that changes the edge files writes edge.pending before it writes
+// them, so a push that fails leaves the push owed.
+func TestFailedPushLeavesThePushOwed(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no ssh client: every push fails
+	withSSH := strings.Replace(testConfig, "address: 198.51.100.7", "address: 198.51.100.7\n  ssh: me@198.51.100.7", 1)
+	dir := project(t, withSSH)
+	ctl(t, dir, "", "init")
+	conf := filepath.Join(dir, "hearthgate.yml")
+	data, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A new hostname changes the edge's bundle? Not necessarily; an HTTPS
+	// port does.
+	os.WriteFile(conf, []byte(strings.Replace(string(data), "address: 198.51.100.7", "address: 198.51.100.7\n  https_port: 8443", 1)), 0o644)
+	if code, out := ctl(t, dir, "", "apply", "-yes"); code == 0 {
+		t.Fatalf("the push should have failed (no ssh client):\n%s", out)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "generated", "edge.pending"))
+	if strings.TrimSpace(string(got)) == "" {
+		t.Error("a failed push left no edge.pending")
 	}
 }
