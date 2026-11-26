@@ -27,6 +27,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/xrvo/hearthgate/internal/monitor"
 )
 
 var version = "dev"
@@ -181,7 +183,7 @@ func serve(ctx context.Context, o options) int {
 	}
 	srv := newHTTPServer(ui, cert, o.errw)
 
-	fmt.Fprintf(o.out, "Hearthgate web UI %s: listening for HTTPS on port %s\n", version, portOf(ln.Addr()))
+	fmt.Fprintf(o.out, "Hearthgate web UI %s%s: listening for HTTPS on port %s\n", version, monitor.TimingNote(), portOf(ln.Addr()))
 	if made {
 		fmt.Fprintln(o.out, "Made a new self-signed certificate for the web UI.")
 	}

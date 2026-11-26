@@ -159,6 +159,7 @@ func wantAll(t *testing.T, what, body string, want ...string) {
 }
 
 func TestDashboardScenarios(t *testing.T) {
+	skipTestTiming(t)
 	want := map[string][]string{
 		"healthy":       {"Everything is reachable", "3 hostnames answering through 203.0.113.5"},
 		"tunnel-down":   {"The tunnel isn’t working", "Try this: "},

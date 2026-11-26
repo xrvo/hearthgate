@@ -27,6 +27,7 @@ func renderMap(t *testing.T, m monitor.MapState) string {
 }
 
 func TestMapPartialScenarios(t *testing.T) {
+	skipTestTiming(t)
 	now := time.Date(2026, 11, 25, 14, 30, 20, 0, time.UTC)
 	want := map[string][]string{
 		"healthy": {

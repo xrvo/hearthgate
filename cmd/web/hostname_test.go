@@ -10,6 +10,7 @@ import (
 )
 
 func TestHostnamePageScenarios(t *testing.T) {
+	skipTestTiming(t)
 	type want struct {
 		host   string
 		has    []string

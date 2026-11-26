@@ -121,7 +121,7 @@ func NewPublicProbe(o ProbeOptions) (*PublicProbe, error) {
 		p.clock = SystemClock
 	}
 	if p.jitter == 0 {
-		p.jitter = DefaultProbeJitter
+		p.jitter = Scaled(DefaultProbeJitter)
 	}
 	return p, nil
 }

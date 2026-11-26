@@ -24,6 +24,9 @@ TestTemplatesHaveNoInlineScriptOrStyle enforces plan B's CSP rule. */}}
 {{- end}}
 {{template "content" .}}
 </main>
+{{- if testTiming}}
+<footer class="timing-note">Test timing: this build runs its own waits ten times faster. Not for production.</footer>
+{{- end}}
 </body>
 </html>
 {{end}}

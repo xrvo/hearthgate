@@ -674,3 +674,6 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
   .topbar nav li { flex: none; scroll-snap-align: start; }
   .topbar nav a { white-space: nowrap; }
 }
+
+/* ---- tt ---- */
+.timing-note { max-width: 76rem; margin: 0 auto; padding: 0 16px 24px; color: var(--muted); font-size: 12px; }

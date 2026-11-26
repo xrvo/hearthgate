@@ -282,7 +282,7 @@ func (s *Sampler) loop(ctx context.Context, src Source, run func(context.Context
 		if kicked {
 			k := time.Duration(0)
 			if !last.IsZero() {
-				k = last.Add(KickMinGap).Sub(now)
+				k = last.Add(Scaled(KickMinGap)).Sub(now)
 			}
 			if !armed || k < d {
 				d = k
@@ -325,13 +325,13 @@ func (s *Sampler) loop(ctx context.Context, src Source, run func(context.Context
 func (s *Sampler) interval(src Source) time.Duration {
 	switch src {
 	case SourceProbe:
-		return s.settings.ProbeInterval
+		return Scaled(s.settings.ProbeInterval)
 	case SourceGateway:
 		return GatewayStatusInterval
 	case SourceAccessLog:
 		return AccessLogInterval
 	case SourceEdge:
-		return s.settings.EdgePollInterval
+		return Scaled(s.settings.EdgePollInterval)
 	}
 	return 0
 }
