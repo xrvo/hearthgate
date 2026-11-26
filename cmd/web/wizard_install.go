@@ -33,13 +33,13 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-const (
+var (
 	// wizKickEvery is how often the watch asks the sampler for fresh
 	// probe and gateway samples (the sampler holds each to one run per 5 s).
-	wizKickEvery = 5 * time.Second
+	wizKickEvery = monitor.Scaled(5 * time.Second)
 	// wizWatchWindow is how long the watch keeps kicking after the install
 	// step was opened, or "Keep watching" pressed.
-	wizWatchWindow = 15 * time.Minute
+	wizWatchWindow = monitor.Scaled(15 * time.Minute)
 	// wizTunnelGrace is how long the edge may answer without home having
 	// connected before the page says the path from home is the problem.
 	wizTunnelGrace = 2 * time.Minute

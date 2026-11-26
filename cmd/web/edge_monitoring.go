@@ -124,9 +124,9 @@ func (s *server) monAge(at time.Time, cadence time.Duration) monAge {
 // cadence, so a poll goes grey after a day.
 func edgePollCadence(st monitor.Settings) time.Duration {
 	if st.EdgePollInterval <= 0 {
-		return 8 * time.Hour
+		return monitor.Scaled(8 * time.Hour)
 	}
-	return st.EdgePollInterval
+	return monitor.Scaled(st.EdgePollInterval)
 }
 
 // shortSpan writes d as "42 s", "7 minutes", "3 hours".
@@ -176,7 +176,7 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 		if smp.At.After(newest) {
 			newest = smp.At
 		}
-		if monitor.Stale(smp.At, now, st.ProbeInterval) {
+		if monitor.Stale(smp.At, now, st.Cadence(monitor.SourceProbe)) {
 			continue
 		}
 		fresh++
@@ -207,7 +207,7 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 	if m := mean(perHost); m != nil {
 		port.Spark = spark("Time to connect", chart.UnitSeconds, rg.Step, m)
 	}
-	port.Age = s.monAge(newest, st.ProbeInterval)
+	port.Age = s.monAge(newest, st.Cadence(monitor.SourceProbe))
 	h.Tiles = append(h.Tiles, port)
 
 	// The tunnel and what crosses it, from the gateway's status file.
@@ -420,7 +420,7 @@ const (
 var followRound = 30 * time.Second
 
 // followEvery is the time between two reads of the logs; tests shorten it.
-var followEvery = 5 * time.Second
+var followEvery = monitor.Scaled(5 * time.Second)
 
 var (
 	errFollowSession = errors.New("the session that started it ended")

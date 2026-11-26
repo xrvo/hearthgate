@@ -27,7 +27,7 @@ go vet ./... && go test ./...
 bash tests/e2e/run.sh
 ```
 
-`go test ./...` also runs the UI's tests, which cover its security properties (the Content-Security-Policy, sign-in and CSRF, secrets in live updates) as well as its pages. The end-to-end test needs Docker with Compose 2.17 or newer and a kernel with WireGuard. It creates the real `hearthgate-*` networks, so don't run it on a machine hosting a live deployment. `KEEP=1 bash tests/e2e/run.sh` leaves everything running for inspection.
+`go test ./...` also runs the UI's tests, which cover its security properties (the Content-Security-Policy, sign-in and CSRF, secrets in live updates) as well as its pages. The end-to-end test needs Docker with Compose 2.17 or newer and a kernel with WireGuard. It creates the real `hearthgate-*` networks, so don't run it on a machine hosting a live deployment. `KEEP=1 bash tests/e2e/run.sh` leaves everything running for inspection. The script builds its image with `--build-arg GO_TAGS=e2e`, which makes the web UI's own waits (probe and edge-poll cadence, the tunnel wait, the wizard's watch) ten times shorter and shows "Test timing" in the footer; release and compose builds never set the tag, and a unit test checks the production values.
 
 ## Rules for changes
 

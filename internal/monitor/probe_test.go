@@ -610,6 +610,7 @@ func TestProbeTimeouts(t *testing.T) {
 }
 
 func TestProbeJitter(t *testing.T) {
+	skipTestTiming(t)
 	cert := probeCert(t, probeHost, pt0.Add(60*day))
 	port := gatewayPort(t, cert, status(200))
 	cfg := edgeConfig(t, port, config.CAInternal)

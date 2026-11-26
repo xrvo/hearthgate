@@ -201,6 +201,7 @@ func eventsOf(st monitor.Reader, kind monitor.EventKind) []monitor.Event {
 // cadence, an operation holding the OpLock, a settings change, an outage of
 // one hostname and of the tunnel.
 func TestSamplerDay(t *testing.T) {
+	skipTestTiming(t)
 	r := newRig(t, true)
 	at := func(h, m int) time.Time {
 		return dayStart.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute)

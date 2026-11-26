@@ -319,7 +319,7 @@ type applySteps struct {
 // Apply's waits.
 var (
 	// tunnelWait is how long Apply waits for home to connect after a push.
-	tunnelWait = 3 * time.Minute
+	tunnelWait = monitor.Scaled(3 * time.Minute)
 	// homeReloadWait is how long Apply waits for the home stack to reload
 	// when it can't see the gateway report (the store isn't wired), and a
 	// third of how long it waits for a report when it can.

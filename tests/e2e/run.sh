@@ -12,6 +12,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK="$ROOT/tests/e2e/.work"
+# T is how much faster the e2e image runs the web UI's own waits (monitor.Scale 0.1, built with GO_TAGS=e2e).
+# ew <seconds> is such a wait shrunk by T (at least 3 s). Waits on things the UI does not control (container
+# starts, WireGuard handshakes, the gateway status file, network timeouts) stay as they are.
+T=10
+ew() { local n=$(( ($1 + T - 1) / T )); echo $(( n < 3 ? 3 : n )); }
 HTTPS_PORT=18443
 HTTP_PORT=18080
 WG_PORT=51821
@@ -96,7 +101,7 @@ agents:
 tls:
   ca: internal
 EOF
-docker build -q -t hearthgate:e2e "$(hostpath "$ROOT")" >/dev/null
+docker build -q --build-arg GO_TAGS=e2e -t hearthgate:e2e "$(hostpath "$ROOT")" >/dev/null
 ctl init
 
 # Home first, as the quick start has it: the gateway must come up and keep
@@ -355,6 +360,8 @@ home_loc=$(uc -o /dev/null -w "%{http_code} %{redirect_url}" "$UI/" || true)
 if echo "$home_loc" | grep -qE "/(login|claim)"; then fail "refused POSTs do not end the session ($home_loc)"; else pass "refused POSTs do not end the session"; fi
 # Z3: monitoring (signed in, before the must-nots).
 echo "== Monitoring: status file, tunnel state, access log without client data, Activity"
+ui_log=$(home logs hearthgate 2>&1 || true)
+if grep -qF "Hearthgate web UI" <<<"$ui_log" && grep -qF "(test timing)" <<<"$ui_log"; then pass "the e2e UI reports test timing in its log line"; else fail "the e2e UI reports test timing in its log line"; fi
 sf=""
 for _ in $(seq 1 45); do
 	sf=$(docker run --rm -v hearthgate-e2e_gateway-status:/s:ro "$ALPINE" sh -c 'cat /s/status 2>/dev/null' || true)
@@ -427,7 +434,7 @@ says "the guard hint names --entrypoint ctl" "--entrypoint ctl" "$guard_out"
 # Z5: with SSH off (no edge.ssh in the UI's view), the UI opens no SSH connection to the throwaway servers.
 ssh_count() { { docker logs e2e-sshd 2>&1; docker logs e2e-edge-ssh 2>&1; } | grep -cE 'Accepted |Connection from ' || true; }
 ssh_before=$(ssh_count)
-sleep 45
+sleep 35   # longer than one scaled default edge-poll cadence (5 min / T = 30 s)
 ssh_after=$(ssh_count)
 if [ "$ssh_before" = "$ssh_after" ]; then pass "the UI opens no SSH connection while SSH is off"; else fail "the UI opens no SSH connection while SSH is off ($ssh_before -> $ssh_after)"; fi
 
@@ -504,11 +511,12 @@ if [ "$(ui_accepted)" -ge 1 ]; then pass "the edge's sshd logged the UI's key be
 ui_post /settings/monitoring /settings/monitoring/save --data-urlencode probe=1m --data-urlencode edge=1m --data-urlencode history=30 >/dev/null
 sleep 5
 acc0=$(ui_accepted)
-sleep 130
+sleep 20   # three or more polls at the scaled 1 min cadence (6 s)
 acc1=$(ui_accepted)
-poll_age=$(page_text /edge | grep -o "Polled over SSH · [0-9]* s ago" || true)
+poll_age=$(page_text /edge | grep -oE "Polled over SSH · ([0-9]+ s ago|just now)" || true)   # the page says "just now" under 5 s
 age_s=$(sed -n 's/.*· \([0-9]*\) s ago/\1/p' <<<"$poll_age")
-if [ -n "$age_s" ] && [ "$age_s" -lt 75 ]; then pass "the edge is polled every minute ($poll_age)"; else fail "the edge is polled every minute ($poll_age)"; fi
+case $poll_age in *"just now") age_s=0 ;; esac
+if [ -n "$age_s" ] && [ "$age_s" -lt $((60 / T + 6)) ]; then pass "the edge is polled every minute ($poll_age)"; else fail "the edge is polled every minute ($poll_age)"; fi
 if [ "$acc0" -ge 1 ] && [ "$((acc1 - acc0))" -le 1 ]; then pass "two or more polls reuse one SSH connection (Accepted publickey: $acc0 -> $acc1)"; else fail "two or more polls reuse one SSH connection (Accepted publickey: $acc0 -> $acc1)"; fi
 mux=$(docker exec "$ui_id" ps -o args 2>/dev/null | grep -c '\[mux\]' || true)
 if [ "$mux" = 1 ]; then pass "exactly one SSH master connection in the UI container"; else fail "exactly one SSH master connection in the UI container ($mux)"; fi

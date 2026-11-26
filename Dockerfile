@@ -16,9 +16,12 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 ARG VERSION=dev
+# GO_TAGS is empty in every release and compose build; only the e2e image sets
+# it (tests/e2e/run.sh passes e2e), which makes the web UI's own waits shorter.
+ARG GO_TAGS=""
 ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ctl ./cmd/ctl
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/web ./cmd/web
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags "$GO_TAGS" -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/web ./cmd/web
 
 # A stable Alpine branch: its patch releases arrive with each build, while
 # package versions stay within the branch.

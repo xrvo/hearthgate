@@ -60,6 +60,7 @@ func (e *edgeHarness) region(id string) string {
 }
 
 func TestEdgeMonitoringTilesWithoutSSH(t *testing.T) {
+	skipTestTiming(t)
 	e, st := newMonHarness(t, false)
 	e.fillHome(st)
 	body := e.page("")
@@ -116,6 +117,7 @@ func TestEdgeMonitoringTunnelProblems(t *testing.T) {
 }
 
 func TestEdgeMonitoringWithSSH(t *testing.T) {
+	skipTestTiming(t)
 	e, st := newMonHarness(t, true)
 	e.fillHome(st)
 	now := e.s.now()

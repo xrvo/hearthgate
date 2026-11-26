@@ -114,6 +114,7 @@ func TestSettingsHostileFiles(t *testing.T) {
 }
 
 func TestSettingsStaleness(t *testing.T) {
+	skipTestTiming(t)
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	s := monitor.DefaultSettings()
 	for _, c := range []struct {

@@ -234,18 +234,18 @@ func (s Settings) Cadence(src Source) time.Duration {
 	switch src {
 	case SourceProbe:
 		if s.ProbeInterval > 0 {
-			return s.ProbeInterval
+			return Scaled(s.ProbeInterval)
 		}
-		return DefaultProbeInterval
+		return Scaled(DefaultProbeInterval)
 	case SourceGateway:
 		return GatewayStatusInterval
 	case SourceAccessLog:
 		return AccessLogInterval
 	case SourceEdge:
 		if s.EdgePollInterval > 0 {
-			return s.EdgePollInterval
+			return Scaled(s.EdgePollInterval)
 		}
-		return EdgeAskedCadence
+		return Scaled(EdgeAskedCadence)
 	}
 	return 0
 }

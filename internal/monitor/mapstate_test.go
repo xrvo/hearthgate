@@ -51,6 +51,7 @@ func TestMapScenarioNames(t *testing.T) {
 }
 
 func TestMapHealthy(t *testing.T) {
+	skipTestTiming(t)
 	m := scenarioMap(t, "healthy", mapNow)
 	if m.Broken != nil || m.Warning != nil || m.Stalled || m.Waiting {
 		t.Fatalf("healthy: broken %+v warning %+v stalled %v waiting %v", m.Broken, m.Warning, m.Stalled, m.Waiting)
@@ -90,6 +91,7 @@ func TestMapHealthy(t *testing.T) {
 }
 
 func TestMapScenarios(t *testing.T) {
+	skipTestTiming(t)
 	cfg := monitor.MapScenarioConfig()
 	for _, tc := range []struct {
 		name      string
