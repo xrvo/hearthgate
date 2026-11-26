@@ -64,7 +64,7 @@ the probe method posts to /hostname/method. */}}
 <span class="hopmark">{{template "map-icon" .State}}</span>
 <span class="hl">{{.Label}}</span>
 <span class="small hsub">{{.Sub}}</span>
-{{- if .Hints}}<ul class="hints small ink2">{{range .Hints}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{- if .Hints}}<ul class="hints small ink2">{{range .Hints}}<li>{{template "hint-text" .}}</li>{{end}}</ul>{{end}}
 </li>
 {{- end}}
 </ol>

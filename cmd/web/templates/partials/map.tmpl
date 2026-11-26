@@ -86,7 +86,7 @@ with ctl check's hint. Data: monitor.MapNotice. */}}
 {{define "map-notice"}}<div class="note {{if eq .State "bad"}}bad{{else}}warn{{end}} map-notice" role="status">
 {{template "map-icon" .State}}
 <p><strong>{{.Where}} {{if eq .State "bad"}}is the first broken hop{{else}}needs a look{{end}}.</strong> {{.Message}}
-{{- with .Hint}}<br><span class="ink2">Try this: {{.}}</span>{{end}}</p>
+{{- with .Hint}}<br><span class="ink2">Try this: {{template "hint-text" .}}</span>{{end}}</p>
 </div>{{end}}
 
 {{/* map-icon: a status's icon and, for screen readers, its word. Data:
@@ -97,3 +97,6 @@ monitor.MapStatus. */}}
 {{- else if eq . "bad"}}<circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>
 {{- else if eq . "off"}}<path d="M3.5 8h9"/>
 {{- else}}<circle cx="8" cy="8" r="6.5" stroke-dasharray="2 2"/>{{end}}</svg><span class="sr">{{.Word}}: </span>{{end}}
+
+{{/* hint-text: a check hint, its backticked commands as <code>. Data: string. */}}
+{{define "hint-text"}}{{range hintParts .}}{{if .Code}}<code>{{.Text}}</code>{{else}}{{.Text}}{{end}}{{end}}{{end}}

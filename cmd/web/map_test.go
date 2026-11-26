@@ -36,6 +36,7 @@ func TestMapPartialScenarios(t *testing.T) {
 		},
 		"tunnel-down": {
 			"The tunnel is the first broken hop.", "Try this: if the home stack is not running",
+			"<code>docker compose ps</code>",
 			`class="link s-bad status-critical first"`, `class="xm"`, "tunnel down",
 		},
 		"app-down": {
