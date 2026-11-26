@@ -335,7 +335,7 @@ func TestSecurityHeaders(t *testing.T) {
 		t.Helper()
 		for k, v := range map[string]string{
 			"Content-Security-Policy":   want,
-			"Strict-Transport-Security": "max-age=31536000",
+			"Strict-Transport-Security": "", // self-signed: see Startup.OwnCert
 			"X-Content-Type-Options":    "nosniff",
 			"Referrer-Policy":           "no-referrer",
 			"Cache-Control":             "no-store",
@@ -359,6 +359,10 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	if ct := h.get("/static/app.css", "").Header().Get("Content-Type"); ct != "text/css; charset=utf-8" {
 		t.Errorf("app.css type %q", ct)
+	}
+	h.s.hsts = true // the user's own certificate
+	if v := h.get("/claim", "").Header().Get("Strict-Transport-Security"); v != "max-age=31536000" {
+		t.Errorf("own certificate: Strict-Transport-Security = %q", v)
 	}
 }
 

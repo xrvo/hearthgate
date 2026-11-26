@@ -54,7 +54,11 @@ type Startup struct {
 	// Fingerprint is the SHA-256 fingerprint of the UI's certificate, as
 	// printed in the log (colon-separated hex), for display.
 	Fingerprint string
-	Version     string
+	// OwnCert is set when the certificate is the user's own, not the
+	// self-signed one the UI makes. Only then is HSTS sent: a browser that
+	// trusted the self-signed one couldn't click past its renewal.
+	OwnCert bool
+	Version string
 	// Log is where the server writes its log lines (docker compose logs).
 	Log io.Writer
 }
@@ -164,7 +168,7 @@ func serve(ctx context.Context, o options) int {
 	}
 	ui, err := build(Startup{
 		Context: stopping, Dir: o.dir, State: state, Code: code,
-		Fingerprint: fp, Version: version, Log: o.errw,
+		Fingerprint: fp, OwnCert: !madeByWeb(cert.Leaf), Version: version, Log: o.errw,
 	})
 	if err != nil {
 		return fail(err)
