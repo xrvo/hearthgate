@@ -75,6 +75,9 @@ type Config struct {
 	TLSCA    string
 	TLSEmail string
 
+	// Traffic turns on Caddy's filtered access log (monitoring.traffic).
+	Traffic bool
+
 	TunnelSubnet netip.Prefix
 	EdgeIP       netip.Addr // edge end of the tunnel
 	HomeIP       netip.Addr // home end of the tunnel
@@ -109,6 +112,9 @@ type rawConfig struct {
 		CA    string `yaml:"ca"`
 		Email string `yaml:"email"`
 	} `yaml:"tls"`
+	Monitoring struct {
+		Traffic bool `yaml:"traffic"`
+	} `yaml:"monitoring"`
 	Tunnel struct {
 		Subnet string `yaml:"subnet"`
 	} `yaml:"tunnel"`
@@ -182,6 +188,7 @@ func Parse(data []byte) (*Config, error) {
 		HTTPPort:      orDefault(raw.Edge.HTTPPort, DefaultHTTPPort),
 		TLSCA:         raw.TLS.CA,
 		TLSEmail:      raw.TLS.Email,
+		Traffic:       raw.Monitoring.Traffic,
 	}
 	if c.EdgeDir == "" {
 		c.EdgeDir = DefaultEdgeDir

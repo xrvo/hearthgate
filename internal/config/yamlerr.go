@@ -15,7 +15,7 @@ import (
 var settings = []string{
 	"edge", "address", "ssh", "ssh_port", "dir", "wireguard_port", "https_port", "http_port",
 	"publish", "agents", "target", "listen", "tls", "ca", "email",
-	"tunnel", "subnet", "networks", "dmz", "mgmt",
+	"monitoring", "traffic", "tunnel", "subnet", "networks", "dmz", "mgmt",
 }
 
 var (
@@ -57,6 +57,8 @@ func friendly(msg string) string {
 		switch {
 		case m[4] == "int":
 			want = "a number"
+		case m[4] == "bool":
+			want = "true or false"
 		case m[4] == "string":
 			want = "a single value"
 		default:
