@@ -99,6 +99,17 @@ services:
         restart: true
     labels:
       io.hearthgate.config-hash: "{{.EdgeHash}}"
+    # nginx starts as root, hands its cache directories to its worker user
+    # (CHOWN) and runs the workers as that user (SETUID, SETGID); it binds 443,
+    # 80 and the agent ports (NET_BIND_SERVICE). Nothing else, and nothing
+    # writable but memory.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, NET_BIND_SERVICE, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp                        # nginx's pid file
+      - /var/cache/nginx            # the http block's temporary files
     volumes:
       - ./proxy:/etc/hearthgate:ro
       - tunnel-boot:/run/hearthgate-boot:ro

@@ -200,6 +200,19 @@ expect "the home tunnel has NET_ADMIN (the check below works)" home exec -T gate
 refuse "caddy has no NET_ADMIN, so cannot change the home firewall" home exec -T caddy sh -c "$net_admin"
 refuse "the home stream proxy has no NET_ADMIN, so cannot change the home firewall" home exec -T stream sh -c "$net_admin"
 refuse "the edge proxy has no NET_ADMIN, so cannot change the edge firewall" edge exec -T proxy sh -c "$net_admin"
+# E2: the proxies drop every capability but the few they need, and cannot write
+# to their own root file system. (Serving is checked throughout this script.)
+inspect_is() { docker inspect -f "$2" "$1" | grep -qxF -- "$3"; }
+for p in "home caddy" "home stream" "edge proxy"; do
+	read -r side svc <<<"$p"
+	cid=$("$side" ps -q "$svc")
+	expect "$p drops all capabilities" inspect_is "$cid" '{{json .HostConfig.CapDrop}}' '["ALL"]'
+	expect "$p has a read-only root file system" inspect_is "$cid" '{{.HostConfig.ReadonlyRootfs}}' true
+	expect "$p cannot gain privileges" inspect_is "$cid" '{{json .HostConfig.SecurityOpt}}' '["no-new-privileges:true"]'
+	expect "$p can write to its tmpfs (so the next check means it)" "$side" exec -T "$svc" sh -c 'echo x >/tmp/probe'
+	refuse "$p cannot write to its root file system" "$side" exec -T "$svc" sh -c 'echo x >/etc/hearthgate-probe'
+	expect "$p is running" inspect_is "$cid" '{{.State.Running}}' true
+done
 # Since H2 the tunnel's files are data (wg0.conf, firewall.rules, agent-ports)
 # mounted read-only at /etc/hearthgate; the gateway's own watcher loads the
 # default-deny firewall before the tunnel. There is no firewall.sh to run.
@@ -749,7 +762,8 @@ for _ in $(seq 1 100); do
 	sleep 3
 done
 if [ "$gone" = 1 ]; then pass "after removing and applying, the hostname and the agent port are gone"; else fail "after removing and applying, the hostname and the agent port are gone"; fi
-if fetch | grep -q "^Hostname:"; then pass "the original hostname still works after the removal"; else fail "the original hostname still works after the removal"; edge_diag; fi
+back=0; for _ in $(seq 1 30); do if fetch | grep -q "^Hostname:"; then back=1; break; fi; sleep 2; done   # the edge was just recreated: the tunnel needs a moment to hand-shake with home
+if [ "$back" = 1 ]; then pass "the original hostname still works after the removal"; else fail "the original hostname still works after the removal"; edge_diag; fi
 echo "skipped: the dmz warning (Docker Desktop: the UI's port does not answer on the dmz address)"
 
 rm -f "$JAR"

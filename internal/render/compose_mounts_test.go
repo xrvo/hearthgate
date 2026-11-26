@@ -161,3 +161,50 @@ func TestWebUIServiceIsHardened(t *testing.T) {
 		t.Errorf("ctl must set its own entrypoint, since the image starts the web UI: %v", c.Services["ctl"].Entry)
 	}
 }
+
+// The proxies share a tunnel's network, not its privileges: each drops every
+// capability but the few its program needs, is read-only apart from memory and
+// its volumes, and cannot gain privileges. (E2.)
+func TestProxiesAreHardened(t *testing.T) {
+	files, _ := mustRender(t, "edge: {address: 203.0.113.5}\npublish: {a.example.com: app:80}\n")
+	type hardened struct {
+		CapAdd   []string `yaml:"cap_add"`
+		CapDrop  []string `yaml:"cap_drop"`
+		SecOpt   []string `yaml:"security_opt"`
+		ReadOnly bool     `yaml:"read_only"`
+		Tmpfs    []string `yaml:"tmpfs"`
+	}
+	read := func(t *testing.T, text, svc string) hardened {
+		var f struct {
+			Services map[string]hardened `yaml:"services"`
+		}
+		if err := yaml.Unmarshal([]byte(text), &f); err != nil {
+			t.Fatal(err)
+		}
+		return f.Services[svc]
+	}
+	home, err := os.ReadFile("../../docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, text, svc string
+		add, tmpfs      []string
+	}{
+		{"home caddy", string(home), "caddy", []string{"NET_BIND_SERVICE"}, []string{"/tmp", "/config"}},
+		{"home stream", string(home), "stream", []string{"NET_BIND_SERVICE", "SETUID", "SETGID"}, []string{"/tmp"}},
+		{"edge proxy", content(t, files, EdgeDir+"docker-compose.yml"), "proxy", []string{"CHOWN", "NET_BIND_SERVICE", "SETGID", "SETUID"}, []string{"/tmp", "/var/cache/nginx"}},
+	}
+	for _, tc := range cases {
+		s := read(t, tc.text, tc.svc)
+		if !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.CapAdd, tc.add) {
+			t.Errorf("%s capabilities: drop %v, add %v; want drop [ALL], add %v", tc.name, s.CapDrop, s.CapAdd, tc.add)
+		}
+		if !slices.Equal(s.SecOpt, []string{"no-new-privileges:true"}) {
+			t.Errorf("%s security_opt = %v", tc.name, s.SecOpt)
+		}
+		if !s.ReadOnly || !slices.Equal(s.Tmpfs, tc.tmpfs) {
+			t.Errorf("%s: read_only %v, tmpfs %v; want true, %v", tc.name, s.ReadOnly, s.Tmpfs, tc.tmpfs)
+		}
+	}
+}
