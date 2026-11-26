@@ -1,0 +1,688 @@
+// Ticket P2: the wizard's last step, Install the edge (plan A Decisions 19
+// and 22; plan B § Steps 6 → Wizard).
+//
+// Over SSH ("recommended"): the user names the SSH user, authorises
+// Hearthgate's own deploy key, tests the connection and trusts the host key
+// (P4's functions: edge_ssh.go), then "Install the edge" turns edge.ssh on and
+// pushes the files, a P1 operation. Or by hand: the files, the commands and a
+// download, as on the Edge page. There is no "I've installed it" button on
+// either path: the page watches from home, through the sampler, for the edge
+// answering on 443, then the tunnel's handshake read at home, then the
+// hostname's certificate, and moves on by itself.
+//
+// While the page is open (and for a while after) a goroutine kicks the
+// sampler's probe and gateway sources every few seconds, so the answers come
+// as soon as they can, not on the 60 s cadence.
+package main
+
+import (
+	"context"
+	"errors"
+	"html/template"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+)
+
+const (
+	// wizKickEvery is how often the watch asks the sampler for fresh
+	// probe and gateway samples (the sampler holds each to one run per 5 s).
+	wizKickEvery = 5 * time.Second
+	// wizWatchWindow is how long the watch keeps kicking after the install
+	// step was opened, or "Keep watching" pressed.
+	wizWatchWindow = 15 * time.Minute
+	// wizTunnelGrace is how long the edge may answer without home having
+	// connected before the page says the path from home is the problem.
+	wizTunnelGrace = 2 * time.Minute
+	// wizCertGrace is how long the tunnel may be up without the hostname
+	// answering with a certificate.
+	wizCertGrace = 3 * time.Minute
+)
+
+// markedByWatch is edge-copied.json's "by" for files the wizard saw working
+// after a manual install.
+const markedByWatch = "watch"
+
+// ---------------------------------------------------------------------------
+// What the install step shows
+
+// wizInstall is the install step's part of the page.
+type wizInstall struct {
+	How string // "ssh" or "manual"
+	// Gen is where Generate stands: "running", "failed" or "done". GenText
+	// says why it failed; GenFresh is set when the page was opened while it
+	// ran, so that "done" can offer to continue.
+	Gen, GenText string
+	GenFresh     bool
+
+	Address   string
+	HTTPSPort int
+	WGPort    int
+	Dir       string
+	SSHPort   int
+	DirErrs   []string
+	PortErrs  []string
+	Busy      bool
+
+	User   string
+	SSH    *setupView // P4's setup state, for this config
+	SSHOn  bool
+	Target string // edge.ssh, when on
+
+	Cmds  edgeCommands
+	Files []edgeFile
+
+	Watch wizWatch
+}
+
+// wizWatch is the checklist and what it adds up to.
+type wizWatch struct {
+	Items  []wizItem
+	Done   bool
+	Failed bool
+	Hints  []string
+	Body   string // what "Hearthgate is running" says
+	Host   string
+}
+
+// wizItem is one line of the checklist. State is ok, warn, run, wait or fail.
+type wizItem struct{ ID, Label, Sub, State string }
+
+// wizardInstallPage builds the install step for the page and for its live
+// regions. It returns an error when there is nothing to install: the wizard
+// is closed, or still at the draft.
+func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, error) {
+	ph, err := s.wizardPhase()
+	if err != nil {
+		return nil, err
+	}
+	if ph != phaseInstall && ph != phaseGenerate {
+		return nil, errWizardClosed
+	}
+	f, err := s.configEdit().load()
+	if err != nil {
+		return nil, err
+	}
+	if f.Cfg == nil {
+		return nil, errors.New("hearthgate.yml doesn't parse: " + errText(f.Err))
+	}
+	cfg := f.Cfg
+	if how != "manual" {
+		how = "ssh"
+	}
+	in := &wizInstall{
+		How: how, GenFresh: gen, Address: cfg.EdgeAddress, HTTPSPort: cfg.HTTPSPort, WGPort: cfg.WireGuardPort,
+		Dir: cfg.EdgeDir, SSHPort: cfg.SSHPort, Busy: s.ops.running(),
+		SSHOn: cfg.SSH != "", Target: cfg.SSH, Cmds: manualCommands(cfg), Files: edgeFiles,
+	}
+	pg := &wizPage{
+		CSRF: csrf, Phase: "install", Step: "install", Steps: wizStepViews(stepInstall, false), File: f, Install: in,
+		MapFoot: "Both WireGuard keys were made at home. The edge’s key travels inside its bundle; home’s never leaves this server. The edge never receives your hostnames or this config.",
+	}
+	switch {
+	case ph == phaseInstall:
+		in.Gen = "done"
+	case s.ops.lastGenerate().Running:
+		in.Gen = "running"
+	default:
+		in.Gen, in.GenText = "failed", s.ops.lastGenerate().Text
+	}
+	if ph == phaseInstall {
+		in.Watch = s.wizard().watch(cfg, how == "ssh")
+		q := url.Values{"setup": {"1"}}
+		if user != "" {
+			q.Set("user", user)
+		}
+		in.SSH = s.setupView(cfg, q)
+		in.User = in.SSH.User
+		if in.User == "" {
+			in.User = strings.TrimSpace(user)
+		}
+		if in.User == "" {
+			in.User = "ubuntu"
+		}
+	}
+	pg.Map = s.wizardMap(cfg)
+	return pg, nil
+}
+
+var errWizardClosed = errors.New("the setup isn't open")
+
+func errText(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	return err.Error()
+}
+
+// renderWizardInstall writes the install step (or Generate's retry page).
+func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, status int, ph wizPhase, csrf, how, user string, note *wizNote, errs fieldErrors) {
+	gen := ph == phaseGenerate
+	pg, err := s.wizardInstallPage(csrf, how, user, gen)
+	if err != nil {
+		s.log.Printf("setup: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "The setup can't show this step", sentence(err.Error()))
+		return
+	}
+	pg.Note, pg.Errs = note, errs
+	if pg.Install.Gen == "done" && !pg.Install.Watch.Done {
+		s.wizard().ensureWatch() // it only watches while someone looks
+	}
+	pg.Install.DirErrs = errs.For("edge.dir")
+	pg.Install.PortErrs = errs.For("edge.ssh_port")
+	pg.Top = errs.Except("edge.dir", "edge.ssh_port")
+	s.renderWizard(w, r, status, pg, s.liveOn("setup", map[string]string{"how": pg.Install.How, "gen": genParam(gen)}))
+}
+
+func genParam(gen bool) string {
+	if gen {
+		return "1"
+	}
+	return ""
+}
+
+// wizardPartial renders one of the page's named templates to HTML.
+func (s *server) wizardPartial(name string, data any) (template.HTML, error) {
+	t := s.pages["wizard/index"]
+	if t == nil {
+		return "", errors.New("no wizard templates")
+	}
+	var b strings.Builder
+	if err := t.ExecuteTemplate(&b, name, data); err != nil {
+		return "", err
+	}
+	return template.HTML(b.String()), nil
+}
+
+// wizardLiveView is the install step's live view: the Generate status, the
+// SSH state, the checklist and the map, each following what changes.
+func wizardLiveView() view.View[*server] {
+	store := monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge
+	region := func(id, tmpl string, on view.Topic) view.Region[*server] {
+		return view.Region[*server]{ID: id, On: on,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				pg, err := s.wizardInstallPage(in.CSRF, in.Params["how"], "", in.Params["gen"] == "1")
+				if err != nil {
+					return "", nil // closed: nothing to show
+				}
+				return s.wizardPartial(tmpl, pg)
+			}}
+	}
+	return view.View[*server]{Name: "setup", Params: []string{"how", "gen"}, Regions: []view.Region[*server]{
+		region("setup-status", "wizard-status", view.TopicProgress|view.TopicPending),
+		region("setup-ssh", "wizard-ssh", view.TopicProgress|view.TopicPending),
+		region("setup-watch", "wizard-watch", store|view.TopicProgress),
+		region("setup-map", "wizard-map", store|view.TopicProgress),
+	}}
+}
+
+// generateNote is how the last Generate operation stands.
+type generateNote struct {
+	Running bool
+	Text    string
+}
+
+// lastGenerate reports the current operation when it is Generate.
+func (o *opsState) lastGenerate() generateNote {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cur == nil || o.cur.Kind != "generate" {
+		return generateNote{}
+	}
+	return generateNote{Running: o.cur.Ended.IsZero(), Text: o.cur.Result.Text}
+}
+
+// ---------------------------------------------------------------------------
+// The SSH path
+
+// wizardInstallRedirect is the install step with its query.
+func wizardInstallRedirect(how string, extra ...string) string {
+	q := url.Values{"step": {"install"}}
+	if how != "" {
+		q.Set("how", how)
+	}
+	for i := 0; i+1 < len(extra); i += 2 {
+		q.Set(extra[i], extra[i+1])
+	}
+	return "/setup?" + q.Encode()
+}
+
+// setupSSHKey makes Hearthgate's own SSH key, which the user then authorises
+// on the VPS.
+func (s *server) setupSSHKey(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	if _, err := s.ensureDeployKey(); err != nil {
+		s.log.Printf("setup: making the deploy key: %v", err)
+		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "key"), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, wizardInstallRedirect("ssh"), http.StatusSeeOther)
+}
+
+// setupSSHTest saves the Advanced fields, then tests the connection as the
+// user named: P4's test, an operation against a copy of known_hosts.
+func (s *server) setupSSHTest(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	f, err := s.wizardSaveOptions(r)
+	if !s.wizardOptionsDone(w, r, f, err) {
+		return
+	}
+	user := strings.TrimSpace(r.PostFormValue("user"))
+	cand, err := s.candidate(user)
+	if err != nil || cand.SSH == "" {
+		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "bad-user", "user", user), http.StatusSeeOther)
+		return
+	}
+	if _, err := s.ensureDeployKey(); err != nil {
+		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "key"), http.StatusSeeOther)
+		return
+	}
+	s.startEdgeOpTo(w, r, s.sshTestSpec(cand), wizardInstallRedirect("ssh", "user", user))
+}
+
+// setupSSHTrust saves the host key the test saw ("It matches: trust it").
+func (s *server) setupSSHTrust(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	switch err := s.trustTest(); {
+	case errors.Is(err, errNoPassedTest):
+		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "test-first"), http.StatusSeeOther)
+	case err != nil:
+		s.log.Printf("setup: saving the host key: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")
+	default:
+		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "trusted"), http.StatusSeeOther)
+	}
+}
+
+// setupSSHCancel forgets the test ("It doesn't match"): nothing was saved.
+func (s *server) setupSSHCancel(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	s.edge().setTest(nil)
+	http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "mismatch"), http.StatusSeeOther)
+}
+
+// setupSSHDeploy turns SSH access on, only after a passed and trusted test of
+// this very target (as P4's "Turn on SSH access"), and installs the edge
+// files as P4's "Install the edge files" does.
+func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	cfg, err := readConfig(s.dir)
+	if err != nil {
+		s.message(w, r, http.StatusConflict, "Nothing was installed", edgeConfigError(err))
+		return
+	}
+	es := s.edge()
+	if cfg.SSH == "" {
+		t := es.getTest()
+		if !t.ready(cfg, s.now()) {
+			http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "test-first"), http.StatusSeeOther)
+			return
+		}
+		if err := s.setEdgeSSH(t.Target); err != nil {
+			s.log.Printf("setup: writing edge.ssh: %v", err)
+			s.message(w, r, http.StatusInternalServerError, "SSH access is still off", sentence("hearthgate.yml couldn't be written: "+err.Error()))
+			return
+		}
+		es.setTest(nil)
+	}
+	s.wizard().ensureWatch()
+	s.startEdgeOpTo(w, r, s.pushSpec(false), wizardInstallRedirect("ssh"))
+}
+
+// setupWatch is "Keep watching": the watch starts over.
+func (s *server) setupWatch(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	wz := s.wizard()
+	wz.mu.Lock()
+	wz.edgeSince, wz.tunnelSince = time.Time{}, time.Time{}
+	wz.mu.Unlock()
+	wz.ensureWatch()
+	how := "ssh"
+	if r.PostFormValue("how") == "manual" {
+		how = "manual"
+	}
+	http.Redirect(w, r, wizardInstallRedirect(how), http.StatusSeeOther)
+}
+
+// ---------------------------------------------------------------------------
+// Watching for the edge
+
+// wizInstallState is the install operation as the checklist last saw it.
+type wizInstallState struct {
+	Seen, Running, OK bool
+	Text              string
+}
+
+// installState reads the current operation when it is the edge install, and
+// remembers how it ended, so a later operation doesn't erase it. The caller
+// holds wz.mu.
+func (wz *wizard) installState(o *opsState) wizInstallState {
+	o.mu.Lock()
+	cur := o.cur
+	var st wizInstallState
+	if cur != nil && cur.Kind == "edge-push" {
+		st = wizInstallState{Seen: true, Running: cur.Ended.IsZero(), OK: cur.OK, Text: cur.Result.Text}
+	}
+	o.mu.Unlock()
+	if st.Seen {
+		wz.install = st
+	}
+	return wz.install
+}
+
+// watchInput is everything the checklist is made from.
+type watchInput struct {
+	Cfg  *config.Config
+	Host string
+	SSH  bool
+	Now  time.Time
+
+	Install wizInstallState
+	Probe   monitor.ProbeSample
+	HasPro  bool // a fresh probe of Host
+	GW      monitor.GatewaySample
+	HasGW   bool // a fresh status file reading
+
+	// EdgeSince and TunnelSince: when the edge was first seen answering and
+	// the tunnel first seen up; zero while they aren't.
+	EdgeSince, TunnelSince time.Time
+}
+
+// edgeAnswers reports whether the probe reached the edge's public port: it
+// passed, connected, or got as far as a later hop.
+func edgeAnswers(p monitor.ProbeSample) bool {
+	if p.Up || p.Connect > 0 {
+		return true
+	}
+	f := p.Finding
+	return f != nil && f.Hop != project.HopNone && f.Hop != project.HopDNS && f.Hop != project.HopEdge
+}
+
+// tunnelUp reports whether home has a handshake with the edge no older than
+// project.MaxHandshakeAge, as the gateway's status file says.
+func tunnelUp(g monitor.GatewaySample, now time.Time) bool {
+	if !g.WG0Up || !g.HasHandshake {
+		return false
+	}
+	return g.HandshakeAge+max(0, now.Sub(g.Written)) <= project.MaxHandshakeAge
+}
+
+// certAnswers reports whether the probe saw the hostname answer with a
+// certificate.
+func certAnswers(p monitor.ProbeSample) bool {
+	if p.CertExpiry.IsZero() {
+		return false
+	}
+	f := p.Finding
+	return f == nil || f.Hop != project.HopCertificate || f.Status != project.StatusFail
+}
+
+// watchItems is the checklist: the install (SSH path), then the three
+// things home can see, each waiting for the one before.
+func watchItems(in watchInput) []wizItem {
+	cfg := in.Cfg
+	var items []wizItem
+	if in.SSH {
+		it := wizItem{ID: "install", Label: "Install the edge and start it", State: "wait", Sub: "press Install the edge once the connection works"}
+		switch st := in.Install; {
+		case st.Running:
+			it.State, it.Sub = "run", "copying the four files to ~/"+cfg.EdgeDir+" and starting the containers"
+		case st.Seen && st.OK:
+			it.State, it.Sub = "ok", "tunnel and proxy containers started"
+		case st.Seen:
+			it.State, it.Sub = "fail", st.Text
+		}
+		items = append(items, it)
+	}
+
+	prevDone := true
+	add := func(it wizItem) {
+		if !prevDone && it.State != "ok" && it.State != "warn" {
+			it.State, it.Sub = "wait", "after the step above"
+		}
+		items = append(items, it)
+		prevDone = it.State == "ok" || it.State == "warn"
+	}
+
+	// 1. The edge answers.
+	edge := wizItem{ID: "edge", Label: "The edge answers on " + net.JoinHostPort(cfg.EdgeAddress, strconv.Itoa(cfg.HTTPSPort)), State: "run"}
+	switch {
+	case in.HasPro && edgeAnswers(in.Probe):
+		edge.State, edge.Sub = "ok", "answered, probed from home"
+		if c := in.Probe.Connect; c > 0 {
+			edge.Sub = "answered in " + strconv.Itoa(max(1, int(c.Milliseconds()))) + " ms, probed from home"
+		}
+	case !in.HasPro:
+		edge.Sub = "waiting for the first probe from home"
+	case in.SSH:
+		edge.Sub = "probing from home"
+	default:
+		edge.Sub = "watching from home: nothing answers yet"
+	}
+	add(edge)
+
+	// 2. Home connects through the tunnel.
+	tun := wizItem{ID: "tunnel", Label: "Home connected through the tunnel", State: "run", Sub: "waiting for the first handshake"}
+	switch {
+	case in.HasGW && tunnelUp(in.GW, in.Now):
+		age := in.GW.HandshakeAge + max(0, in.Now.Sub(in.GW.Written))
+		tun.State, tun.Sub = "ok", "handshake "+span(age)+" ago, read from the home gateway"
+	case !in.HasGW:
+		tun.Sub = "waiting for the home gateway’s status"
+	case !in.EdgeSince.IsZero() && in.Now.Sub(in.EdgeSince) >= wizTunnelGrace:
+		tun.State, tun.Sub = "fail", "no handshake "+span(in.Now.Sub(in.EdgeSince))+" after the edge started answering"
+	}
+	add(tun)
+
+	// 3. The hostname answers with a certificate.
+	host := in.Host
+	if host == "" {
+		host = "the hostname"
+	}
+	cert := wizItem{ID: "cert", Label: host + " answers with a certificate", State: "run", Sub: "the first visit: Caddy is getting one"}
+	switch {
+	case in.HasPro && certAnswers(in.Probe):
+		cert.State = "ok"
+		cert.Sub = certText(cfg.TLSCA, in.Probe.CertExpiry, in.Now)
+	case in.HasPro && cfg.TLSCA != config.CAInternal && (in.Probe.DNS == monitor.DNSElsewhere || in.Probe.DNS == monitor.DNSMissing):
+		cert.State, cert.Sub = "warn", "not yet: Let’s Encrypt needs DNS pointing at "+cfg.EdgeAddress
+	case !in.TunnelSince.IsZero() && in.Now.Sub(in.TunnelSince) >= wizCertGrace:
+		cert.State, cert.Sub = "fail", "no certificate "+span(in.Now.Sub(in.TunnelSince))+" after the tunnel came up"
+		if f := in.Probe.Finding; in.HasPro && f != nil && f.Hop == project.HopCertificate {
+			cert.Sub = f.Message
+		}
+	}
+	add(cert)
+	return items
+}
+
+func certText(ca string, expiry, now time.Time) string {
+	days := int(expiry.Sub(now).Hours() / 24)
+	switch ca {
+	case config.CAInternal:
+		return "self-signed by Caddy’s own certificate authority, expires in " + days2(days)
+	case config.CALetsEncryptStaging:
+		return "issued by Let’s Encrypt staging, expires in " + days2(days)
+	}
+	return "issued by Let’s Encrypt, expires in " + days2(days)
+}
+
+func days2(n int) string {
+	if n == 1 {
+		return "1 day"
+	}
+	return strconv.Itoa(max(0, n)) + " days"
+}
+
+// watch reads the store and works out the checklist for cfg. ssh says
+// whether the user chose the SSH path. It also keeps the times the edge and
+// the tunnel were first seen, which decide when waiting turns into a problem.
+func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
+	s := wz.s
+	now := s.now()
+	in := watchInput{Cfg: cfg, SSH: ssh, Now: now}
+	if len(cfg.Publish) > 0 {
+		in.Host = cfg.Publish[0].Hostname
+	}
+	set := monitor.DefaultSettings()
+	if s.control != nil {
+		set = s.control.Settings()
+	}
+	if s.store != nil {
+		if p, ok := s.store.LatestProbe(in.Host); ok && !monitor.Stale(p.At, now, set.Cadence(monitor.SourceProbe)) {
+			in.Probe, in.HasPro = p, true
+		}
+		if g, ok := s.store.LatestGateway(); ok && !g.Stale && !monitor.Stale(g.Written, now, set.Cadence(monitor.SourceGateway)) {
+			in.GW, in.HasGW = g, true
+		}
+	}
+	edgeOK := in.HasPro && edgeAnswers(in.Probe)
+	tunOK := in.HasGW && tunnelUp(in.GW, now)
+
+	wz.mu.Lock()
+	if !edgeOK {
+		wz.edgeSince = time.Time{}
+	} else if wz.edgeSince.IsZero() {
+		wz.edgeSince = now
+	}
+	if !tunOK {
+		wz.tunnelSince = time.Time{}
+	} else if wz.tunnelSince.IsZero() {
+		wz.tunnelSince = now
+	}
+	in.EdgeSince, in.TunnelSince = wz.edgeSince, wz.tunnelSince
+	in.Install = wz.installState(s.ops)
+	wz.mu.Unlock()
+
+	items := watchItems(in)
+	out := wizWatch{Items: items, Host: in.Host}
+	last := items[len(items)-3:] // edge, tunnel, certificate
+	out.Done = true
+	certWarn := false
+	for _, it := range last {
+		if it.State != "ok" && it.State != "warn" {
+			out.Done = false
+		}
+		if it.State == "fail" && it.ID == "tunnel" {
+			out.Failed = true
+		}
+		certWarn = certWarn || (it.ID == "cert" && it.State == "warn")
+	}
+	if out.Failed {
+		out.Hints = project.TunnelHints(cfg)
+	}
+	if out.Done {
+		out.Body = in.Host + " is published through " + cfg.EdgeAddress + ". "
+		if certWarn {
+			out.Body += "Its certificate comes once DNS points at the VPS; the dashboard will show when. "
+		}
+		out.Body += "From here on, the dashboard shows the path, the tunnel and every hostname live."
+	}
+	return out
+}
+
+// kick asks the sampler for fresh probe and gateway samples.
+func (wz *wizard) kick() {
+	if c := wz.s.control; c != nil {
+		c.Kick(monitor.SourceProbe)
+		c.Kick(monitor.SourceGateway)
+	}
+}
+
+// ensureWatch starts the watch if it isn't running, and extends it. It
+// kicks the sampler every kickEvery until the checklist is done, the wizard
+// closes, the window passes or the server stops.
+func (wz *wizard) ensureWatch() {
+	wz.mu.Lock()
+	defer wz.mu.Unlock()
+	wz.watchUntil = wz.s.now().Add(wizWatchWindow)
+	if wz.watching {
+		return
+	}
+	wz.watching = true
+	go wz.watchLoop(wz.kickEvery)
+}
+
+func (wz *wizard) watchLoop(every time.Duration) {
+	defer func() {
+		wz.mu.Lock()
+		wz.watching = false
+		wz.mu.Unlock()
+	}()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for wz.keepWatching() {
+		wz.kick()
+		select {
+		case <-wz.s.ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// keepWatching reports whether the watch goes on, and notices when the
+// checklist is done.
+func (wz *wizard) keepWatching() bool {
+	s := wz.s
+	wz.mu.Lock()
+	until := wz.watchUntil
+	wz.mu.Unlock()
+	if !s.now().Before(until) || s.ctx.Err() != nil || !s.wizardMarked() {
+		return false
+	}
+	cfg, err := readConfig(s.dir)
+	if err != nil {
+		return false
+	}
+	if w := wz.watch(cfg, cfg.SSH != ""); w.Done {
+		wz.settle()
+		return false
+	}
+	return true
+}
+
+// settle marks the edge files as on the VPS once the checklist is done after
+// a manual install: home saw them work. With SSH, the install already did.
+func (wz *wizard) settle() {
+	s := wz.s
+	cfg, err := readConfig(s.dir)
+	if err != nil || cfg.SSH != "" {
+		return
+	}
+	if !wz.watch(cfg, false).Done {
+		return
+	}
+	wz.mu.Lock()
+	again := wz.settled
+	wz.settled = true
+	wz.mu.Unlock()
+	if again {
+		return
+	}
+	if bundle, err := s.readEdgeFiles(); err == nil {
+		if _, err := s.markEdgeCopied(bundle, bundle.Paths(), markedByWatch); err != nil {
+			s.log.Printf("saving %s: %v", fileEdgeCopied, err)
+		}
+	}
+}

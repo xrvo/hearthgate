@@ -576,3 +576,77 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .gline { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .edge-follow { display: flex; flex-direction: column; gap: 8px; }
 .term.follow { max-height: 240px; }
+
+/* ---- P2 ---- the setup wizard (templates/wizard/index.tmpl) */
+
+.eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent-ink); margin-bottom: 6px; }
+.wsteps { display: flex; flex-wrap: wrap; gap: 8px 22px; list-style: none; padding: 0; }
+.wsteps li { display: flex; align-items: center; gap: 10px; }
+.wnum { width: 32px; height: 32px; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center; font-size: 13.5px; font-weight: 700; border: 1px solid var(--line2); background: var(--raised); color: var(--muted); text-decoration: none; flex: none; }
+.wsteps .done .wnum { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.wsteps .cur .wnum { background: var(--accent-wash); border: 2px solid var(--accent); color: var(--accent-ink); }
+.wsteps .wl { font-size: 13.5px; color: var(--ink2); }
+.wsteps .cur .wl { color: var(--ink); font-weight: 650; }
+.wcols { display: flex; flex-wrap: wrap; gap: 22px; align-items: flex-start; }
+.wmain { flex: 1 1 540px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.wmap { flex: 1 1 380px; min-width: 0; padding: 0; }
+.wform { display: flex; flex-direction: column; gap: 18px; }
+.wmain > * + *, .wform > * + * { margin-top: 0; }
+.wtop { border-top: 1px solid var(--line); padding-top: 18px; }
+.wtitle { font-size: 20px; line-height: 1.3; }
+.wgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 14px; margin-top: 14px; }
+.wgrid.wide { grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 16px; margin-top: 0; }
+.wnarrow { max-width: 420px; }
+.wnav { display: flex; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--line); padding-top: 20px; }
+.wnav form { margin: 0; }
+.wnote { display: flex; flex-direction: column; gap: 2px; flex: 1 1 280px; min-width: 0; }
+.wdns, .wtraffic { align-items: center; flex-wrap: wrap; }
+.wcol { flex-direction: column; align-items: stretch; gap: 10px; }
+.wsnip { display: flex; flex-direction: column; gap: 8px; }
+.wlist { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.wcheck { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-weight: 600; }
+.wcheck input { width: 20px; height: 20px; accent-color: var(--accent); }
+.wfield { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.wfield legend { font-size: 13.5px; font-weight: 600; padding: 0; margin-bottom: 8px; }
+.wchoose { display: flex; flex-direction: column; gap: 10px; }
+.radio { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; color: var(--ink); text-decoration: none; }
+.radio input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+.radio.on, .radio:has(input:checked) { border: 2px solid var(--accent); padding: 13px; background: var(--accent-wash); }
+.rtext { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-weight: 550; }
+.term.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wrap { overflow-wrap: anywhere; }
+.cps { list-style: none; padding: 0; display: flex; flex-direction: column; }
+.cp { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
+.cp:first-child { border-top: 0; }
+.cp .sb { width: 26px; height: 26px; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center; flex: none; background: var(--sunk); color: var(--muted); border: 1px solid var(--line2); }
+.cp.ok .sb { background: var(--good-wash); color: var(--good-ink); border-color: var(--good); }
+.cp.warn .sb { background: var(--warn-wash); color: var(--warn-ink); border-color: var(--warn); }
+.cp.run .sb { background: var(--info-wash); color: var(--info-ink); border-color: var(--info); }
+.cp.fail .sb { background: var(--bad-wash); color: var(--bad-ink); border-color: var(--bad); }
+.ctext { display: flex; flex-direction: column; min-width: 0; }
+.cp .cl { font-weight: 600; font-size: 14px; }
+.cp.wait .cl { color: var(--muted); font-weight: 500; }
+.cp .cs { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.cp.fail .cs { color: var(--bad-ink); }
+.cp.warn .cs { color: var(--warn-ink); }
+.wwatch { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 18px; }
+.spin { animation: hgspin 1s linear infinite; }
+@keyframes hgspin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+/* The map is built for the dashboard's full width; beside the steps it stacks,
+   as it does on a phone. */
+.wmap .map-head, .wmap .mapwrap { padding-left: 16px; padding-right: 16px; }
+.wmap .map-notice { margin-left: 16px; margin-right: 16px; }
+#setup-map > .hint { padding: 0 16px 16px; }
+.wmap .map { display: flex; flex-direction: column; align-items: stretch; min-width: 0; row-gap: 0; }
+.wmap .link { height: auto; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0 6px 32px; }
+.wmap .link .ln { left: 20px; right: auto; top: 0; bottom: 0; width: 2px; height: auto; }
+.wmap .link .ln::after { display: none; }
+.wmap .link.s-ok .ln { background: var(--accent); animation: none; }
+.wmap .link.s-warn .ln { background: var(--warn); }
+.wmap .link.s-bad .ln { background: var(--bad); }
+.wmap .link.s-unknown .ln { background: var(--field); }
+.wmap .link .lt, .wmap .link .lb { position: static; text-align: left; justify-content: flex-start; white-space: normal; }
+.wmap .link .xm { position: static; margin: 0; }

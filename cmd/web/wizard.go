@@ -1,0 +1,883 @@
+// Ticket P2: the setup wizard (plan A § Steps 3 and Decisions 19-22, plan B
+// § Steps 6 → Wizard and Decision B4).
+//
+// Five steps: Your VPS, First hostname, Certificates, Review (Generate), then
+// Install the edge. The first four only fill in a draft that lives in memory:
+// nothing is written until Generate, which saves hearthgate.yml through P0's
+// editor (the one save allowed to start from no file), then runs init's
+// core as a P1 operation. The draft's values are checked step by step with
+// P0's own checkDoc, so the messages are config.Parse's, shown by field.
+//
+// Once a config exists the wizard refuses to run (a redirect to /), except to
+// finish the install step of the run that created it: Generate leaves a
+// marker in web-data (wizard-run) that "Open the dashboard" and "Skip for
+// now" remove. The install step watches for the edge by itself: it reads the
+// store's latest probe and gateway samples and kicks the sampler while it
+// waits (wizard_install.go). Beside every step the map (V2) fills in.
+//
+// setupNeeded is the coordinator's hook: GET / redirects here while it is true.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/render"
+	"github.com/xrvo/hearthgate/internal/state"
+)
+
+func init() {
+	addRoute("GET", "/setup", (*server).setupPage)
+	addRoute("POST", "/setup/save", (*server).setupSave)
+	addRoute("POST", "/setup/generate", (*server).setupGenerate)
+	addRoute("POST", "/setup/options", (*server).setupOptions)
+	addRoute("POST", "/setup/ssh/key", (*server).setupSSHKey)
+	addRoute("POST", "/setup/ssh/test", (*server).setupSSHTest)
+	addRoute("POST", "/setup/ssh/trust", (*server).setupSSHTrust)
+	addRoute("POST", "/setup/ssh/cancel", (*server).setupSSHCancel)
+	addRoute("POST", "/setup/ssh/deploy", (*server).setupSSHDeploy)
+	addRoute("POST", "/setup/watch", (*server).setupWatch)
+	addRoute("POST", "/setup/finish", (*server).setupFinish)
+	views.Register(wizardLiveView())
+}
+
+// fileWizardRun, in web-data, marks the run that generated this project: the
+// wizard may finish its install step while it exists.
+const fileWizardRun = "wizard-run"
+
+// setupNeeded reports whether the project has no generated/hearthgate.yml
+// yet, so the wizard has to run. The coordinator's GET / redirects to /setup
+// while it is true. A config that can't be read, or a top-level
+// hearthgate.yml that ctl hasn't moved into generated/, count as a config.
+func (s *server) setupNeeded() bool {
+	f, err := s.configEdit().load()
+	return err == nil && f.Missing()
+}
+
+// ---------------------------------------------------------------------------
+// Steps
+
+type wizStepKey struct{ Key, Label string }
+
+var wizSteps = []wizStepKey{
+	{"vps", "Your VPS"},
+	{"hostname", "First hostname"},
+	{"certificates", "Certificates"},
+	{"review", "Review"},
+	{"install", "Install the edge"},
+}
+
+const (
+	stepVPS = iota
+	stepHostname
+	stepCertificates
+	stepReview
+	stepInstall
+)
+
+func stepIndex(key string) int {
+	for i, s := range wizSteps {
+		if s.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// ---------------------------------------------------------------------------
+// The draft
+
+// wizDraft is what the first four steps collect. Values are kept as typed
+// (trimmed), so a page shows them again; doc turns them into a configDoc.
+type wizDraft struct {
+	Addr, WG, HTTPS, HTTP string
+	Host, Target          string
+	CA                    string
+	CATouched             bool // the user picked an authority: the DNS result no longer decides
+	Email                 string
+	Traffic               bool // B4: on unless the user unticks it
+	DNS                   *wizDNS
+}
+
+func newWizDraft() wizDraft {
+	return wizDraft{
+		WG: strconv.Itoa(config.DefaultWireGuardPort), HTTPS: strconv.Itoa(config.DefaultHTTPSPort),
+		HTTP: strconv.Itoa(config.DefaultHTTPPort), CA: config.CALetsEncrypt, Traffic: true,
+	}
+}
+
+// wizPort is a typed port, 0 (the default) when it isn't one: portErrors
+// reports those.
+func wizPort(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
+func (d *wizDraft) portErrors() fieldErrors {
+	var fe fieldErrors
+	for _, p := range []struct{ raw, key, name string }{
+		{d.WG, "edge.wireguard_port", "The tunnel port"},
+		{d.HTTPS, "edge.https_port", "The HTTPS port"},
+		{d.HTTP, "edge.http_port", "The HTTP port"},
+	} {
+		if raw := strings.TrimSpace(p.raw); raw != "" && wizPort(raw) == 0 {
+			fe.add(p.key, p.name+" has to be a number from 1 to 65535.")
+		}
+	}
+	return fe
+}
+
+// doc is the draft as a configDoc, hostname lower-cased.
+func (d *wizDraft) doc() configDoc {
+	doc := configDoc{
+		EdgeAddress: d.Addr, WireGuardPort: wizPort(d.WG), HTTPSPort: wizPort(d.HTTPS), HTTPPort: wizPort(d.HTTP),
+		TLSCA: d.CA, TLSEmail: d.Email, Traffic: d.Traffic,
+	}
+	if d.Host != "" && d.Target != "" {
+		doc.Publish = []docHost{{strings.ToLower(d.Host), d.Target}}
+	}
+	return doc
+}
+
+// keyStep is the step that shows a config.Parse problem by its key.
+func keyStep(key string) int {
+	switch {
+	case strings.HasPrefix(key, "edge."):
+		return stepVPS
+	case key == "publish" || strings.HasPrefix(key, "publish."):
+		return stepHostname
+	case strings.HasPrefix(key, "tls."):
+		return stepCertificates
+	}
+	return stepReview
+}
+
+// placeholderPublish stands in for a hostname not asked for yet, so the rest
+// of the draft can be checked.
+var placeholderPublish = []docHost{{"example.com", "app:80"}}
+
+// errors returns the problems of steps 0 through upTo, by field.
+func (d *wizDraft) errors(upTo int) fieldErrors {
+	fe := d.portErrors()
+	if d.Addr == "" {
+		fe.add("edge.address", "Enter the VPS’s public IP address or hostname: home connects to it.")
+	}
+	doc := d.doc()
+	if upTo >= stepHostname {
+		if d.Host == "" {
+			fe.add("publish", "Enter the public hostname, such as photos.yourdomain.com.")
+		}
+		if d.Target == "" {
+			fe.add("publish", "Enter the home container and port, such as immich-server:2283.")
+		}
+	}
+	if upTo < stepHostname || d.Host == "" || d.Target == "" {
+		doc.Publish = placeholderPublish
+	}
+	_, _, parse, err := checkDoc(doc)
+	if err != nil {
+		fe.add("", err.Error())
+	}
+	for _, p := range parse {
+		if keyStep(p.Key) <= upTo && !fe.Has(p.Key) {
+			fe = append(fe, p)
+		}
+	}
+	// Only the steps up to upTo.
+	var out fieldErrors
+	for _, e := range fe {
+		if keyStep(e.Key) <= upTo {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// firstIncomplete returns the first step before n whose answers are missing
+// or wrong, or n when they are all fine. The certificate step also needs a
+// DNS result for the hostname as it stands.
+func (d *wizDraft) firstIncomplete(n int) int {
+	for i := 0; i < n && i <= stepCertificates; i++ {
+		if len(d.errors(i)) > 0 {
+			return i
+		}
+	}
+	if n >= stepCertificates && !d.DNS.matches(d.Addr, d.Host) {
+		return stepHostname
+	}
+	return n
+}
+
+// mapConfig is the draft as a config for the map beside the step: what has
+// been answered and is valid shows, the rest stays empty.
+func (d *wizDraft) mapConfig() *config.Config {
+	const placeholderAddr = "192.0.2.1"
+	doc := d.doc()
+	blankAddr, blankPub := false, false
+	if doc.EdgeAddress == "" {
+		doc.EdgeAddress, blankAddr = placeholderAddr, true
+	}
+	if len(doc.Publish) == 0 {
+		doc.Publish, blankPub = placeholderPublish, true
+	}
+	for range 4 {
+		_, cfg, fe, err := checkDoc(doc)
+		if err != nil {
+			break
+		}
+		if len(fe) == 0 {
+			if blankAddr {
+				cfg.EdgeAddress = ""
+			}
+			if blankPub {
+				cfg.Publish = nil
+			}
+			return cfg
+		}
+		for _, e := range fe {
+			switch {
+			case e.Key == "edge.address":
+				doc.EdgeAddress, blankAddr = placeholderAddr, true
+			case strings.HasPrefix(e.Key, "edge."):
+				doc.WireGuardPort, doc.HTTPSPort, doc.HTTPPort = 0, 0, 0
+			case keyStep(e.Key) == stepHostname:
+				doc.Publish, blankPub = placeholderPublish, true
+			case strings.HasPrefix(e.Key, "tls."):
+				doc.TLSCA, doc.TLSEmail = "", ""
+			}
+		}
+	}
+	return &config.Config{HTTPSPort: config.DefaultHTTPSPort, WireGuardPort: config.DefaultWireGuardPort}
+}
+
+// ---------------------------------------------------------------------------
+// The wizard's state on a server
+
+// wizard is the in-memory part of the setup: the draft, the watch for the
+// edge, and what tests replace.
+type wizard struct {
+	s  *server
+	mu sync.Mutex
+	d  wizDraft
+	// lookup resolves names for the DNS check; nil uses the system resolver.
+	lookup project.Lookup
+	// kickEvery is how often the watch asks the sampler for fresh samples.
+	kickEvery time.Duration
+
+	watching   bool
+	watchUntil time.Time
+	// edgeSince and tunnelSince are when the watch first saw the edge
+	// answer and the tunnel come up; zero while it hasn't.
+	edgeSince, tunnelSince time.Time
+	settled                bool            // the edge files were marked after a manual install
+	install                wizInstallState // the edge install operation, as last seen
+}
+
+var wizards sync.Map // *server → *wizard
+
+func (s *server) wizard() *wizard {
+	if v, ok := wizards.Load(s); ok {
+		return v.(*wizard)
+	}
+	v, _ := wizards.LoadOrStore(s, &wizard{s: s, d: newWizDraft(), kickEvery: wizKickEvery})
+	return v.(*wizard)
+}
+
+// ---------------------------------------------------------------------------
+// Which part of the wizard may run
+
+type wizPhase int
+
+const (
+	phaseNone     wizPhase = iota // a config exists and no run of the wizard owns it: refuse
+	phaseDraft                    // no config yet: steps 1 to 4
+	phaseGenerate                 // saved, but the keys or files aren't there: Generate again
+	phaseInstall                  // generated: the install step
+)
+
+func (s *server) wizardMarked() bool {
+	_, err := s.state.Stat(fileWizardRun)
+	return err == nil
+}
+
+// wizardPhase says which part of the wizard may run now.
+func (s *server) wizardPhase() (wizPhase, error) {
+	f, err := s.configEdit().load()
+	if err != nil {
+		return phaseNone, err
+	}
+	switch {
+	case f.Missing():
+		return phaseDraft, nil
+	case f.ReadOnly(), !s.wizardMarked():
+		return phaseNone, nil
+	}
+	if s.ops.project().HasState() {
+		if _, err := s.readEdgeFiles(); err == nil {
+			return phaseInstall, nil
+		}
+	}
+	return phaseGenerate, nil
+}
+
+// wizardGate returns the phase, or answers the request and returns false: a
+// redirect to / when a config exists that the wizard didn't make.
+func (s *server) wizardGate(w http.ResponseWriter, r *http.Request) (wizPhase, bool) {
+	ph, err := s.wizardPhase()
+	if err != nil {
+		s.log.Printf("setup: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "The setup can't start", sentence("hearthgate.yml can't be read: "+err.Error()))
+		return phaseNone, false
+	}
+	if ph == phaseNone {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return phaseNone, false
+	}
+	return ph, true
+}
+
+// wizardOnly is wizardGate for the handlers of steps 1 to 4: during the
+// install step they go back to the page.
+func (s *server) wizardDraftOnly(w http.ResponseWriter, r *http.Request) bool {
+	ph, ok := s.wizardGate(w, r)
+	if ok && ph != phaseDraft {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return false
+	}
+	return ok
+}
+
+// wizardInstallOnly is wizardGate for the install step's actions.
+func (s *server) wizardInstallOnly(w http.ResponseWriter, r *http.Request) bool {
+	ph, ok := s.wizardGate(w, r)
+	if ok && ph != phaseInstall {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return false
+	}
+	return ok
+}
+
+// ---------------------------------------------------------------------------
+// The page
+
+// wizNote is the line at the top of a page.
+type wizNote struct{ Class, Text string }
+
+var wizMessages = map[string]wizNote{
+	"bad-user":   {"bad", "Enter only the user name, such as ubuntu: the address comes from the first step."},
+	"test-first": {"warn", "Test the connection first, and trust the host key it shows."},
+	"trusted":    {"ok", "The host key is saved in generated/known_hosts."},
+	"mismatch":   {"bad", "Not connected, and nothing was saved. Don’t go on until you know why the keys differ: something may be intercepting the connection to your VPS."},
+	"saved":      {"ok", "Saved."},
+	"key":        {"bad", "Hearthgate couldn’t make its SSH key."},
+}
+
+// wizStepView is one dot of the step list.
+type wizStepView struct {
+	Key, Label, Class, Aria, Href string
+	Num                           int
+	Done                          bool
+}
+
+// wizPage is what templates/wizard/index.tmpl renders, for every step and for
+// the install step's live regions.
+type wizPage struct {
+	CSRF  string
+	Phase string // "draft", "generate" or "install"
+	Step  string
+	Steps []wizStepView
+	Note  *wizNote
+	Errs  fieldErrors
+	Top   []string // problems no field of this step shows
+
+	Addr, WG, HTTPS, HTTP string
+	Host, Target          string
+	PubErrs               []string
+	Container             string
+	DNS                   wizDNSView
+	DNSNote               string
+	CAs                   []wizCAView
+	Email                 string
+	YAML                  string
+	Traffic               bool
+
+	File    *configFile // the form hash, for the install step's saves
+	Install *wizInstall
+
+	Map     monitor.MapState
+	MapFoot string
+}
+
+// wizStepViews lists the steps with cur current: those before it are done,
+// and links back while the draft is still open.
+func wizStepViews(cur int, links bool) []wizStepView {
+	out := make([]wizStepView, len(wizSteps))
+	for i, st := range wizSteps {
+		v := wizStepView{Key: st.Key, Label: st.Label, Num: i + 1, Done: i < cur}
+		state := ""
+		switch {
+		case i < cur:
+			v.Class, state = "done", ", done"
+			if links {
+				v.Href = "/setup?step=" + st.Key
+			}
+		case i == cur:
+			v.Class, state = "cur", ", current"
+		}
+		v.Aria = fmt.Sprintf("Step %d: %s%s", i+1, st.Label, state)
+		out[i] = v
+	}
+	return out
+}
+
+func (s *server) setupPage(w http.ResponseWriter, r *http.Request) {
+	ph, ok := s.wizardGate(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	csrf := mustSession(r).csrf
+	note := wizMessageOf(q.Get("msg"))
+	if ph != phaseDraft {
+		s.renderWizardInstall(w, r, http.StatusOK, ph, csrf, q.Get("how"), q.Get("user"), note, nil)
+		return
+	}
+	n := stepIndex(q.Get("step"))
+	if n < 0 || n > stepReview {
+		n = stepVPS
+	}
+	wz := s.wizard()
+	wz.mu.Lock()
+	if bad := wz.d.firstIncomplete(n); bad != n {
+		wz.mu.Unlock()
+		http.Redirect(w, r, "/setup?step="+wizSteps[bad].Key, http.StatusSeeOther)
+		return
+	}
+	pg := wz.draftPage(csrf, n, nil)
+	wz.mu.Unlock()
+	pg.Note = note
+	s.renderWizard(w, r, http.StatusOK, pg, nil)
+}
+
+func wizMessageOf(key string) *wizNote {
+	if m, ok := wizMessages[key]; ok {
+		return &m
+	}
+	return nil
+}
+
+// renderWizard writes the wizard page. live is the install step's view
+// attributes, nil for the draft steps.
+func (s *server) renderWizard(w http.ResponseWriter, r *http.Request, status int, pg *wizPage, live *liveMain) {
+	s.render(w, r, status, "wizard/index", page{Title: "Set up", Nav: "dashboard", Live: live, Data: pg})
+}
+
+// draftPage builds the page of step n from the draft. The caller holds wz.mu.
+func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
+	d := &wz.d
+	pg := &wizPage{
+		CSRF: csrf, Phase: "draft", Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
+		Addr: d.Addr, WG: d.WG, HTTPS: d.HTTPS, HTTP: d.HTTP, Host: d.Host, Target: d.Target,
+		Email: d.Email, Traffic: d.Traffic, Errs: errs,
+		MapFoot: "Nothing is written until you press Generate on the Review step.",
+	}
+	if c, _, ok := strings.Cut(d.Target, ":"); ok && strings.TrimSpace(c) != "" {
+		pg.Container = strings.TrimSpace(c)
+	}
+	pg.DNS = d.DNS.view(d.Addr, d.Host)
+	if d.DNS.matches(d.Addr, d.Host) && d.DNS.Kind != dnsOK {
+		pg.DNSNote = d.DNS.notReady()
+	}
+	pg.CAs = wizCAViews(d.CA, d.DNS.recommends(d.Addr, d.Host))
+	if n == stepReview {
+		if out, _, fe, err := checkDoc(d.doc()); err == nil && len(fe) == 0 {
+			pg.YAML = string(out)
+		}
+	}
+	for _, e := range errs {
+		switch {
+		case keyStep(e.Key) == stepHostname:
+			pg.PubErrs = append(pg.PubErrs, e.Text)
+		case e.Key == "" || keyStep(e.Key) != n:
+			pg.Top = append(pg.Top, e.Text)
+		}
+	}
+	pg.Map = wz.s.wizardMap(d.mapConfig())
+	return pg
+}
+
+// wizardMap is the V2 map for cfg, from the store's samples.
+func (s *server) wizardMap(cfg *config.Config) monitor.MapState {
+	var r monitor.Reader = nopReader{}
+	if s.store != nil {
+		r = s.store
+	}
+	set := monitor.DefaultSettings()
+	if s.control != nil {
+		set = s.control.Settings()
+	}
+	return monitor.NewMapState(r, monitor.MapInput{Config: cfg, Settings: set, Traffic: cfg.Traffic, Now: s.now()})
+}
+
+// nopReader is a store with nothing in it: before the first sample, and in
+// tests that wire no store.
+type nopReader struct{}
+
+func (nopReader) LatestProbe(string) (monitor.ProbeSample, bool) { return monitor.ProbeSample{}, false }
+func (nopReader) LatestGateway() (monitor.GatewaySample, bool)   { return monitor.GatewaySample{}, false }
+func (nopReader) LatestEdge() (monitor.EdgeSample, bool)         { return monitor.EdgeSample{}, false }
+func (nopReader) Range(monitor.Series, time.Time, time.Time, time.Duration) []monitor.Point {
+	return nil
+}
+func (nopReader) Events(time.Time, time.Time) []monitor.Event { return nil }
+func (nopReader) Watch(ctx context.Context) <-chan monitor.Change {
+	ch := make(chan monitor.Change)
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch
+}
+
+// ---------------------------------------------------------------------------
+// Saving a step
+
+// setupSave takes one step's form. go=next checks the step and moves on,
+// back moves back without checking, check (hostname) looks the name up, and
+// preview (review) shows the file again.
+func (s *server) setupSave(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardDraftOnly(w, r) {
+		return
+	}
+	n := stepIndex(r.PostFormValue("step"))
+	if n < 0 || n > stepReview {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	csrf := mustSession(r).csrf
+	wz := s.wizard()
+	text := func(name string) string { return strings.TrimSpace(r.PostFormValue(name)) }
+
+	wz.mu.Lock()
+	d := &wz.d
+	switch n {
+	case stepVPS:
+		d.Addr, d.WG, d.HTTPS, d.HTTP = text("addr"), text("wg-port"), text("https-port"), text("http-port")
+	case stepHostname:
+		d.Host, d.Target = text("host"), text("target")
+	case stepCertificates:
+		if ca := text("ca"); validCA(ca) {
+			d.CA = ca
+			d.CATouched = ca != d.DNS.recommends(d.Addr, d.Host)
+		}
+		d.Email = text("email")
+	case stepReview:
+		d.Traffic = r.PostFormValue("traffic") == "1"
+	}
+	goTo := func(i int) {
+		wz.mu.Unlock()
+		http.Redirect(w, r, "/setup?step="+wizSteps[i].Key, http.StatusSeeOther)
+	}
+	action := r.PostFormValue("go")
+	if action == "back" && n > 0 {
+		goTo(n - 1)
+		return
+	}
+	if action == "preview" || action == "check" || action == "next" {
+		if fe := d.errors(n); len(fe) > 0 {
+			bad := n
+			for _, e := range fe {
+				bad = min(bad, keyStep(e.Key))
+			}
+			pg := wz.draftPage(csrf, bad, fe)
+			wz.mu.Unlock()
+			s.renderWizard(w, r, http.StatusUnprocessableEntity, pg, nil)
+			return
+		}
+	}
+	switch {
+	case action == "preview", n == stepReview:
+		goTo(stepReview)
+	case n == stepHostname && (action == "check" || action == "next"):
+		addr, host, ca := d.Addr, d.Host, d.CA
+		wz.mu.Unlock()
+		res := wz.checkDNS(r.Context(), addr, host, ca)
+		wz.mu.Lock()
+		if d.Addr == addr && d.Host == host {
+			d.DNS = res
+			if !d.CATouched {
+				d.CA = res.recommended()
+			}
+		}
+		if action == "check" {
+			goTo(stepHostname)
+		} else {
+			goTo(stepCertificates)
+		}
+	default:
+		goTo(min(n+1, stepReview))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Generate
+
+// setupGenerate saves hearthgate.yml from the draft and starts init as an
+// operation; from phaseGenerate it only starts it again.
+func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
+	ph, ok := s.wizardGate(w, r)
+	if !ok {
+		return
+	}
+	if ph == phaseInstall {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
+	if ph == phaseDraft {
+		wz := s.wizard()
+		wz.mu.Lock()
+		if r.PostFormValue("step") == "review" {
+			wz.d.Traffic = r.PostFormValue("traffic") == "1"
+		}
+		if fe := wz.d.errors(stepReview); len(fe) > 0 {
+			bad := stepReview
+			for _, e := range fe {
+				bad = min(bad, keyStep(e.Key))
+			}
+			pg := wz.draftPage(mustSession(r).csrf, bad, fe)
+			wz.mu.Unlock()
+			s.renderWizard(w, r, http.StatusUnprocessableEntity, pg, nil)
+			return
+		}
+		if bad := wz.d.firstIncomplete(stepReview); bad != stepReview {
+			wz.mu.Unlock()
+			http.Redirect(w, r, "/setup?step="+wizSteps[bad].Key, http.StatusSeeOther)
+			return
+		}
+		doc := wz.d.doc()
+		csrf := mustSession(r).csrf
+		wz.mu.Unlock()
+
+		if err := s.state.WriteFile(fileWizardRun, []byte("1\n"), 0o600); err != nil {
+			s.log.Printf("setup: %v", err)
+			s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("Hearthgate couldn't write to the web-data volume: "+err.Error()))
+			return
+		}
+		f := readConfigForm(r)
+		err := s.configEdit().save(f, "Set up Hearthgate", func(d *configDoc) error { *d = doc; return nil })
+		switch {
+		case err == nil:
+			s.configEdit().dropEdits()
+		case errors.Is(err, errConfigInvalid):
+			s.state.Remove(fileWizardRun)
+			wz.mu.Lock()
+			bad := stepReview
+			for _, e := range f.Errs {
+				bad = min(bad, keyStep(e.Key))
+			}
+			pg := wz.draftPage(csrf, bad, f.Errs)
+			wz.mu.Unlock()
+			s.renderWizard(w, r, http.StatusUnprocessableEntity, pg, nil)
+			return
+		case errors.Is(err, errConfigStale):
+			// Another request saved it first.
+			http.Redirect(w, r, "/setup", http.StatusSeeOther)
+			return
+		default:
+			s.state.Remove(fileWizardRun)
+			if text := configRefusal(err); text != "" {
+				s.message(w, r, http.StatusConflict, "Nothing was generated", text)
+				return
+			}
+			s.log.Printf("setup: saving hearthgate.yml: %v", err)
+			s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("hearthgate.yml couldn't be written: "+err.Error()))
+			return
+		}
+		wz.mu.Lock()
+		wz.d = newWizDraft()
+		wz.mu.Unlock()
+	}
+	if _, err := s.ops.start(s.generateSpec()); err != nil {
+		s.message(w, r, http.StatusConflict, "Another operation is running",
+			"hearthgate.yml is saved. Only one operation runs at a time: wait for the one at the top of the page to finish, then generate again from the setup page.")
+		return
+	}
+	http.Redirect(w, r, "/setup?step=install", http.StatusSeeOther)
+}
+
+// dropEdits forgets the saved edits: the wizard's own save isn't a change
+// waiting for Apply.
+func (e *configEditor) dropEdits() {
+	e.mu.Lock()
+	e.edits = nil
+	e.mu.Unlock()
+	e.changed()
+}
+
+// generateSpec is init's core as an operation: the tunnel keys (kept when
+// they exist: Generate again after a failed run changes no key), both
+// stacks' files, and nothing for .env, which only ctl writes (S3).
+func (s *server) generateSpec() opSpec {
+	return opSpec{
+		Kind: "generate", Title: "Setting up Hearthgate", Done: "Hearthgate is set up",
+		Steps: []opStep{{Key: project.StepKeys, Title: "Generate the tunnel keys"}, {Key: project.StepRender, Title: "Render both stacks"},
+			{Key: project.StepSave, Title: "Save the keys"}, {Key: project.StepWrite, Title: "Write the generated files"}},
+		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
+			cfg, err := readConfig(s.dir)
+			if err != nil {
+				return opResult{}, fmt.Errorf("hearthgate.yml can't be read: %w", err)
+			}
+			envDiffers, err := generateProject(s.ops.project(), cfg, p)
+			if err != nil {
+				return opResult{Link: "/setup?step=install"}, err
+			}
+			if s.control != nil {
+				s.control.Kick(monitor.SourceGateway)
+				s.control.Kick(monitor.SourceProbe)
+			}
+			topics.Notify(monitorChanges)
+			res := opResult{Text: "The tunnel keys and both stacks’ files are written. The home gateway loads its files by itself.", Link: "/setup?step=install"}
+			if envDiffers {
+				res.Next = []string{"docker compose run --rm ctl apply", "docker compose up -d"}
+			}
+			return res, nil
+		},
+	}
+}
+
+// monitorChanges is every store change at once, for a region that should
+// render again after the project changed on disk.
+const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge
+
+// generateProject is project.Init without .env, which the UI never writes
+// (S3): it makes the keys unless generated/state.json has them, renders both
+// stacks and writes the files. It reports whether the rendered .env differs
+// from the project's, which only ctl can fix.
+func generateProject(p *project.Project, cfg *config.Config, progress project.Progress) (envDiffers bool, err error) {
+	var st *state.State
+	if p.HasState() {
+		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Use the tunnel keys already made"})
+		if st, err = p.LoadState(); err != nil {
+			return false, err
+		}
+	} else {
+		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Generate the tunnel keys"})
+		if st, err = state.New(); err != nil {
+			return false, err
+		}
+	}
+	progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepRender, Title: "Render both stacks"})
+	all, err := p.Render(cfg, st)
+	if err != nil {
+		return false, err
+	}
+	files := render.Files{}
+	for path, f := range all {
+		if path != render.EnvFile {
+			files[path] = f
+		}
+	}
+	if !p.HasState() {
+		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepSave, Title: "Save the keys"})
+		if err := p.SaveState(st); err != nil {
+			return false, err
+		}
+	}
+	progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepWrite, Title: "Write the generated files"})
+	if err := p.Write(files); err != nil {
+		return false, err
+	}
+	env, err := os.ReadFile(filepath.Join(p.Dir, render.EnvFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	return !bytes.Equal(env, all[render.EnvFile].Content), nil
+}
+
+// ---------------------------------------------------------------------------
+// The edge's directory and SSH port (the install step's Advanced toggles)
+
+// wizardSaveOptions saves the install step's Advanced fields that the form
+// has: edge.dir and, on the SSH path, edge.ssh_port, through P0's editor.
+func (s *server) wizardSaveOptions(r *http.Request) (*configForm, error) {
+	f := readConfigForm(r)
+	hasDir, hasPort := r.PostForm.Has("dir"), r.PostForm.Has("ssh-port")
+	dir := f.Text("dir")
+	port := 0
+	if hasPort {
+		port = f.Port("ssh-port", "edge.ssh_port")
+	}
+	err := s.configEdit().save(f, "Change where the edge is installed", func(d *configDoc) error {
+		if hasDir {
+			d.EdgeDir = dir
+		}
+		if hasPort {
+			d.SSHPort = port
+		}
+		return nil
+	})
+	return f, err
+}
+
+// setupOptions saves the install step's Advanced fields on the copy-the-files
+// path.
+func (s *server) setupOptions(w http.ResponseWriter, r *http.Request) {
+	if !s.wizardInstallOnly(w, r) {
+		return
+	}
+	f, err := s.wizardSaveOptions(r)
+	if !s.wizardOptionsDone(w, r, f, err) {
+		return
+	}
+	http.Redirect(w, r, wizardInstallRedirect("manual", "msg", "saved"), http.StatusSeeOther)
+}
+
+// wizardOptionsDone answers a failed save of the options and returns false;
+// it returns true when the save went through.
+func (s *server) wizardOptionsDone(w http.ResponseWriter, r *http.Request, f *configForm, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, errConfigInvalid):
+		how := "ssh"
+		if r.URL.Path == "/setup/options" {
+			how = "manual"
+		}
+		s.renderWizardInstall(w, r, http.StatusUnprocessableEntity, phaseInstall, mustSession(r).csrf, how, r.PostFormValue("user"), nil, f.Errs)
+	case configRefusal(err) != "":
+		s.message(w, r, http.StatusConflict, "Nothing was saved", configRefusal(err))
+	default:
+		s.log.Printf("setup: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "Nothing was saved", sentence("hearthgate.yml couldn't be written: "+err.Error()))
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// Leaving the wizard
+
+// setupFinish ends the run: "Open the dashboard" and "Skip for now". The
+// wizard refuses to run again once it has.
+func (s *server) setupFinish(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.wizardGate(w, r); !ok {
+		return
+	}
+	s.wizard().settle()
+	if err := s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.log.Printf("setup: %v", err)
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
