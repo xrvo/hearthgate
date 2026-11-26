@@ -388,7 +388,7 @@ func runChecks(ctx context.Context, cfg *config.Config, c *remote.Client, p proj
 // applySpec is Apply for pd, as plan A § Steps 4 lays it out.
 func (o *opsState) applySpec(pd *pending) opSpec {
 	cfg, ssh := pd.cfg, pd.cfg.SSH != ""
-	home, edge := pd.changes.Home(), pd.changes.Edge()
+	home, edge := pd.changes.Home(), o.edgeNeedsFiles(pd)
 	checks := ssh || !edge
 
 	steps := []opStep{{Key: project.StepWrite, Title: "Write the generated files"}}
@@ -442,6 +442,11 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 				defer c.Close()
 			}
 			edgeFiles := pd.changedEdgeFiles()
+			if len(edgeFiles) == 0 {
+				for _, f := range pd.files.WithPrefix(render.EdgeDir).Paths() {
+					edgeFiles = append(edgeFiles, strings.TrimPrefix(f, render.EdgeDir))
+				}
+			}
 			switch {
 			case edge && ssh:
 				if err := o.apply.push(ctx, c, cfg, pd.files, p); err != nil {
@@ -526,4 +531,16 @@ func (o *opsState) markPushed(files render.Files) {
 	}
 	fmt.Fprintln(f, files.WithPrefix(render.EdgeDir).Hash())
 	f.Close()
+}
+
+// edgeNeedsFiles reports whether Apply must give the edge its files: they
+// changed now, or an earlier Apply that failed partway wrote them already and
+// the edge never got them. With SSH, the second is "the edge files are not
+// what generated/edge.pushed names" (ctl's edgeBehind); without it nothing is
+// known, and only a change now counts.
+func (o *opsState) edgeNeedsFiles(pd *pending) bool {
+	if pd.changes.Edge() {
+		return true
+	}
+	return pd.cfg.SSH != "" && len(pd.changes) > 0 && o.s.pushedHash() != pd.files.WithPrefix(render.EdgeDir).Hash()
 }

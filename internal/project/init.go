@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 
 	"github.com/xrvo/hearthgate/internal/config"
@@ -18,8 +19,17 @@ var ErrInitialized = errors.New("the project is already set up: generated/state.
 // the files it wrote. It refuses with ErrInitialized when the keys already
 // exist, and writes nothing if generating or rendering fails.
 //
+// Init holds the project lock (Lock), so two commands cannot both find no keys
+// and save different ones, and checks that every file can be written before
+// it saves the keys.
+//
 // Init reports StepKeys, StepRender, StepSave and StepWrite.
 func (p *Project) Init(cfg *config.Config, progress Progress) (render.Files, error) {
+	unlock, err := p.Lock(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if p.HasState() {
 		return nil, ErrInitialized
 	}
@@ -31,6 +41,9 @@ func (p *Project) Init(cfg *config.Config, progress Progress) (render.Files, err
 	progress.Emit(Event{Kind: EventStep, Step: StepRender, Title: "Render both stacks"})
 	files, err := p.Render(cfg, st)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.check(files, true); err != nil {
 		return nil, err
 	}
 	progress.Emit(Event{Kind: EventStep, Step: StepSave, Title: "Save the keys"})

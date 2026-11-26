@@ -482,8 +482,11 @@ func (a *app) applyState(ctx context.Context, cfg *config.Config, st *state.Stat
 		return nil
 	}
 
+	// Push when the edge bundle changed now, or when an earlier apply wrote it
+	// and then failed before the edge got it (edge.pushed names another bundle):
+	// what the edge has decides, not only what this run changed.
 	var steps []step
-	if touches(changes, render.EdgeDir) {
+	if touches(changes, render.EdgeDir) || (cfg.SSH != "" && !noPush && a.edgeBehind(cfg, files)) {
 		switch {
 		case cfg.SSH != "" && !noPush:
 			if err := a.push(ctx, cfg, files); err != nil {

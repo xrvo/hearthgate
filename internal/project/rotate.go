@@ -11,7 +11,9 @@ import (
 // statePath and hands them to apply, which renders with them, saves them,
 // writes the files and, with SSH, pushes the edge over its remote.Client:
 // the apply core with the keys saved (R1). It changes nothing when there are
-// no keys to replace yet. Callers ask for confirmation first: the tunnel is
+// no keys to replace yet. It takes no lock itself: the apply it calls does
+// (Apply), around saving the new keys and writing the files together, and the
+// edge push that follows is not part of it. Callers ask for confirmation first: the tunnel is
 // down until both sides have the new keys.
 func Rotate(ctx context.Context, statePath string, apply func(context.Context, *state.State) error, p Progress) error {
 	if _, err := loadStateAt(statePath); err != nil {

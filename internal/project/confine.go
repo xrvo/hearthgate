@@ -100,7 +100,11 @@ func (p *Project) WriteGenerated(name string, data []byte, mode fs.FileMode) err
 // bind mount of the file itself keeps pointing at it. The directories caddy
 // and stream watch (renamedDirs) are mounted whole, so a file there is
 // written to a temporary file beside it and renamed over it: their reload
-// loops never see a half-written config.
+// loops never see a half-written config. A file private to its owner (a key
+// file: state.json, the wg0.conf files) is always replaced by rename too: a
+// crash or a full disk then leaves the old keys, and no wider-mode file ever
+// holds a key. generated/hearthgate.yml (0644) stays in place: the top-level
+// link and the web UI's inode check depend on it.
 func writeIn(root *os.Root, name string, data []byte, mode fs.FileMode) error {
 	dir := path.Dir(name)
 	if dir != "." {
@@ -108,7 +112,7 @@ func writeIn(root *os.Root, name string, data []byte, mode fs.FileMode) error {
 			return err
 		}
 	}
-	if slices.Contains(renamedDirs, dir) {
+	if slices.Contains(renamedDirs, dir) || keyFile(mode) {
 		return replaceIn(root, name, data, mode)
 	}
 	if err := root.WriteFile(name, data, mode); err != nil {
