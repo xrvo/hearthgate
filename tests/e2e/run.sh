@@ -332,7 +332,11 @@ pin_out=$(curl -s --max-time 10 --pinnedpubkey "$pin" -k -o /dev/null -w "%{http
 if [ -n "$pin" ] && [ "$pin_out" != 000 ] && [ "${pin_out%% *}" != 000 ]; then pass "the UI answers over HTTPS pinned to the printed key"; else fail "the UI answers over HTTPS pinned to the printed key ($pin_out)"; fi
 uc() { curl -sk --max-time 10 -c "$JAR" -b "$JAR" "$@"; }
 code_of() { uc -o /dev/null -w "%{http_code}" "$@" || true; }
-tok() { { uc "$UI$1" | tr '\n' ' ' | grep -o '<input[^>]*name="csrf"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p'; } || true; }
+tok() {
+	local out; out=$(uc -D - "$UI$1" | tr '\r\n' '  ' || true)
+	if grep -qE 'HTTP/[0-9.]+ 30[0-9]' <<<"$out"; then echo "tok $1: redirected instead of a form; $(grep -oE 'HTTP/[0-9.]+ [0-9]+|[Ll]ocation: [^ ]*' <<<"$out" | tr '\n' ' ')" >&2; fi
+	{ grep -o '<input[^>]*name="csrf"[^>]*>' <<<"$out" | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p'; } || true
+}
 is() { [ "$1" = "$2" ]; }
 unauth=$(code_of "$UI/")
 if is "$unauth" 303; then pass "an unauthenticated request is redirected, not served"; else fail "an unauthenticated request is redirected, not served (got $unauth)"; fi
@@ -478,6 +482,16 @@ if [ -n "$tun_id" ]; then
 		sleep 2
 	done
 	if tunnel_up "$dash"; then pass "the dashboard shows the tunnel up again once it restarts"; else fail "the dashboard shows the tunnel up again once it restarts"; fi
+	# The proxy shares the tunnel container's network namespace; its watchdog exits when that namespace is gone, so the
+	# restart policy re-joins the tunnel's new one. Nothing here restarts it: the public path must come back by itself.
+	back=0
+	for _ in $(seq 1 30); do fetch | grep -q '^Hostname:' && { back=1; break; }; sleep 2; done
+	if [ "$back" = 1 ]; then pass "the public path recovers by itself after the tunnel restarts (the proxy re-joins its namespace)"; else
+		fail "the public path recovers by itself after the tunnel restarts (the proxy re-joins its namespace)"
+		pid=$(edge ps -aq proxy 2>/dev/null | head -1); docker inspect -f 'proxy RestartCount={{.RestartCount}} state={{json .State}}' "$pid" 2>&1 | cut -c1-500 || true
+		docker logs --tail 8 "$pid" 2>&1 | cut -c1-200 || true
+		docker logs --tail 5 "$(edge ps -aq tunnel | head -1)" 2>&1 | cut -c1-200 || true
+	fi
 else
 	fail "found the edge's tunnel container"
 fi
@@ -547,6 +561,7 @@ if ! grep -qF "alert(1)" <<<"$edge_html" || grep -q $'\033' <<<"$edge_html"; the
 # and gateway samples behind its checklist come from the main stack (its gateway-status volume, its edge on
 # host.docker.internal); the "VPS" it installs to is a throwaway sshd with the stand-in docker command.
 W2="$WORK/wiz2"; W2_PORT=18485; UI0=$UI; JAR0=$JAR
+W2_EDGE_HTTPS=18499   # nothing answers here, so the main stack live edge cannot finish this wizard checklist
 mkdir -p "$W2/generated" "$W2/keys"
 cp "$ROOT/docker-compose.yml" "$W2/"
 sed -i "s|ghcr.io/[^ ]*|hearthgate:e2e|" "$W2/docker-compose.yml"
@@ -585,7 +600,7 @@ if is "$claim_rc" 303; then pass "the fresh project's UI is claimed"; else fail 
 home_loc=$(uc "$UI/setup" | tr '\n' ' ' || true)
 if grep -q "Where is your VPS" <<<"$home_loc"; then pass "with no hearthgate.yml the setup wizard opens"; else fail "with no hearthgate.yml the setup wizard opens"; fi
 wiz_save() { ui_post "/setup?step=$1" /setup/save --data-urlencode "step=$1" --data-urlencode "go=next" "${@:2}"; }
-rc1=$(wiz_save vps --data-urlencode addr=host.docker.internal --data-urlencode wg-port=$WG_PORT --data-urlencode https-port=$HTTPS_PORT --data-urlencode http-port=$HTTP_PORT)
+rc1=$(wiz_save vps --data-urlencode addr=host.docker.internal --data-urlencode wg-port=$WG_PORT --data-urlencode https-port=$W2_EDGE_HTTPS --data-urlencode http-port=$HTTP_PORT)
 rc2=$(wiz_save hostname --data-urlencode host=app.e2e.test --data-urlencode target=e2e-app:80)
 rc3=$(wiz_save certificates --data-urlencode ca=internal --data-urlencode email=)
 if is "$rc1$rc2$rc3" 303303303; then pass "the wizard takes the VPS, hostname and certificate steps"; else fail "the wizard takes the VPS, hostname and certificate steps ($rc1 $rc2 $rc3)"; fi
@@ -595,8 +610,16 @@ for _ in $(seq 1 45); do wz=$(uc "$UI/setup?step=install&how=ssh" || true); grep
 if grep -q 'action="/setup/ssh/key"' <<<"$wz"; then pass "Generate finishes and the install step offers SSH"; else fail "Generate finishes and the install step offers SSH"; fi
 expect "Generate wrote the project's hearthgate.yml" test -s "$W2/generated/hearthgate.yml"
 wpage="/setup?step=install&how=ssh"
-ui_post "$wpage" /setup/ssh/key >/dev/null
-w_pub=$(docker exec -u 1000 e2e-wiz-ui sh -c 'cat /var/lib/hearthgate-web/id_ed25519.pub' | tr -d '\r' || true)
+# The key is made by the UI on request: ask, then wait for the public half to exist (asking again every 10 s).
+w_pub=""
+for i in $(seq 1 30); do
+	[ $((i % 5)) = 1 ] && { key_rc=$(ui_post "$wpage" /setup/ssh/key); [ "$key_rc" = 403 ] && { uc "$UI$wpage" | tr "
+" " " | sed "s/<[^>]*>/ /g" | tr -s " " | cut -c1-300 >&2; echo "UI=$UI" >&2; }; }
+	w_pub=$(docker exec -u 1000 e2e-wiz-ui sh -c 'cat /var/lib/hearthgate-web/id_ed25519.pub 2>/dev/null' | tr -d '\r' || true)
+	[ -n "$w_pub" ] && break
+	sleep 2
+done
+[ -n "$w_pub" ] || echo "no wizard key after 60 s (last POST /setup/ssh/key: ${key_rc:-none}); $(page_text "$wpage" | grep -oE 'SSH key.{0,200}' | head -1)" >&2
 docker exec -i e2e-wiz-edge sh -c 'cat >> /home/tester/.ssh/authorized_keys && chown tester /home/tester/.ssh/authorized_keys && chmod 600 /home/tester/.ssh/authorized_keys' <<<"$w_pub"
 hash=$(uc "$UI$wpage" | tr '\n' ' ' | grep -o '<input[^>]*name="config-hash"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p' || true)
 ui_post "$wpage" /setup/ssh/test --data-urlencode user=tester --data-urlencode ssh-port=12225 --data-urlencode "config-hash=$hash" >/dev/null
@@ -616,10 +639,118 @@ if grep -q "It matches: trust it" <<<"$wz"; then
 	expect "the deploy copied the bundle to the VPS and started the stack" docker exec -u tester e2e-wiz-edge sh -c 'cd ~/hearthgate && test -f tunnel/wg0.conf && grep -qx "compose up -d --remove-orphans" /tmp/docker-calls'
 else
 	fail "the wizard's SSH test reaches the host-key prompt, so trusting, deploying and the checklist can run"
+	{ sed 's/<[^>]*>/ /g' <<<"$wz" | tr -s ' 
+' ' ' | grep -oE 'Testing the connection.{0,300}|Not connected.{0,300}|didn’t pass.{0,300}' | head -3; } >&2 || true
+	docker logs --tail 5 e2e-wiz-edge >&2 2>&1 || true
 fi
 UI=$UI0; JAR=$JAR0
-# Z6b: the manual path (download the bundle, install it by hand, the watch marks it, the UI opens no SSH) and the live
-# changes (add a hostname and an agent in the UI, Apply, home reloads, the hub reaches gateway:<port>) go here.
+# Z6b part 1: the manual path in the wizard's UI (it still sits on the install step after the SSH deploy).
+echo "== The wizard's manual install path"
+if grep -qi "home has not connected" <<<"${wz:-}"; then
+	UI="https://localhost:$W2_PORT"; JAR="$(hostpath "$WORK")/ui2.jar"
+	wacc() { { docker logs e2e-wiz-edge 2>&1 | grep -c "Accepted\|Connection from"; } || true; }
+	wacc0=$(wacc)
+	ui_post "$wpage" /setup/watch --data-urlencode how=manual >/dev/null
+	mz=$(uc "$UI/setup?step=install&how=manual" | tr '\n' ' ' || true)
+	if grep -q 'href="/edge/bundle"' <<<"$mz"; then pass "the manual install step offers the bundle download"; else fail "the manual install step offers the bundle download"; fi
+	BUNDLE="$WORK/ui-bundle.tar.gz"
+	uc -o "$(hostpath "$BUNDLE")" "$UI/edge/bundle" || true
+	if [ -s "$BUNDLE" ] && tar -tzf "$BUNDLE" 2>/dev/null | grep -q 'wg0.conf'; then pass "the bundle downloads from the wizard and holds the edge files"; else fail "the bundle downloads from the wizard and holds the edge files"; fi
+	sleep 3
+	wacc1=$(wacc)
+	if [ "$wacc0" = "$wacc1" ]; then pass "the manual path and the download opened no SSH connection ($wacc0 -> $wacc1)"; else fail "the manual path and the download opened no SSH connection ($wacc0 -> $wacc1)"; fi
+	docker cp "$(hostpath "$BUNDLE")" e2e-wiz-edge:/tmp/hearthgate-edge.tar.gz
+	expect "the bundle installs by hand on the VPS" docker exec -u tester e2e-wiz-edge sh -c 'mkdir -p ~/manual && tar -xzf /tmp/hearthgate-edge.tar.gz -C ~/manual && find ~/manual -name wg0.conf | grep -q .'
+	sleep "$(ew 15)"
+	mz=$(uc "$UI/setup?step=install&how=manual" | tr '\n' ' ' || true)
+	# The stand-in VPS runs no edge, so the watch cannot see a handshake: all that is observable is that it keeps watching.
+	if grep -q "Watching for the edge" <<<"$mz" && ! grep -q "The edge is up" <<<"$mz"; then pass "after the hand install the checklist keeps watching and claims nothing (no real edge behind the stand-in)"; else fail "after the hand install the checklist keeps watching and claims nothing"; fi
+	if [ "$(wacc)" = "$wacc0" ]; then pass "the watch after the hand install opened no SSH connection either"; else fail "the watch after the hand install opened no SSH connection either"; fi
+else
+	echo "skipped: the SSH deploy did not leave the wizard on the install step"
+fi
+UI=$UI0; JAR=$JAR0
+
+# Z6b part 2: live changes from the UI on the main stack.
+echo "== Live changes from the UI: a hostname and an agent, Apply, home reloads"
+NEW_AGENT_PORT=19191
+# The main UI's edge.ssh points at the e2e-edge-ssh stand-in, whose docker is the live edge stack: an Apply would push
+# there and recreate the live tunnel from a directory without wg0.conf. Turn SSH off first (the UI's own route), so
+# Apply only reloads home and marks the edge files to copy.
+rc=$(ui_post /edge /edge/ssh/off)
+if is "$rc" 303; then pass "SSH access is turned off on the main UI, so Apply pushes nothing to the live edge"; else fail "SSH access is turned off on the main UI, so Apply pushes nothing to the live edge ($rc)"; fi
+if fetch | grep -q '^Hostname:'; then pass "baseline: app.e2e.test is served before the live changes"; else fail "baseline: app.e2e.test is served before the live changes (a pre-existing outage, not caused by Apply)"; fi
+# With SSH off, Apply only rewrites generated/edge; the user then copies it to the edge and runs `docker compose up -d`.
+# Here the real edge runs straight from that directory, so installing is the same `up -d`, then waiting for the tunnel.
+edge_install() {
+	edge up -d --remove-orphans >/dev/null 2>&1 || true
+	for _ in $(seq 1 30); do
+		[ "$(docker inspect -f '{{.State.Health.Status}}' "$(edge ps -q tunnel)" 2>/dev/null)" = healthy ] && break
+		sleep 2
+	done
+	for _ in $(seq 1 30); do fetch | grep -q '^Hostname:' && break; sleep 2; done
+}
+# What to look at when the edge or the agent port misbehaves after an Apply.
+edge_diag() {
+	local px tn gw
+	px=$(docker ps -aq --filter label=com.docker.compose.project=hearthgate-e2e-edge --filter label=com.docker.compose.service=proxy | head -1)
+	tn=$(docker ps -aq --filter label=com.docker.compose.project=hearthgate-e2e-edge --filter label=com.docker.compose.service=tunnel | head -1)
+	gw=$(docker ps -aq --filter label=com.docker.compose.project=hearthgate-e2e --filter label=com.docker.compose.service=gateway | head -1)
+	{
+		echo "--- edge containers"; docker ps -a --filter label=com.docker.compose.project=hearthgate-e2e-edge --format '{{.Names}} {{.Status}} {{.CreatedAt}}' 2>&1 | head
+		echo "--- generated dir"; ls -la "$WORK/generated" "$WORK/generated/edge" 2>&1 | head -20
+		echo "--- proxy state"; docker inspect -f 'RestartCount={{.RestartCount}} started={{.State.StartedAt}}' "$px" 2>&1 | cut -c1-200
+		echo "--- running proxy nginx.conf listen lines"; docker exec "$px" grep -n listen /etc/nginx/nginx.conf 2>&1 | head -8
+		echo "--- ss -ltn in the proxy"; docker exec "$px" sh -c 'ss -ltn 2>/dev/null || netstat -ltn' 2>&1 | head -10
+		echo "--- edge firewall rules for 19191/19090 (tunnel)"; docker exec "$tn" sh -c 'iptables -S | grep -E "19191|19090|DROP|policy"' 2>&1 | head -12
+		echo "--- gateway agent-ports and forwarding rules"; docker exec "$gw" sh -c 'cat /etc/hearthgate/agent-ports; iptables -S 2>&1 | grep -E "19191|19090"; wg show 2>&1 | head -6' 2>&1 | grep -v '^#' | head -14
+		echo "--- gateway -> 10.210.0.1:19191 / :19090"; docker exec "$gw" sh -c 'nc -zv -w 3 10.210.0.1 19191; nc -zv -w 3 10.210.0.1 19090' 2>&1 | head -4
+		echo "--- gateway log"; docker logs --tail 8 "$gw" 2>&1 | cut -c1-200
+	} >&2 || true
+}
+edge_sums() { (cd "$WORK/generated" && find edge -type f -exec md5sum {} + | sort -k2) > "$1"; }
+chash() { { uc "$UI${1:-/hostnames/new}" | tr '\n' ' ' | grep -o '<input[^>]*name="config-hash"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p'; } || true; }
+newfetch() { curl -sk --max-time 10 --resolve "new.e2e.test:$HTTPS_PORT:127.0.0.1" "https://new.e2e.test:$HTTPS_PORT/"; }
+tray_pending() { { uc "$UI/" | tr '\n' ' ' | grep -c 'href="/review"'; } || true; }
+# The main project's hearthgate.yml is hand-written (ctl made it): the UI asks to adopt it before it edits it.
+rc=$(ui_post /config /config/adopt --data-urlencode "config-hash=$(chash /config)")
+if is "$rc" 303; then pass "the UI adopts the hand-written hearthgate.yml"; else fail "the UI adopts the hand-written hearthgate.yml ($rc)"; fi
+rc_h=$(ui_post /hostnames/new /hostnames/add --data-urlencode hostname=new.e2e.test --data-urlencode target=e2e-app:80 --data-urlencode "config-hash=$(chash)")
+rc_a=$(ui_post /agents/new /agents/add --data-urlencode name=newagent --data-urlencode target=e2e-agent:80 --data-urlencode listen=$NEW_AGENT_PORT --data-urlencode "config-hash=$(chash)")
+if is "$rc_h$rc_a" 303303; then pass "the UI adds a hostname and an agent"; else fail "the UI adds a hostname and an agent ($rc_h $rc_a)"; fi
+rv=$(uc "$UI/review" | tr '\n' ' ' || true)
+if grep -q "new.e2e.test" <<<"$rv" && [ "$(tray_pending)" -ge 1 ]; then pass "both changes sit in the pending tray and Review shows them"; else fail "both changes sit in the pending tray and Review shows them"; fi
+rev_hash=$(grep -o '<input[^>]*name="hash"[^>]*>' <<<"$rv" | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p' || true)
+edge_sums /tmp/edge-before.md5
+rc=$(ui_post /review /apply --data-urlencode "hash=$rev_hash")
+if is "$rc" 303; then pass "Apply starts from the reviewed hash"; else fail "Apply starts from the reviewed hash ($rc)"; fi
+applied=0
+for _ in $(seq 1 100); do
+	if newfetch | grep -q '^Hostname:'; then applied=1; break; fi
+	sleep 3
+done
+if [ "$applied" = 1 ]; then pass "home reloaded by itself: the new hostname is served through the edge"; else fail "home reloaded by itself: the new hostname is served through the edge"; fi
+for _ in $(seq 1 60); do [ "$(tray_pending)" = 0 ] && break; sleep 3; done
+if [ "$(tray_pending)" = 0 ]; then pass "the operation finished and nothing is pending"; else fail "the operation finished and nothing is pending"; fi
+edge_install
+hub_agent() { local _; for _ in $(seq 1 30); do on hearthgate-mgmt wget -qO- -T 3 "http://gateway:$NEW_AGENT_PORT/" 2>/dev/null | grep -q '^Hostname:' && return 0; sleep 2; done; return 1; }   # the recreated tunnel needs a moment to handshake
+if hub_agent; then pass "the hub reaches the new agent at gateway:$NEW_AGENT_PORT"; else fail "the hub reaches the new agent at gateway:$NEW_AGENT_PORT"; edge_diag; fi
+if fetch | grep -q '^Hostname:'; then pass "the original hostname still works after the change"; else fail "the original hostname still works after the change"; fi
+rc_h=$(ui_post /hostnames /hostnames/remove --data-urlencode hostname=new.e2e.test --data-urlencode "config-hash=$(chash)")
+rc_a=$(ui_post /agents /agents/remove --data-urlencode name=newagent --data-urlencode "config-hash=$(chash)")
+if is "$rc_h$rc_a" 303303; then pass "the UI removes the hostname and the agent"; else fail "the UI removes the hostname and the agent ($rc_h $rc_a)"; fi
+rev_hash=$(uc "$UI/review" | tr '\n' ' ' | grep -o '<input[^>]*name="hash"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p' || true)
+ui_post /review /apply --data-urlencode "hash=$rev_hash" >/dev/null
+sleep "$(ew 10)"
+edge_install
+gone=0
+for _ in $(seq 1 100); do
+	if ! newfetch | grep -q '^Hostname:' && ! on hearthgate-mgmt wget -qO- -T 3 "http://gateway:$NEW_AGENT_PORT/" 2>/dev/null | grep -q '^Hostname:'; then gone=1; break; fi
+	sleep 3
+done
+if [ "$gone" = 1 ]; then pass "after removing and applying, the hostname and the agent port are gone"; else fail "after removing and applying, the hostname and the agent port are gone"; fi
+if fetch | grep -q "^Hostname:"; then pass "the original hostname still works after the removal"; else fail "the original hostname still works after the removal"; edge_diag; fi
+echo "skipped: the dmz warning (Docker Desktop: the UI's port does not answer on the dmz address)"
 
 rm -f "$JAR"
 
@@ -674,12 +805,12 @@ else
 	echo "$push_out"
 fi
 remote() { docker exec -u tester e2e-sshd sh -c "$1"; }
-expect "push installed the whole bundle" remote 'cd ~/hearthgate && test -f docker-compose.yml -a -f proxy/nginx.conf -a -f tunnel/firewall.sh -a -f tunnel/wg0.conf'
+expect "push installed the whole bundle" remote 'cd ~/hearthgate && test -f docker-compose.yml -a -f proxy/nginx.conf -a -f tunnel/firewall.sh -a -f tunnel-init/90-hearthgate-boot -a -f tunnel/wg0.conf'
 expect "push records the SSH user's ids for the WireGuard container" remote 'cd ~/hearthgate && grep -qx "HEARTHGATE_PUID=$(id -u)" .env && grep -qx "HEARTHGATE_PGID=$(id -g)" .env && test "$(stat -c %u:%g tunnel/wg0.conf)" = "$(id -u):$(id -g)"'
 expect "pushed WireGuard config is private (mode 600)" remote 'test "$(stat -c %a ~/hearthgate/tunnel/wg0.conf)" = 600'
 expect "push started the edge stack" remote 'grep -qx "compose up -d --remove-orphans" /tmp/docker-calls'
 says "push shows the edge's own output as it arrives" "edge | compose up -d --remove-orphans" "$push_out"
-says "push says what it copied and what to run next" "Copied 4 files to tester@host.docker.internal:hearthgate" "$push_out"
+says "push says what it copied and what to run next" "Copied 5 files to tester@host.docker.internal:hearthgate" "$push_out"
 up_out=$(pushctl edge up 2>&1 || true)
 says "edge up starts the installed stack" "edge | compose up -d --remove-orphans" "$up_out"
 
@@ -696,7 +827,7 @@ deploy_out=$(pushctl deploy -yes -wait 2 2>&1) && deploy_rc=0 || deploy_rc=$?
 says "deploy checks Docker and Compose on the VPS first" "Docker 29.0.0 and Compose 2.40.0 on the VPS" "$deploy_out"
 says "deploy finds the public ports free" "ports 443/tcp, 80/tcp, 51820/udp are free on the VPS" "$deploy_out"
 says "deploy warns that the hostname has no DNS record" "warn  DNS: app.e2e.test does not resolve yet" "$deploy_out"
-says "deploy pushes the bundle" "Copied 4 files" "$deploy_out"
+says "deploy pushes the bundle" "Copied 5 files" "$deploy_out"
 expect "deploy started the edge stack" remote 'grep -qx "compose up -d --remove-orphans" /tmp/docker-calls'
 says "deploy reports that home never connected" "Home has not connected." "$deploy_out"
 [ "$deploy_rc" != 0 ] && pass "deploy fails when the tunnel does not come up" || fail "deploy fails when the tunnel does not come up"
