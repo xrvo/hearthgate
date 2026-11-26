@@ -377,18 +377,18 @@ func TestHomeComposeImages(t *testing.T) {
 	}
 	compose := string(data)
 	if n := strings.Count(compose, "ghcr.io/"); n != 1 {
-		t.Errorf("docker-compose.yml names the Hearthgate image %d times; want once, behind the &image anchor, for ctl", n)
+		t.Errorf("docker-compose.yml names the Hearthgate image %d times; want once, behind the &image anchor, for the hearthgate and ctl services", n)
 	}
 	for _, want := range []struct {
 		snippet string
 		n       int
 	}{
-		{"image: *image\n", 1},     // ctl
+		{"image: *image\n", 2},     // hearthgate, ctl
 		{"image: *wireguard\n", 1}, // gateway
 		{"image: *caddy\n", 1},     // caddy
 		{"image: *nginx\n", 1},     // stream
-		{"HEARTHGATE_WIREGUARD_IMAGE: *wireguard", 1},
-		{"HEARTHGATE_NGINX_IMAGE: *nginx", 1},
+		{"HEARTHGATE_WIREGUARD_IMAGE: *wireguard", 2},
+		{"HEARTHGATE_NGINX_IMAGE: *nginx", 2},
 	} {
 		if n := strings.Count(compose, want.snippet); n != want.n {
 			t.Errorf("docker-compose.yml has %q %d times; want %d", want.snippet, n, want.n)
@@ -547,7 +547,7 @@ func TestHomeComposeSelfReload(t *testing.T) {
 		wants         []string
 	}{
 		{"caddy", "\n  stream:", []string{"caddy run --config /etc/hearthgate/Caddyfile --adapter caddyfile &", "kill -USR1 $$pid", "trap 'kill -TERM $$pid"}},
-		{"stream", "\n  ctl:", []string{"nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &", "if nginx -t -c /etc/hearthgate/nginx.conf; then", "kill -HUP $$pid", "trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT"}},
+		{"stream", "\n  # The web UI:", []string{"nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &", "if nginx -t -c /etc/hearthgate/nginx.conf; then", "kill -HUP $$pid", "trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT"}},
 	} {
 		_, block, ok := strings.Cut(compose, "\n  "+s.service+":\n")
 		if !ok {

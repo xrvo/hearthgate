@@ -6,7 +6,7 @@ name: hearthgate
 # edge the same ones. To upgrade, replace this file with the new release's and
 # run `docker compose run --rm ctl apply`.
 #
-# The Hearthgate image runs only ctl.
+# The Hearthgate image runs the web UI (hearthgate service) and ctl (ctl service).
 x-image: &image ghcr.io/xrvo/hearthgate:0.1.1
 # The stacks run ready-made images, pinned by version tag so that rebuilds
 # with bug and security fixes arrive on `docker compose pull`: linuxserver's
@@ -93,6 +93,7 @@ services:
     volumes:
       - ./generated/home/caddy:/etc/hearthgate:ro
       - caddy-data:/data
+      - caddy-logs:/var/log/hearthgate   # the access log, when monitoring.traffic is on
     restart: unless-stopped
 
   # Connections from your monitoring hubs to agents on the edge.
@@ -125,10 +126,52 @@ services:
       - ./generated/home/stream:/etc/hearthgate:ro
     restart: unless-stopped
 
+  # The web UI: set-up, configuration and monitoring in a browser. It starts
+  # before any setup, on its own network, and never joins dmz or mgmt.
+  hearthgate:
+    image: *image
+    init: true                      # reaps the ssh processes it starts
+    ports:
+      - "${HEARTHGATE_WEB_PORT:-8484}:8484"
+    environment:
+      # The edge runs the same images.
+      HEARTHGATE_WIREGUARD_IMAGE: *wireguard
+      HEARTHGATE_NGINX_IMAGE: *nginx
+      NO_COLOR: "${NO_COLOR:-}"
+    # Starts as root to hand a generated/ that Docker created to the project's
+    # owner (CHOWN), then drops to that owner (SETUID, SETGID).
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp                        # the edge poll's SSH control socket lives here
+    volumes:
+      # The project, read-only: the UI reads docker-compose.yml and .env but
+      # can neither change them nor add a compose file beside them.
+      - .:/work:ro
+      # What the UI writes: hearthgate.yml (the top-level hearthgate.yml links
+      # here), state.json, known_hosts, edge.pushed, home/ and edge/.
+      - ./generated:/work/generated
+      # The directories other containers mount, mounted again so the UI can't
+      # swap them for symlinks: Docker follows those when it starts a container.
+      # Every bind source under ./generated/ in another service goes here too.
+      - ./generated/home:/work/generated/home
+      - ./generated/home/tunnel:/work/generated/home/tunnel
+      - ./generated/home/caddy:/work/generated/home/caddy
+      - ./generated/home/stream:/work/generated/home/stream
+      - web-data:/var/lib/hearthgate-web
+      - gateway-status:/run/hearthgate:ro      # the gateway's status file
+      - caddy-logs:/var/log/hearthgate:ro      # Caddy's access log
+      # - "${HEARTHGATE_SSH_DIR:-${HOME:-.}/.ssh}:/ssh:ro"   # your own SSH keys
+    networks: [web]
+    restart: unless-stopped
+
   # One-shot tool: docker compose run --rm ctl <command>
   ctl:
     profiles: [tools]
     image: *image
+    entrypoint: [ctl]
     network_mode: bridge
     environment:
       # The edge runs the same images.
@@ -160,6 +203,9 @@ networks:
       config:
         - subnet: "${HEARTHGATE_MGMT_SUBNET:-10.210.2.0/24}"
           ip_range: "${HEARTHGATE_MGMT_RANGE:-10.210.2.128/25}"
+  # The web UI's own network. It never joins dmz or mgmt.
+  web:
+    name: hearthgate-web
 
 # The gateway's start-up script and watcher, which the WireGuard image runs as
 # root (see the gateway service). Inline, so they are root-owned, need no file
@@ -455,4 +501,6 @@ configs:
 
 volumes:
   caddy-data:   # certificates and their private keys; these never leave home
+  caddy-logs:   # Caddy's access log (time, host, method, status, size, duration), for the web UI
+  web-data:     # the web UI's password hash, certificate, SSH key and set-up code
   gateway-status:   # the gateway's tunnel status, for the web UI; no keys
