@@ -463,6 +463,9 @@ func (e *configEditor) revert(hash string, all bool) error {
 		return errConfigStale
 	}
 	k := n - 1
+	if e.edits[k].before == nil {
+		return errConfigNoUndo
+	}
 	for all && k > 0 && e.edits[k-1].before != nil {
 		k--
 	}
@@ -474,7 +477,7 @@ func (e *configEditor) revert(hash string, all bool) error {
 	if err != nil {
 		return err
 	}
-	if cfg.SSH != "" && cfg.SSH != cur.Doc.SSH {
+	if cfg.SSH != cur.Doc.SSH {
 		return errConfigSSH
 	}
 	if err := e.put(before, false); err != nil {

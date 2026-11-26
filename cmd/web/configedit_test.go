@@ -491,6 +491,12 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 	}
 	wantStatus(t, c.post("/config/undo", url.Values{configHashField: {c.hash()}}), http.StatusConflict)
 
+	// Discard doesn't undo the SSH switch by restoring the file before it.
+	wantStatus(t, c.post("/config/discard", url.Values{configHashField: {c.hash()}}), http.StatusConflict)
+	if f, _ := e.load(); f.Cfg.SSH != "ubuntu@198.51.100.7" {
+		t.Errorf("after discard: ssh = %q", f.Cfg.SSH)
+	}
+
 	// A form can't set edge.ssh.
 	f := readConfigForm(postForm(url.Values{configHashField: {c.hash()}}))
 	if err := e.save(f, "x", func(d *configDoc) error { d.SSH = "root@198.51.100.7"; return nil }); !errors.Is(err, errConfigSSH) {

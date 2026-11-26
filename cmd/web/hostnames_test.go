@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
 )
 
 // p3 returns an adopted harness (the file is the UI's) for the P3 pages.
@@ -240,5 +242,22 @@ func TestSettingsEndsOtherSessions(t *testing.T) {
 	}
 	if w := c.get("/settings", c.token); w.Code != http.StatusOK {
 		t.Errorf("this session ended: %d", w.Code)
+	}
+}
+
+func TestHostnameRenameCarriesTheTLSOnlyChoice(t *testing.T) {
+	c := p3(t)
+	ctl := &fake.Control{Store: &fake.Store{}}
+	c.s.control = ctl
+	if err := ctl.Update(func(s *monitor.Settings) error {
+		s.HandshakeOnly = []string{"photos.example.net", "other.example.net"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantRedirect(t, c.send("/hostnames/edit", "hostname", "photos.example.net", "new-hostname", "Pics.Example.net", "target", "immich-server:2283"), "/hostnames?msg=saved")
+	got := ctl.Settings().HandshakeOnly
+	if strings.Join(got, "|") != "other.example.net|pics.example.net" {
+		t.Errorf("HandshakeOnly = %q", got)
 	}
 }

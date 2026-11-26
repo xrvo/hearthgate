@@ -12,7 +12,10 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/xrvo/hearthgate/internal/monitor"
 )
 
 func init() {
@@ -130,6 +133,9 @@ func (s *server) hostnameEdit(w http.ResponseWriter, r *http.Request) {
 		h.Hostname, h.Target = host, target
 		return nil
 	})
+	if err == nil {
+		s.moveHandshakeOnly(orig, host)
+	}
 	s.finishSave(w, r, err, "/hostnames?msg=saved", func(status int, refusal string) {
 		s.renderHostForm(w, r, status, &hostFormData{Editing: true, Original: orig, Hostname: host, Target: target, Errs: f.Errs, Refusal: refusal})
 	})
@@ -155,4 +161,25 @@ func (s *server) hostnameRemove(w http.ResponseWriter, r *http.Request) {
 	s.finishSave(w, r, err, s.backOr(r.PostFormValue("back"), "/hostnames?msg=removed"), func(status int, refusal string) {
 		s.renderHostnames(w, r, status, &hostnamesData{Errs: f.Errs.Except(), Refusal: refusal})
 	})
+}
+
+// moveHandshakeOnly carries a renamed hostname's TLS-only probe choice
+// (monitor.Settings.HandshakeOnly) over to its new name, so pruning the old
+// entry doesn't lose it. The sampler matches lower-cased names.
+func (s *server) moveHandshakeOnly(from, to string) {
+	from, to = strings.ToLower(from), strings.ToLower(to)
+	if s.control == nil || from == to {
+		return
+	}
+	err := s.control.Update(func(set *monitor.Settings) error {
+		if !slices.Contains(set.HandshakeOnly, from) {
+			return nil
+		}
+		set.HandshakeOnly = slices.DeleteFunc(slices.Clone(set.HandshakeOnly), func(h string) bool { return h == from || h == to })
+		set.HandshakeOnly = append(set.HandshakeOnly, to)
+		return nil
+	})
+	if err != nil {
+		s.log.Printf("probe method: %v", err)
+	}
 }
