@@ -427,13 +427,13 @@ func TestBundle(t *testing.T) {
 		body, _ := io.ReadAll(tr)
 		got[hdr.Name] = string(body)
 	}
-	for _, f := range []string{"docker-compose.yml", "proxy/nginx.conf", "tunnel/firewall.sh", "tunnel/wg0.conf"} {
+	for _, f := range []string{"docker-compose.yml", "proxy/nginx.conf", "tunnel-init/90-hearthgate-boot", "tunnel/firewall.sh", "tunnel/wg0.conf"} {
 		if got[f] != read(t, dir, "generated/edge/"+f) {
 			t.Errorf("bundle entry %s differs from generated/edge/%s", f, f)
 		}
 	}
-	if len(got) != 4 {
-		t.Errorf("bundle has %d entries, want 4", len(got))
+	if len(got) != 5 {
+		t.Errorf("bundle has %d entries, want 5", len(got))
 	}
 
 	// A stale bundle must not be handed out.

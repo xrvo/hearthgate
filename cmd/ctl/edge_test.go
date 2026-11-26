@@ -149,7 +149,7 @@ func TestPushAndStatusOverSSH(t *testing.T) {
 	code, out := ctl(t, dir, "", "push")
 	want := `Connecting to me@198.51.100.7 (port 22) ...
   edge |  Network edge_default  Created
-Copied 4 files to me@198.51.100.7:hearthgate. Starting the edge stack ...
+Copied 5 files to me@198.51.100.7:hearthgate. Starting the edge stack ...
   edge |  Container edge-tunnel-1  [32mStarted[0m
 The edge is running this configuration.
 
@@ -174,7 +174,7 @@ Next:
   FAIL  proxy container is not running
         - start the edge: docker compose run --rm ctl edge up
         - if it stops again, see why: docker compose run --rm ctl edge logs
-  FAIL  the edge is out of date: 4 files differ there from generated/edge (docker-compose.yml, proxy/nginx.conf, tunnel/firewall.sh, tunnel/wg0.conf)
+  FAIL  the edge is out of date: 5 files differ there from generated/edge (docker-compose.yml, proxy/nginx.conf, tunnel-init/90-hearthgate-boot, tunnel/firewall.sh, tunnel/wg0.conf)
         - send it the current configuration: docker compose run --rm ctl push
   ok    tunnel: home is connected, last handshake 42s ago
 
@@ -185,7 +185,7 @@ Next:
 	}
 	calls = edgeFakeCalls(t, rec)
 	if !strings.Contains(calls, "\ncd hearthgate 2>/dev/null || { echo ::absent; exit 0; }\n") ||
-		!strings.Contains(calls, "\nsha256sum /dev/null docker-compose.yml proxy/nginx.conf tunnel/firewall.sh tunnel/wg0.conf 2>/dev/null\n") {
+		!strings.Contains(calls, "\nsha256sum /dev/null docker-compose.yml proxy/nginx.conf tunnel-init/90-hearthgate-boot tunnel/firewall.sh tunnel/wg0.conf 2>/dev/null\n") {
 		t.Errorf("edge status ran:\n%s", calls)
 	}
 }
@@ -209,7 +209,7 @@ func TestDeployWaitsForTunnel(t *testing.T) {
 Generated files already match hearthgate.yml.
 Connecting to me@198.51.100.7 (port 22) ...
   edge |  Network edge_default  Created
-Copied 4 files to me@198.51.100.7:hearthgate. Starting the edge stack ...
+Copied 5 files to me@198.51.100.7:hearthgate. Starting the edge stack ...
   edge |  Container edge-tunnel-1  [32mStarted[0m
 The edge is running this configuration.
 
