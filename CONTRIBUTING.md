@@ -7,12 +7,15 @@ Issues and pull requests are welcome. For anything that affects the trust bounda
 | Path | What it is |
 |---|---|
 | `cmd/ctl` | The command-line tool and all its commands |
+| `cmd/web` | The web UI, a long-running HTTPS server with its templates, one JavaScript file and one stylesheet; the image's default, run as the `hearthgate` service |
 | `internal/config` | Parses and validates `hearthgate.yml` |
+| `internal/project` | The project's files, shared by `ctl` and the UI; every read and write under `generated/` goes through it |
+| `internal/monitor` | What the UI measures: probes, the gateway's status file, the access log, the edge poll, the store and the events |
 | `internal/render` | Turns config and keys into the generated files; templates are in `templates/` |
 | `internal/remote` | Reaches the edge through the system `ssh` client |
 | `internal/keys`, `internal/state` | WireGuard key generation and the saved key file |
-| `Dockerfile` | The Hearthgate image, on Alpine: `ctl` and the OpenSSH client. The stacks run `linuxserver/wireguard` and the official Caddy and nginx images |
-| `docker-compose.yml` | The home stack, and the `ctl` service; users download it from the release |
+| `Dockerfile` | The Hearthgate image, on Alpine: `web` (the entrypoint), `ctl` and the OpenSSH client. The stacks run `linuxserver/wireguard` and the official Caddy and nginx images |
+| `docker-compose.yml` | The home stack, the `hearthgate` (web UI) service and the `ctl` service; users download it from the release |
 | `.github/workflows/release.yml` | On a `v*.*.*` tag, publishes the image to `ghcr.io/xrvo/hearthgate` and creates the GitHub release |
 | `tests/e2e/run.sh` | Runs both stacks on one Docker host and probes them |
 | `tests/e2e/docker-compose.override.yml` | Settings the home stack needs only inside that test |
@@ -24,7 +27,7 @@ go vet ./... && go test ./...
 bash tests/e2e/run.sh
 ```
 
-The end-to-end test needs Docker with Compose 2.17 or newer and a kernel with WireGuard. It creates the real `hearthgate-*` networks, so don't run it on a machine hosting a live deployment. `KEEP=1 bash tests/e2e/run.sh` leaves everything running for inspection.
+`go test ./...` also runs the UI's tests, which cover its security properties (the Content-Security-Policy, sign-in and CSRF, secrets in live updates) as well as its pages. The end-to-end test needs Docker with Compose 2.17 or newer and a kernel with WireGuard. It creates the real `hearthgate-*` networks, so don't run it on a machine hosting a live deployment. `KEEP=1 bash tests/e2e/run.sh` leaves everything running for inspection.
 
 ## Rules for changes
 
@@ -34,7 +37,7 @@ The end-to-end test needs Docker with Compose 2.17 or newer and a kernel with Wi
 4. **Nothing about home goes to the edge unless the edge needs it to function.** The edge bundle holds no published hostnames or home container names; `TestEdgeBundleHoldsNoHomeSecrets` checks this.
 5. **Pin upstream by version tag, never by digest.** `docker-compose.yml` names the WireGuard, Caddy and nginx images, and passes the WireGuard and nginx ones to `ctl` for the edge; the `Dockerfile` names Alpine and the Go toolchain. Nothing else names an image the stacks run. `TestUpstreamImagesPinnedByVersionTag` checks the tag levels; see [Upstream versions](#upstream-versions).
 6. **Rendering stays deterministic.** The same config and keys must produce byte-identical files, because the config hash decides whether containers restart. The one input from the machine is the owner of the generated files, written to `.env` as `HEARTHGATE_PUID`/`HEARTHGATE_PGID` for the WireGuard container; it stays out of the mounted files and their hash.
-7. **One directory per container, and the firewall first.** A container is mounted only the files it needs, read-only (the gateway alone writes the `gateway-status` volume, with its status file for the web UI; the UI mounts it read-only); key material belongs in a `tunnel/` directory and nowhere else. `wg0.conf` loads the firewall in `PreUp`, before the tunnel interface is configured and brought up, never in `PostUp`. `TestEachContainerGetsItsOwnDirectory` and the `refuse` lines in the end-to-end test check this.
+7. **One directory per container, and the firewall first.** A container is mounted only the files it needs, read-only (the gateway alone writes the `gateway-status` volume, with its status file for the web UI; the UI mounts it read-only); key material belongs in a `tunnel/` directory and nowhere else. At home, the files in `generated/home/tunnel/` are data: nothing runs them, and the gateway's watcher reads them only against a whitelist and loads the default-deny firewall before it brings the tunnel up. The edge, on the stock WireGuard image, still loads its firewall in `wg0.conf`'s `PreUp`, never `PostUp`. `TestEachContainerGetsItsOwnDirectory`, `TestHomeTunnelFilesAreData` and the `refuse` lines in the end-to-end test check this.
 
 ## Upstream versions
 
@@ -60,6 +63,10 @@ The release workflow fails before publishing anything if the two versions differ
 ## Documentation
 
 The website and documentation at [hearthgate.io](https://hearthgate.io) are built from a separate repository, [xrvo/hearthgate-site](https://github.com/xrvo/hearthgate-site). Its pages are written from this README and the source, so a change to behaviour needs a change there too. That repository's README lists which page follows which file here. The pages most likely to need it are the quick start, the configuration and `ctl` references, and troubleshooting, which quotes the messages `ctl` prints.
+
+## The web UI
+
+The UI has no JavaScript toolchain and no web dependencies: one script, `cmd/web/static/app.js`, with no libraries and no build step, and one stylesheet. Pages work without the script. Templates escape everything, never mark data as HTML, and carry no inline `<script>` or `style=`, which the Content-Security-Policy would block and a test checks. A page that shows anything the edge can influence shows it as escaped, capped text. New routes register themselves from their file's `init()`, and anything that writes goes through the project package, never straight to `docker-compose.yml` or `.env`.
 
 ## Style
 
