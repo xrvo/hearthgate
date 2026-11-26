@@ -261,3 +261,106 @@ func TestBecomeOwnerNotRootChangesNothing(t *testing.T) {
 		t.Errorf("as uid %d: %v", os.Getuid(), err)
 	}
 }
+
+func accountFixture(t *testing.T) (dir, base string) {
+	t.Helper()
+	base = t.TempDir()
+	mustWriteString(t, filepath.Join(base, "passwd.base"), "root:x:0:0:root:/root:/bin/ash\nnobody:x:99999:99999:nobody:/:/sbin/nologin")
+	mustWriteString(t, filepath.Join(base, "group.base"), "root:x:0:root\nnogroup:x:99999:\n")
+	return filepath.Join(t.TempDir(), "etc"), base
+}
+
+func mustWriteString(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readString(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// ssh needs the owner's uid in passwd: prepareAccount adds a line for a uid
+// the base lacks (even when the base file has no final newline), a group for
+// a gid it lacks, and a HOME that exists.
+func TestPrepareAccountAddsMissingEntries(t *testing.T) {
+	dir, base := accountFixture(t)
+	home := filepath.Join(t.TempDir(), "home")
+	uid, gid := 4242, 4243 // chown needs root; otherwise use our own ids
+	if os.Geteuid() != 0 {
+		uid, gid = os.Getuid(), os.Getgid()
+	}
+	t.Setenv("HOME", "/nonexistent")
+	if err := prepareAccount(dir, base, home, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	passwd := readString(t, filepath.Join(dir, "passwd"))
+	want := fmt.Sprintf("nobody:x:99999:99999:nobody:/:/sbin/nologin\nhearthgate:x:%d:%d:Hearthgate:%s:/sbin/nologin\n", uid, gid, home)
+	if !strings.HasPrefix(passwd, "root:x:0:0:") || !strings.HasSuffix(passwd, want) {
+		t.Errorf("passwd = %q, want base plus %q", passwd, want)
+	}
+	if group := readString(t, filepath.Join(dir, "group")); !strings.HasSuffix(group, fmt.Sprintf("hearthgate:x:%d:\n", gid)) {
+		t.Errorf("group = %q", group)
+	}
+	for _, f := range []string{"passwd", "group"} {
+		info, err := os.Stat(filepath.Join(dir, f))
+		if err != nil || info.Mode().Perm() != 0o644 {
+			t.Errorf("%s: %v %v, want 0644", f, info, err)
+		}
+	}
+	if info, err := os.Stat(home); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("home: %v %v, want a 0700 directory", info, err)
+	}
+	if got := os.Getenv("HOME"); got != home {
+		t.Errorf("HOME = %q, want %q", got, home)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Errorf("%d files in %s, want passwd and group only", len(entries), dir)
+	}
+}
+
+// A uid and gid the image already knows get no second entry, and the second
+// start replaces a link left at the path instead of following it.
+func TestPrepareAccountKeepsKnownIDsAndReplacesLinks(t *testing.T) {
+	dir, base := accountFixture(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	mustWriteString(t, victim, "keep")
+	if err := os.Symlink(victim, filepath.Join(dir, "passwd")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "/nonexistent")
+	home := filepath.Join(t.TempDir(), "home")
+	if err := prepareAccount(dir, base, home, 99999, 99999); err != nil {
+		t.Fatal(err)
+	}
+	if got := readString(t, filepath.Join(dir, "passwd")); got != readString(t, filepath.Join(base, "passwd.base")) {
+		t.Errorf("passwd = %q, want the base unchanged", got)
+	}
+	if got := readString(t, filepath.Join(dir, "group")); strings.Contains(got, "hearthgate") {
+		t.Errorf("group = %q, want the base unchanged", got)
+	}
+	if got := readString(t, victim); got != "keep" {
+		t.Errorf("a link was followed: %q", got)
+	}
+	if _, err := os.Stat(home); err == nil {
+		t.Error("made a home for a uid that has an entry")
+	}
+	if got := os.Getenv("HOME"); got != "/nonexistent" {
+		t.Errorf("HOME = %q, want it untouched", got)
+	}
+}
+
+func TestPrepareAccountNeedsTheBaseFiles(t *testing.T) {
+	if err := prepareAccount(t.TempDir(), t.TempDir(), t.TempDir(), 1000, 1000); err == nil {
+		t.Error("no error without passwd.base")
+	}
+}

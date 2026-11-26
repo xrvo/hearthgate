@@ -28,6 +28,17 @@ FROM alpine:3.24
 RUN apk add --no-cache openssh-client
 COPY --from=build /out/ctl /out/web /usr/local/bin/
 
+# ssh refuses to run as a uid with no passwd entry, and the web UI runs as the
+# uid that owns the project, whatever that is, on a read-only root filesystem.
+# So /etc/passwd and /etc/group are links into /tmp/etc, which the web UI
+# fills at start (becomeOwner) from the originals kept as *.base. Copies are
+# baked into /tmp/etc as well: the web service's tmpfs hides them, but ctl,
+# which runs as root with no tmpfs, finds them behind the links.
+RUN mkdir -p /tmp/etc \
+ && cp /etc/passwd /etc/passwd.base && cp /etc/group /etc/group.base \
+ && mv /etc/passwd /etc/group /tmp/etc/ \
+ && ln -s /tmp/etc/passwd /etc/passwd && ln -s /tmp/etc/group /etc/group
+
 WORKDIR /work
 # The web UI by default; the compose file's ctl service sets entrypoint: [ctl].
 ENTRYPOINT ["web"]
