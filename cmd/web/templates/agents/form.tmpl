@@ -1,0 +1,31 @@
+{{/* Ticket P3: add or edit an agent. Data: *agentFormData. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">{{if .Editing}}Edit {{.Original}}{{else}}Add an agent{{end}}</h1>
+<p class="ink2">An agent is a container on the VPS, like <span class="mono">beszel-agent:45876</span>, that a hub at home connects to through the tunnel.</p></div>
+{{- with .Refusal}}
+<p class="notice warn" role="alert">{{.}}</p>
+{{- end}}
+{{template "configedit-banner" .File}}
+{{- if .File.Managed}}
+<section class="card cardp">
+<form method="post" action="{{if .Editing}}/agents/edit{{else}}/agents/add{{end}}" class="fld">{{template "csrf" $}}{{template "configedit-hash" .File}}
+{{- template "configedit-errors" .Errs.Except}}
+{{- if .Editing}}
+<input type="hidden" name="name" value="{{.Original}}">
+<label for="new-name">Name</label>
+<input id="new-name" class="inp mono" type="text" name="new-name" spellcheck="false" autocomplete="off" value="{{.Name}}" required>
+{{- else}}
+<label for="name">Name</label>
+<input id="name" class="inp mono" type="text" name="name" spellcheck="false" autocomplete="off" placeholder="beszel" value="{{.Name}}" required autofocus>
+{{- end}}
+<label for="target">Container on the VPS</label>
+<input id="target" class="inp mono" type="text" name="target" spellcheck="false" autocomplete="off" placeholder="container:port" value="{{.Target}}" required>
+<label for="listen">Port at home (optional)</label>
+<input id="listen" class="inp mono" type="text" name="listen" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="the container's own port" value="{{.Listen}}">
+<div class="actions"><button class="btn" type="submit">{{if .Editing}}Save{{else}}Add{{end}}</button><a class="btn2" href="/agents">Cancel</a></div>
+</form>
+</section>
+{{- else}}
+<p><a href="/agents">Back to the agents</a></p>
+{{- end}}
+</div>{{end}}{{end}}

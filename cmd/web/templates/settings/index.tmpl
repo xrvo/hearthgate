@@ -1,0 +1,89 @@
+{{/* Ticket P3: Settings (plan A Decisions 20 and 21, the account). Data:
+*settingsData. Certificates and subnets are P0 edits queued in P1's tray. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">Settings</h1>
+<p class="ink2">Certificates, subnets and your account. Changes to certificates and subnets wait in the tray until you apply them.</p></div>
+{{- with .Msg}}
+<p class="notice ok" role="status">{{.}}</p>
+{{- end}}
+{{- with .Refusal}}
+<p class="notice warn" role="alert">{{.}}</p>
+{{- end}}
+{{template "configedit-banner" .File}}
+{{- if .File.Managed}}
+<section class="card cardp" aria-labelledby="set-certs">
+<h2 id="set-certs" class="h2">Certificates</h2>
+<form method="post" action="/settings/tls" class="fld">{{template "csrf" $}}{{template "configedit-hash" .File}}
+{{- template "configedit-errors" (.TLS.Errs.Except "tls.ca" "tls.email")}}
+<fieldset class="opts">
+<legend>Certificates from</legend>
+{{- range .CAs}}
+<label class="opt"><input type="radio" name="ca" value="{{.Value}}"{{if eq .Value $.Data.TLS.CA}} checked{{end}}> <strong>{{.Label}}</strong>
+<span class="ink2 small"><em>Needs:</em> {{.Needs}}</span>
+<span class="ink2 small"><em>Trade-off:</em> {{.Tradeoff}}</span></label>
+{{- end}}
+</fieldset>
+{{- template "configedit-errors" (.TLS.Errs.For "tls.ca")}}
+<label for="email">Contact email (optional)</label>
+<input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.TLS.Email}}">
+<p class="ink2 small">Rarely needed: Let's Encrypt stopped sending expiry emails in 2025, and Caddy renews by itself.</p>
+{{- template "configedit-errors" (.TLS.Errs.For "tls.email")}}
+<div class="actions"><button class="btn" type="submit">Save the certificate settings</button></div>
+</form>
+</section>
+
+<section class="card cardp" aria-labelledby="set-subnets">
+<h2 id="set-subnets" class="h2">Subnets</h2>
+<p class="ink2">Private address ranges Hearthgate uses for the tunnel and its Docker networks. Change one only if it collides with a network you already have; leave a box empty for its default.</p>
+<form method="post" action="/settings/subnets" class="fld">{{template "csrf" $}}{{template "configedit-hash" .File}}
+{{- template "configedit-errors" (.Subnets.Errs.Except "tunnel.subnet" "networks.dmz" "networks.mgmt" "networks.agents")}}
+<label for="sn-tunnel">WireGuard tunnel (default {{.Defaults.Tunnel}})</label>
+<input id="sn-tunnel" class="inp mono" type="text" name="tunnel" spellcheck="false" autocomplete="off" value="{{.Subnets.Tunnel}}">
+{{- template "configedit-errors" (.Subnets.Errs.For "tunnel.subnet")}}
+<label for="sn-dmz">DMZ network (default {{.Defaults.DMZ}})</label>
+<input id="sn-dmz" class="inp mono" type="text" name="dmz" spellcheck="false" autocomplete="off" value="{{.Subnets.DMZ}}">
+{{- template "configedit-errors" (.Subnets.Errs.For "networks.dmz")}}
+<label for="sn-mgmt">Management network (default {{.Defaults.Mgmt}})</label>
+<input id="sn-mgmt" class="inp mono" type="text" name="mgmt" spellcheck="false" autocomplete="off" value="{{.Subnets.Mgmt}}">
+{{- template "configedit-errors" (.Subnets.Errs.For "networks.mgmt")}}
+<label for="sn-agents">Agents network (default {{.Defaults.Agents}})</label>
+<input id="sn-agents" class="inp mono" type="text" name="agents" spellcheck="false" autocomplete="off" value="{{.Subnets.Agents}}">
+{{- template "configedit-errors" (.Subnets.Errs.For "networks.agents")}}
+<div class="actions"><button class="btn" type="submit">Save the subnets</button></div>
+</form>
+</section>
+{{- else if .File.Missing}}
+<section class="card cardp"><p>There is no hearthgate.yml yet. Finish the setup first.</p></section>
+{{- else if .File.Err}}
+<section class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></section>
+{{- end}}
+
+{{/* P6: the Monitoring section goes here. Either define it inline by
+replacing this block's body (data: *settingsData), or keep this link and
+register GET /settings/monitoring (settings_monitoring*.go). */}}
+{{block "settings-monitoring" .}}
+<section class="card cardp" aria-labelledby="set-monitoring">
+<h2 id="set-monitoring" class="h2">Monitoring</h2>
+<p class="ink2">How often Hearthgate samples, and how long it keeps what it saw.</p>
+<p><a href="/settings/monitoring">Monitoring settings</a></p>
+</section>
+{{end}}
+
+<section class="card cardp" aria-labelledby="set-account">
+<h2 id="set-account" class="h2">Account</h2>
+<dl class="kv">
+<dt>Password</dt>
+<dd>Changing it signs out every other session. <a href="/password">Change password</a></dd>
+<dt>This session</dt>
+<dd>Signed in {{.Account.Since.Format "2 Jan 2006, 15:04"}} UTC; it ends by {{.Account.Expires.Format "2 Jan 2006, 15:04"}} UTC at the latest, or after an hour without activity.</dd>
+<dt>Other sessions</dt>
+<dd>{{if .Account.Others}}{{.Account.Others}} signed in elsewhere.{{else}}None.{{end}}</dd>
+</dl>
+{{- if .Account.Others}}
+<form method="post" action="/settings/sessions">{{template "csrf" $}}<button class="btn2" type="submit">Sign out the other sessions</button></form>
+{{- end}}
+<p class="ink2 small">Lost the password? Run <code>docker compose exec hearthgate web reset-password</code> to get a fresh setup code.</p>
+</section>
+
+<p class="ink2 small"><a href="/config">See hearthgate.yml</a></p>
+</div>{{end}}{{end}}
