@@ -30,7 +30,7 @@ every minute. */}}
 
 {{define "dash-status"}}<div class="statusline">
 <span class="statusmark {{.State.Class}}">{{template "map-icon" .State}}</span>
-<div><h1 class="h1">{{.Title}}</h1><p class="ink2">{{.Sub}}</p></div>
+<div><h1 class="h1">{{.Title}}</h1><p class="ink2">{{.Sub}}</p>{{if .Setup}}<p><a class="btn" href="/setup">Set Hearthgate up</a></p>{{end}}</div>
 </div>
 {{- with .ConfigErr}}<p class="note warn" role="status">{{.}}</p>{{end}}
 {{- if .StaleFiles}}

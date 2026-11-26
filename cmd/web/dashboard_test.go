@@ -240,7 +240,7 @@ func TestDashboardWithoutStoreOrConfig(t *testing.T) {
 	h := newHarness(t)
 	token := h.claim()
 	body := h.get("/", token).Body.String()
-	wantAll(t, "bare", body, "No configuration yet", `id="map" data-live`)
+	wantAll(t, "bare", body, "No configuration yet", `id="map" data-live`, `href="/setup"`)
 	if strings.Contains(body, "isn't part of this build") {
 		t.Error("still the placeholder")
 	}
