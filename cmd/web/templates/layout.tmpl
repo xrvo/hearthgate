@@ -39,6 +39,7 @@ TestTemplatesHaveNoInlineScriptOrStyle enforces plan B's CSP rule. */}}
 </nav>
 {{with .Ops}}<div id="ops-tray" class="tray" data-live>{{template "ops-tray" .Tray}}</div>{{end}}
 <form class="signout" method="post" action="/logout">{{template "csrf" .}}<button type="submit">Sign out</button></form>
+<button type="button" class="btnq" data-theme-toggle aria-pressed="false">Dark theme</button>
 </header>
 {{end}}
 
