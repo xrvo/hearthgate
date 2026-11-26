@@ -1,0 +1,687 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
+	"github.com/xrvo/hearthgate/internal/render"
+	"github.com/xrvo/hearthgate/internal/state"
+)
+
+// Ticket P2: the setup wizard.
+
+const (
+	wizAddr = "203.0.113.5"
+	wizHost = "photos.example.com"
+)
+
+// wizHarness is a signed-in harness over an empty project: no config, no
+// keys. DNS answers come from dns, the store is fake and records nothing the
+// test doesn't add, and the edge operations are fakes that record calls.
+type wizHarness struct {
+	*harness
+	token, csrfToken string
+	store            *fake.Store
+	control          *fake.Control
+
+	mu    sync.Mutex
+	calls []string
+	dns   map[string][]string // hostname → answers; a missing name doesn't resolve
+	// preflight, when set, makes the connection test's findings.
+	preflight func(c *remote.Client) []project.Finding
+	hostKey   string // what a connection test adds to known_hosts
+}
+
+func newWizHarness(t *testing.T) *wizHarness {
+	t.Helper()
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
+	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
+	h := newHarness(t)
+	w := &wizHarness{harness: h, store: &fake.Store{}, control: &fake.Control{}, dns: map[string][]string{wizHost: {wizAddr}}}
+	h.s.store, h.s.control = w.store, w.control
+	h.s.views.Register(wizardLiveView())
+	wz := h.s.wizard()
+	wz.lookup = func(_ context.Context, name string) ([]string, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if a, ok := w.dns[name]; ok {
+			return a, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	wz.kickEvery = 5 * time.Millisecond
+	h.s.edge().steps = edgeSteps{
+		compose: func(context.Context, *remote.Client, *config.Config, project.Progress, string) error { return nil },
+		push: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p project.Progress) error {
+			w.call("push " + c.Target)
+			return nil
+		},
+		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
+			w.call("wait-tunnel")
+			return nil
+		},
+		logs: func(context.Context, *remote.Client, *config.Config, string, int, project.Progress) error { return nil },
+		query: func(context.Context, *remote.Client, *config.Config, []string) (*project.EdgeState, error) {
+			return nil, errors.New("unused")
+		},
+		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+			w.call("preflight " + c.Target)
+			if w.hostKey != "" {
+				// What ssh does on first contact with StrictHostKeyChecking=accept-new.
+				os.WriteFile(c.KnownHosts, []byte(w.hostKey+"\n"), 0o600)
+			}
+			var fs []project.Finding
+			if w.preflight != nil {
+				fs = w.preflight(c)
+			}
+			for _, f := range fs {
+				on(f)
+			}
+			return fs
+		},
+		probeHome: func(context.Context, *remote.Client, *config.Config, func(project.Finding)) []project.Finding {
+			return nil
+		},
+		public: func(context.Context, *config.Config, project.Progress) { w.call("public") },
+	}
+	w.token = h.claim()
+	w.csrfToken = h.csrf(w.token)
+	return w
+}
+
+func (w *wizHarness) call(c string) {
+	w.mu.Lock()
+	w.calls = append(w.calls, c)
+	w.mu.Unlock()
+}
+
+func (w *wizHarness) callList() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.calls)
+}
+
+func (w *wizHarness) post(path string, form url.Values) *httptest.ResponseRecorder {
+	w.t.Helper()
+	if form == nil {
+		form = url.Values{}
+	}
+	form.Set(csrfField, w.csrfToken)
+	return w.request("POST", path, w.token, form)
+}
+
+func (w *wizHarness) page(query string) string {
+	w.t.Helper()
+	r := w.get("/setup"+query, w.token)
+	if r.Code != http.StatusOK {
+		w.t.Fatalf("/setup%s: %d %q\n%s", query, r.Code, r.Header().Get("Location"), r.Body)
+	}
+	for _, p := range inlineProblems(r.Body.String()) {
+		w.t.Errorf("/setup%s: %s", query, p)
+	}
+	return r.Body.String()
+}
+
+// save posts a step's form with go=next and returns the response.
+func (w *wizHarness) save(step string, form url.Values) *httptest.ResponseRecorder {
+	w.t.Helper()
+	if form == nil {
+		form = url.Values{}
+	}
+	form.Set("step", step)
+	if form.Get("go") == "" {
+		form.Set("go", "next")
+	}
+	return w.post("/setup/save", form)
+}
+
+// fillTo answers the first steps up to (not including) stop, with the
+// harness's address and hostname.
+func (w *wizHarness) fillTo(stop string) {
+	w.t.Helper()
+	steps := []struct {
+		key  string
+		form url.Values
+		next string
+	}{
+		{"vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}}, "hostname"},
+		{"hostname", url.Values{"host": {wizHost}, "target": {"immich-server:2283"}}, "certificates"},
+		{"certificates", url.Values{"ca": {w.s.wizard().d.CA}}, "review"},
+	}
+	for _, st := range steps {
+		if st.key == stop {
+			return
+		}
+		wantRedirect(w.t, w.save(st.key, st.form), "/setup?step="+st.next)
+	}
+}
+
+func (w *wizHarness) configPath() string {
+	return filepath.Join(w.s.dir, "generated", "hearthgate.yml")
+}
+
+func (w *wizHarness) readConfigFile() string {
+	w.t.Helper()
+	b, err := os.ReadFile(w.configPath())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// generate posts Generate from the review step and waits for the operation.
+func (w *wizHarness) generate(traffic bool) *opRun {
+	w.t.Helper()
+	form := url.Values{"step": {"review"}}
+	if traffic {
+		form.Set("traffic", "1")
+	}
+	wantRedirect(w.t, w.post("/setup/generate", form), "/setup?step=install")
+	return w.lastOp()
+}
+
+func (w *wizHarness) lastOp() *opRun {
+	w.t.Helper()
+	w.s.ops.wg.Wait()
+	w.s.ops.mu.Lock()
+	defer w.s.ops.mu.Unlock()
+	if w.s.ops.cur == nil {
+		w.t.Fatal("no operation ran")
+	}
+	r := *w.s.ops.cur
+	r.Lines = slices.Clone(r.Lines)
+	return &r
+}
+
+// ---------------------------------------------------------------------------
+
+func TestSetupNeededWhileThereIsNoConfig(t *testing.T) {
+	w := newWizHarness(t)
+	if !w.s.setupNeeded() {
+		t.Fatal("setupNeeded is false with no config")
+	}
+	w.fillTo("")
+	w.generate(true)
+	if w.s.setupNeeded() {
+		t.Fatal("setupNeeded is true once the config exists")
+	}
+	// Not true for a top-level file ctl hasn't moved yet, either.
+	w2 := newWizHarness(t)
+	if err := os.WriteFile(filepath.Join(w2.s.dir, "hearthgate.yml"), []byte("edge:\n  address: 198.51.100.7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w2.s.setupNeeded() {
+		t.Error("setupNeeded is true with a top-level hearthgate.yml")
+	}
+}
+
+func TestWizardRefusesOnceAConfigExists(t *testing.T) {
+	w := newWizHarness(t)
+	if err := os.MkdirAll(filepath.Dir(w.configPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := "edge:\n  address: 198.51.100.7\npublish:\n  a.example.com: app:80\n"
+	if err := os.WriteFile(w.configPath(), []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantRedirect(t, w.get("/setup", w.token), "/")
+	wantRedirect(t, w.get("/setup?step=hostname", w.token), "/")
+	for _, p := range []string{"/setup/save", "/setup/generate", "/setup/finish", "/setup/options", "/setup/watch",
+		"/setup/ssh/key", "/setup/ssh/test", "/setup/ssh/trust", "/setup/ssh/cancel", "/setup/ssh/deploy"} {
+		wantRedirect(t, w.post(p, url.Values{"step": {"vps"}, "addr": {"203.0.113.9"}}), "/")
+	}
+	if got := w.readConfigFile(); got != doc {
+		t.Errorf("the config was changed:\n%s", got)
+	}
+	if w.s.wizard().d.Addr != "" {
+		t.Error("a refused POST changed the draft")
+	}
+}
+
+func TestWizardNeedsASession(t *testing.T) {
+	w := newWizHarness(t)
+	for _, p := range []string{"/setup", "/setup/save", "/setup/generate", "/setup/finish", "/setup/ssh/deploy"} {
+		method := "GET"
+		if p != "/setup" {
+			method = "POST"
+		}
+		r := w.request(method, p, "", url.Values{})
+		if r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/login" {
+			t.Errorf("%s %s without a session: %d to %q", method, p, r.Code, r.Header().Get("Location"))
+		}
+	}
+	// And a POST without its CSRF token is refused.
+	r := w.request("POST", "/setup/save", w.token, url.Values{"step": {"vps"}})
+	wantStatus(t, r, http.StatusForbidden)
+}
+
+func TestWizardStepsValidateByField(t *testing.T) {
+	w := newWizHarness(t)
+
+	// Step 1.
+	r := w.save("vps", url.Values{"addr": {""}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "Enter the VPS") {
+		t.Errorf("no message for the missing address:\n%s", r.Body)
+	}
+	r = w.save("vps", url.Values{"addr": {"not an address!"}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "is not a valid IP address or hostname") {
+		t.Errorf("config.Parse's message is lost:\n%s", r.Body)
+	}
+	r = w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"0"}, "https-port": {"70000"}, "http-port": {"x"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if n := strings.Count(r.Body.String(), "has to be a number from 1 to 65535"); n != 3 {
+		t.Errorf("%d port messages, want 3:\n%s", n, r.Body)
+	}
+	if !strings.Contains(r.Body.String(), "<details open>") {
+		t.Error("Advanced stays closed over its own problem")
+	}
+	r = w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"8443"}, "http-port": {"8443"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "edge.https_port and edge.http_port must differ") {
+		t.Errorf("HTTPS equal to HTTP is accepted:\n%s", r.Body)
+	}
+	if !w.s.setupNeeded() {
+		t.Error("a step wrote hearthgate.yml")
+	}
+	wantRedirect(t, w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}}), "/setup?step=hostname")
+
+	// Step 2 can't be skipped to review, and its own checks name the field.
+	wantRedirect(t, w.get("/setup?step=review", w.token), "/setup?step=hostname")
+	r = w.save("hostname", url.Values{"host": {""}, "target": {""}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	for _, want := range []string{"Enter the public hostname", "Enter the home container and port"} {
+		if !strings.Contains(r.Body.String(), want) {
+			t.Errorf("no %q:\n%s", want, r.Body)
+		}
+	}
+	r = w.save("hostname", url.Values{"host": {"Bad_Host"}, "target": {"app:80"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "is not a valid hostname") {
+		t.Errorf("a bad hostname is accepted:\n%s", r.Body)
+	}
+	r = w.save("hostname", url.Values{"host": {wizHost}, "target": {"noport"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "must look like container:port") {
+		t.Errorf("a bad target is accepted:\n%s", r.Body)
+	}
+	wantRedirect(t, w.save("hostname", url.Values{"host": {"Photos.Example.com"}, "target": {"immich-server:2283"}}), "/setup?step=certificates")
+
+	// Step 3.
+	r = w.save("certificates", url.Values{"ca": {"letsencrypt"}, "email": {"not an email"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "is not a valid email address") || !strings.Contains(r.Body.String(), "<details open>") {
+		t.Errorf("a bad email is accepted, or hidden:\n%s", r.Body)
+	}
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt"}, "email": {"me@example.com"}}), "/setup?step=review")
+}
+
+func TestWizardHostileAnswersWriteNothing(t *testing.T) {
+	for _, v := range hostileValues {
+		w := newWizHarness(t)
+		w.save("vps", url.Values{"addr": {v}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+		w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+		w.save("hostname", url.Values{"host": {v}, "target": {v}})
+		r := w.post("/setup/generate", url.Values{"step": {"review"}, "traffic": {"1"}})
+		if r.Code == http.StatusSeeOther {
+			t.Errorf("%q: Generate went ahead", v)
+		}
+		if !w.s.setupNeeded() {
+			t.Errorf("%q: a config was written", v)
+		}
+		if strings.Contains(r.Body.String(), "<script>alert") {
+			t.Errorf("%q: an answer reached the page unescaped", v)
+		}
+	}
+}
+
+func TestWizardDNSDrivesTheCertificateRecommendation(t *testing.T) {
+	cases := []struct {
+		name    string
+		answers []string // nil: the name doesn't resolve
+		kind    string
+		want    string // the preselected authority
+		note    []string
+	}{
+		{"at the VPS", []string{wizAddr}, dnsOK, "letsencrypt", []string{"points at your VPS"}},
+		{"elsewhere", []string{"198.51.100.24"}, dnsElsewhere, "internal", []string{"points somewhere else", "198.51.100.24", "Change its A record to " + wizAddr}},
+		{"half and half", []string{wizAddr, "198.51.100.24"}, dnsElsewhere, "internal", []string{"points somewhere else"}},
+		{"behind a proxy", []string{"104.21.5.6", "172.67.1.2"}, dnsProxied, "internal", []string{"behind a CDN proxy", "DNS only"}},
+		{"no record", nil, dnsMissing, "internal", []string{"No DNS record for " + wizHost + " yet"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWizHarness(t)
+			w.dns = map[string][]string{}
+			if c.answers != nil {
+				w.dns[wizHost] = c.answers
+			}
+			w.fillTo("certificates")
+			res := w.s.wizard().d.DNS
+			if res == nil || res.Kind != c.kind {
+				t.Fatalf("DNS result %+v, want %s", res, c.kind)
+			}
+			html := w.page("?step=certificates")
+			selected := regexp.MustCompile(`name="ca" value="([a-z-]+)" checked`).FindStringSubmatch(html)
+			if selected == nil || selected[1] != c.want {
+				t.Errorf("preselected %v, want %s", selected, c.want)
+			}
+			if c.want == "internal" {
+				if !strings.Contains(html, "recommended until DNS is ready") || !strings.Contains(html, "Start with self-signed certificates") {
+					t.Errorf("no recommendation for self-signed:\n%s", html)
+				}
+			} else if !strings.Contains(html, "· recommended") || strings.Contains(html, "until DNS is ready") {
+				t.Errorf("no recommendation for Let’s Encrypt:\n%s", html)
+			}
+			hostPage := w.page("?step=hostname")
+			for _, want := range c.note {
+				if !strings.Contains(hostPage, want) {
+					t.Errorf("hostname step: no %q", want)
+				}
+			}
+			// Each option says what it needs and its trade-off.
+			if n := strings.Count(html, "Trade-off:"); n != 3 {
+				t.Errorf("%d trade-offs, want 3", n)
+			}
+		})
+	}
+}
+
+func TestWizardKeepsTheUsersCertificateChoice(t *testing.T) {
+	w := newWizHarness(t)
+	w.dns = map[string][]string{} // no DNS: the recommendation is self-signed
+	w.fillTo("certificates")
+	// The user picks Let's Encrypt anyway.
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt"}}), "/setup?step=review")
+	if !w.s.wizard().d.CATouched {
+		t.Fatal("the pick wasn't kept")
+	}
+	// DNS is fixed and checked again: the pick stands.
+	w.dns[wizHost] = []string{wizAddr}
+	wantRedirect(t, w.save("hostname", url.Values{"host": {wizHost}, "target": {"immich-server:2283"}, "go": {"check"}}), "/setup?step=hostname")
+	if got := w.s.wizard().d.CA; got != "letsencrypt" {
+		t.Errorf("CA %q", got)
+	}
+	// Staging stays staging; and an unknown value changes nothing.
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt-staging"}}), "/setup?step=review")
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"evil"}}), "/setup?step=review")
+	if got := w.s.wizard().d.CA; got != "letsencrypt-staging" {
+		t.Errorf("CA %q", got)
+	}
+}
+
+func TestWizardReviewAndGenerate(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	w.s.wizard().d.Email = ""
+	review := w.page("?step=review")
+	for _, want := range []string{"address: " + wizAddr, wizHost + ": immich-server:2283", "traffic: true", "monitoring:", "Managed by the Hearthgate web UI",
+		`name="traffic" value="1" checked`, "generated/state.json"} {
+		if !strings.Contains(review, want) {
+			t.Errorf("review: no %q\n%s", want, review)
+		}
+	}
+	// Unticking the toggle and updating the preview leaves monitoring out.
+	wantRedirect(t, w.save("review", url.Values{"go": {"preview"}}), "/setup?step=review")
+	if p := w.page("?step=review"); strings.Contains(p, "monitoring:") || strings.Contains(p, `value="1" checked`) {
+		t.Errorf("the preview ignores the unticked toggle:\n%s", p)
+	}
+
+	// Nothing is written until Generate.
+	if _, err := os.Stat(w.configPath()); !os.IsNotExist(err) {
+		t.Fatalf("hearthgate.yml exists before Generate: %v", err)
+	}
+	run := w.generate(true)
+	if !run.OK {
+		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
+	}
+	cfg := parseOK(t, w.readConfigFile())
+	if !cfg.Traffic || cfg.EdgeAddress != wizAddr || cfg.SSH != "" || cfg.TLSCA != "letsencrypt" ||
+		len(cfg.Publish) != 1 || cfg.Publish[0].Hostname != wizHost || cfg.Publish[0].Target.String() != "immich-server:2283" {
+		t.Errorf("config %+v", cfg)
+	}
+	if !strings.HasPrefix(w.readConfigFile(), "# Managed by the Hearthgate web UI") {
+		t.Error("the file isn't the UI's canonical form")
+	}
+	// The file is the UI's: P0 sees it as managed, and nothing is pending.
+	if f, err := w.s.configEdit().load(); err != nil || !f.Managed() {
+		t.Errorf("load: %v %v", f, err)
+	}
+	if edits := (configPending{w.s}).Edits(); len(edits) != 0 {
+		t.Errorf("the wizard's own save is pending: %v", edits)
+	}
+	// Keys, home and edge files.
+	for _, p := range []string{"generated/state.json", "generated/edge/docker-compose.yml", "generated/edge/tunnel/wg0.conf",
+		"generated/edge/tunnel/firewall.sh", "generated/edge/proxy/nginx.conf"} {
+		if _, err := os.Stat(filepath.Join(w.s.dir, p)); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if matches, _ := filepath.Glob(filepath.Join(w.s.dir, "generated", "home", "*")); len(matches) == 0 {
+		t.Error("no home files")
+	}
+	// The UI never writes .env.
+	if _, err := os.Stat(filepath.Join(w.s.dir, ".env")); !os.IsNotExist(err) {
+		t.Errorf(".env: %v", err)
+	}
+	if !slices.ContainsFunc(run.Result.Next, func(s string) bool { return strings.Contains(s, "ctl apply") }) {
+		t.Errorf("no .env advice: %+v", run.Result)
+	}
+	if st, err := state.Load(filepath.Join(w.s.dir, "generated", "state.json")); err != nil || st == nil {
+		t.Errorf("state: %v", err)
+	}
+	// The sampler is asked to look.
+	if k := w.control.Kicks(); !slices.Contains(k, monitor.SourceProbe) || !slices.Contains(k, monitor.SourceGateway) {
+		t.Errorf("kicks %v", k)
+	}
+	// The wizard is still open, at the install step, for this run.
+	if !w.s.wizardMarked() {
+		t.Error("no marker")
+	}
+	if p := w.page(""); !strings.Contains(p, "Install the edge on your VPS") || !strings.Contains(p, "Generated.") {
+		t.Errorf("not at the install step:\n%s", p)
+	}
+	// Steps before Generate are locked, and Generate can't run twice.
+	html := w.page("?step=vps")
+	if strings.Contains(html, `href="/setup?step=vps"`) || !strings.Contains(html, "Install the edge on your VPS") {
+		t.Errorf("a locked step is open:\n%s", html)
+	}
+	before := w.readConfigFile()
+	wantRedirect(t, w.post("/setup/save", url.Values{"step": {"vps"}, "addr": {"203.0.113.9"}, "go": {"next"}}), "/setup")
+	wantRedirect(t, w.post("/setup/generate", url.Values{"step": {"review"}}), "/setup")
+	if w.readConfigFile() != before {
+		t.Error("a locked step changed the config")
+	}
+}
+
+func TestWizardGenerateWithoutTraffic(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	w.generate(false)
+	if cfg := parseOK(t, w.readConfigFile()); cfg.Traffic {
+		t.Error("monitoring.traffic is on although it was unticked")
+	}
+	if strings.Contains(w.readConfigFile(), "monitoring") {
+		t.Errorf("the file mentions monitoring:\n%s", w.readConfigFile())
+	}
+}
+
+func TestWizardTrafficIsOnByDefault(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	// A Generate that doesn't say (no step field) keeps the draft's answer: on.
+	wantRedirect(t, w.post("/setup/generate", nil), "/setup?step=install")
+	w.lastOp()
+	if cfg := parseOK(t, w.readConfigFile()); !cfg.Traffic {
+		t.Error("B4: the wizard writes traffic on unless the user unticks it")
+	}
+}
+
+func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "")
+	run := w.generate(true)
+	if run.OK {
+		t.Fatal("Generate succeeded without the images")
+	}
+	// The config is saved, the keys are not, and the page offers to retry.
+	if _, err := os.Stat(filepath.Join(w.s.dir, "generated", "state.json")); !os.IsNotExist(err) {
+		t.Errorf("state.json after a failure: %v", err)
+	}
+	p := w.page("")
+	if !strings.Contains(p, "Generating didn’t finish.") || !strings.Contains(p, "Generate again") {
+		t.Errorf("no retry:\n%s", p)
+	}
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
+	wantRedirect(t, w.post("/setup/generate", url.Values{}), "/setup?step=install")
+	if run := w.lastOp(); !run.OK {
+		t.Fatalf("retry failed: %s", run.Title)
+	}
+	if p := w.page(""); !strings.Contains(p, "Install the edge on your VPS") {
+		t.Errorf("not at the install step:\n%s", p)
+	}
+}
+
+func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	w.generate(true)
+	first, err := os.ReadFile(filepath.Join(w.s.dir, "generated", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Edge files lost: Generate again renders them from the same keys.
+	if err := os.RemoveAll(filepath.Join(w.s.dir, "generated", "edge")); err != nil {
+		t.Fatal(err)
+	}
+	if p := w.page(""); !strings.Contains(p, "Generating didn’t finish.") {
+		t.Fatalf("a missing edge file isn't noticed:\n%s", p)
+	}
+	wantRedirect(t, w.post("/setup/generate", nil), "/setup?step=install")
+	if run := w.lastOp(); !run.OK {
+		t.Fatalf("retry failed: %s", run.Title)
+	}
+	again, _ := os.ReadFile(filepath.Join(w.s.dir, "generated", "state.json"))
+	if string(again) != string(first) {
+		t.Error("Generate replaced the tunnel keys")
+	}
+}
+
+func TestWizardFinishClosesTheWizard(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	w.generate(true)
+	wantRedirect(t, w.post("/setup/finish", nil), "/")
+	if w.s.wizardMarked() {
+		t.Error("the marker stays")
+	}
+	wantRedirect(t, w.get("/setup", w.token), "/")
+	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/")
+	// A restart doesn't reopen it, and a second run isn't possible.
+	if ph, _ := w.s.wizardPhase(); ph != phaseNone {
+		t.Errorf("phase %v", ph)
+	}
+}
+
+func TestWizardMapBesideEveryStep(t *testing.T) {
+	w := newWizHarness(t)
+	for _, step := range []string{"vps", "hostname", "certificates", "review"} {
+		html := w.page("?step=" + step)
+		if !strings.Contains(html, `id="setup-map" data-live`) || !strings.Contains(html, "The path, right now") {
+			t.Errorf("%s: no map", step)
+		}
+		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
+	}
+	// Answers appear on the map.
+	html := w.page("?step=review")
+	for _, want := range []string{wizAddr, wizHost, "immich-server:2283", "Waiting for the first samples"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the map lacks %q", want)
+		}
+	}
+	// With the first samples in, it shows them.
+	w.generate(true)
+	now := w.s.now()
+	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: 5 * time.Second})
+	html = w.page("")
+	if strings.Contains(html, "Waiting for the first samples") || !strings.Contains(html, "handshake") {
+		t.Errorf("the map ignores the gateway's status:\n%s", html)
+	}
+}
+
+func TestWizardPagesRenderCleanly(t *testing.T) {
+	w := newWizHarness(t)
+	for _, step := range []string{"vps", "hostname", "certificates", "review"} {
+		w.page("?step=" + step)
+		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
+	}
+	w.generate(true)
+	for _, how := range []string{"", "?step=install&how=ssh", "?step=install&how=manual"} {
+		w.page(how)
+	}
+}
+
+func TestWizardLiveViewIsRegistered(t *testing.T) {
+	v, ok := views.Lookup("setup")
+	if !ok {
+		t.Fatal("no setup view")
+	}
+	for _, id := range []string{"setup-status", "setup-ssh", "setup-watch", "setup-map"} {
+		if _, ok := v.Region(id); !ok {
+			t.Errorf("no region %s", id)
+		}
+	}
+	var _ = view.TopicProgress
+}
+
+// The wizard's own colour pairs, beyond the ones theme_test.go checks: text
+// on the selected option's wash, and the checklist's status words.
+func TestWizardColourPairs(t *testing.T) {
+	data, err := embedded.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := strings.ReplaceAll(string(data), "\r\n", "\n")
+	light := themeBlock(t, css, ":root,\n:root[data-theme=\"light\"]")
+	dark := themeBlock(t, css, ":root[data-theme=\"dark\"]")
+	pairs := []struct{ fg, bg, over string }{
+		{"ink", "accent-wash", "panel"}, {"ink2", "accent-wash", "panel"}, {"muted", "accent-wash", "panel"}, {"good-ink", "accent-wash", "panel"},
+		{"accent-ink", "bg", ""}, {"ink2", "bg", ""}, {"ink", "bg", ""},
+		{"muted", "panel", ""}, {"bad-ink", "panel", ""}, {"warn-ink", "panel", ""}, {"good-ink", "panel", ""},
+		{"muted", "sunk", ""},
+	}
+	for name, tokens := range map[string]themeTokens{"light": light, "dark": dark} {
+		for _, p := range pairs {
+			bg := parseColour(t, tokens[p.bg])
+			if p.over != "" {
+				bg = bg.over(parseColour(t, tokens[p.over]))
+			}
+			fg := parseColour(t, tokens[p.fg])
+			if fg.a != 1 {
+				fg = fg.over(bg)
+			}
+			if c := contrast(fg, bg); c < 4.5 {
+				t.Errorf("%s: --%s on --%s %s is %.2f:1", name, p.fg, p.bg, p.over, c)
+			}
+		}
+	}
+}

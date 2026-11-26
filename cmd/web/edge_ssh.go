@@ -505,18 +505,20 @@ func hostOf(target string) string {
 	return host
 }
 
-// sshTrust saves the new host keys of the last passed test.
-func (s *server) sshTrust(w http.ResponseWriter, r *http.Request) {
+// errNoPassedTest: there is no passed connection test whose host keys could
+// be trusted.
+var errNoPassedTest = errors.New("there is no passed connection test")
+
+// trustTest saves the new host keys of the last passed test and marks the
+// test trusted. P2: the wizard's install step shares it with sshTrust.
+func (s *server) trustTest() error {
 	es := s.edge()
 	t := es.getTest()
 	if t == nil || !t.Done || !t.Passed {
-		http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
-		return
+		return errNoPassedTest
 	}
 	if err := s.trustHostKeys(t.NewKeys); err != nil {
-		s.log.Printf("saving the host key: %v", err)
-		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")
-		return
+		return err
 	}
 	es.mu.Lock()
 	if es.test == t {
@@ -527,7 +529,20 @@ func (s *server) sshTrust(w http.ResponseWriter, r *http.Request) {
 		es.test = &trusted
 	}
 	es.mu.Unlock()
-	http.Redirect(w, r, "/edge?setup=1&msg=trusted", http.StatusSeeOther)
+	return nil
+}
+
+// sshTrust saves the new host keys of the last passed test.
+func (s *server) sshTrust(w http.ResponseWriter, r *http.Request) {
+	switch err := s.trustTest(); {
+	case errors.Is(err, errNoPassedTest):
+		http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
+	case err != nil:
+		s.log.Printf("saving the host key: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")
+	default:
+		http.Redirect(w, r, "/edge?setup=1&msg=trusted", http.StatusSeeOther)
+	}
 }
 
 // sshCancel forgets the test and closes the setup ("It doesn't match",

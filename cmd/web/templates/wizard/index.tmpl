@@ -1,0 +1,285 @@
+{{/* Ticket P2: the setup wizard (plan A Decisions 19-22, plan B § Steps 6 →
+Wizard). Data: wizPage. Plain forms, POST-redirect-GET, no script. Steps 1-4
+fill in a draft held by the server; Generate writes hearthgate.yml and the
+keys; the install step watches for the edge by itself. The map beside every
+step is V2's. Regions (setup-status, setup-ssh, setup-watch, setup-map) are
+the install step's live view; text from the VPS (host key fingerprints) is
+cleaned before it gets here and escaped like everything else. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol wizard">
+<div><p class="eyebrow">Set up</p><h1 class="h1">Connect your VPS and publish a first service</h1></div>
+{{- with .Note}}
+<p class="note {{.Class}}" role="status">{{.Text}}</p>
+{{- end}}
+<ol class="wsteps" aria-label="Setup steps">
+{{- range .Steps}}
+<li class="{{.Class}}">{{if .Href}}<a class="wnum" href="{{.Href}}" aria-label="{{.Aria}}">{{template "wizard-num" .}}</a>{{else}}<span class="wnum"{{if eq .Class "cur"}} aria-current="step"{{end}} aria-label="{{.Aria}}">{{template "wizard-num" .}}</span>{{end}}<span class="wl">{{.Label}}</span></li>
+{{- end}}
+</ol>
+<div class="wcols">
+<section class="card cardp wmain">
+{{- if eq .Step "vps"}}{{template "wizard-vps" .}}
+{{- else if eq .Step "hostname"}}{{template "wizard-hostname" .}}
+{{- else if eq .Step "certificates"}}{{template "wizard-certificates" .}}
+{{- else if eq .Step "review"}}{{template "wizard-review" .}}
+{{- else}}{{template "wizard-install" .}}{{end}}
+</section>
+<aside class="card cardp wmap" aria-labelledby="map-title"><div id="setup-map" data-live>{{template "wizard-map" .}}</div></aside>
+</div>
+</div>{{end}}{{end}}
+
+{{/* wizard-num: a step's number, or a tick once it is done. Data: wizStepView. */}}
+{{define "wizard-num"}}{{if .Done}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>{{else}}{{.Num}}{{end}}{{end}}
+
+{{/* wizard-top: the problems no field of the step shows. Data: wizPage. */}}
+{{define "wizard-top"}}{{range .Top}}<p class="error" role="alert">{{.}}</p>
+{{end}}{{end}}
+
+{{/* ---------------------------------------------------------------- 1 */}}
+{{define "wizard-vps"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="vps">
+<div><h2 class="h2 wtitle">Where is your VPS?</h2>
+<p class="ink2">Home dials out to this address to open the tunnel, so it has to be reachable from the internet. Your home address doesn’t matter, and it works behind CGNAT.</p></div>
+{{template "wizard-top" .}}
+<div class="fld"><label for="addr">Public IP address or hostname</label>
+<input id="addr" class="inp mono" type="text" name="addr" spellcheck="false" autocomplete="off" value="{{.Addr}}">
+{{template "configedit-errors" (.Errs.For "edge.address")}}
+<p class="hint">The VPS needs {{.HTTPS}}/tcp, {{.HTTP}}/tcp and {{.WG}}/udp open to the internet.</p></div>
+<details{{if or (.Errs.For "edge.wireguard_port") (.Errs.For "edge.https_port") (.Errs.For "edge.http_port")}} open{{end}}>
+<summary>Advanced: ports on the VPS</summary>
+<div class="wgrid">
+<div class="fld"><label for="wg-port">Tunnel port (UDP)</label><input id="wg-port" class="inp mono" type="text" inputmode="numeric" name="wg-port" value="{{.WG}}">
+{{template "configedit-errors" (.Errs.For "edge.wireguard_port")}}<p class="hint">Home dials out to it.</p></div>
+<div class="fld"><label for="https-port">HTTPS port</label><input id="https-port" class="inp mono" type="text" inputmode="numeric" name="https-port" value="{{.HTTPS}}">
+{{template "configedit-errors" (.Errs.For "edge.https_port")}}<p class="hint">Where visitors connect.</p></div>
+<div class="fld"><label for="http-port">HTTP port</label><input id="http-port" class="inp mono" type="text" inputmode="numeric" name="http-port" value="{{.HTTP}}">
+{{template "configedit-errors" (.Errs.For "edge.http_port")}}<p class="hint">Only redirects to HTTPS.</p></div>
+</div>
+</details>
+<div class="wnav"><button class="btn" type="submit" name="go" value="next">Continue</button></div>
+</form>{{end}}
+
+{{/* ---------------------------------------------------------------- 2 */}}
+{{define "wizard-hostname"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="hostname">
+<button class="sr" type="submit" name="go" value="next" tabindex="-1" aria-hidden="true">Continue</button>
+<div><h2 class="h2 wtitle">What do you want to publish first?</h2>
+<p class="ink2">A public hostname, and the container at home it should reach. You can add more later from the dashboard.</p></div>
+{{template "wizard-top" .}}
+<div class="wgrid wide">
+<div class="fld"><label for="host">Public hostname</label><input id="host" class="inp mono" type="text" name="host" spellcheck="false" autocomplete="off" value="{{.Host}}"></div>
+<div class="fld"><label for="target">Home container and port</label><input id="target" class="inp mono" type="text" name="target" spellcheck="false" autocomplete="off" value="{{.Target}}"></div>
+</div>
+{{template "configedit-errors" .PubErrs}}
+<div class="note {{.DNS.Class}} wdns">
+<span class="wnote"><strong>{{.DNS.Title}}</strong><span>{{.DNS.Body}}</span></span>
+<button class="btnq" type="submit" name="go" value="check">Check DNS</button>
+</div>
+<div class="wsnip"><p class="hint">The container has to join the <span class="kbd">hearthgate-dmz</span> network. In its own compose file:</p>
+<pre class="term">services:
+  {{.Container}}:
+    networks: [default, hearthgate-dmz]
+
+networks:
+  hearthgate-dmz: { external: true }</pre></div>
+<div class="wnav"><button class="btn" type="submit" name="go" value="next">Continue</button><button class="btn2" type="submit" name="go" value="back">Back</button></div>
+</form>{{end}}
+
+{{/* ---------------------------------------------------------------- 3 */}}
+{{define "wizard-certificates"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="certificates">
+<div><h2 class="h2 wtitle">Certificates</h2>
+<p class="ink2">Caddy at home gets a certificate for each hostname the first time it’s visited, and renews it by itself. The VPS never holds the certificates or their keys.</p></div>
+{{template "wizard-top" .}}
+{{- with .DNSNote}}
+<div class="note info"><span>{{.}}</span></div>
+{{- end}}
+<fieldset class="wfield"><legend>Certificate authority</legend>
+{{- range .CAs}}
+<label class="radio"><input type="radio" name="ca" value="{{.Value}}"{{if .On}} checked{{end}}>
+<span class="rtext"><strong>{{.Label}}{{with .Badge}}<span class="t-ok"> · {{.}}</span>{{end}}</strong>
+<span class="ink2">{{.Summary}}</span>
+<span class="small"><span class="muted">Needs:</span> {{.Needs}}</span>
+<span class="small"><span class="muted">Trade-off:</span> {{.Tradeoff}}</span></span></label>
+{{- end}}
+{{template "configedit-errors" (.Errs.For "tls.ca")}}
+</fieldset>
+<details{{if .Errs.For "tls.email"}} open{{end}}>
+<summary>Advanced: contact email</summary>
+<div class="fld wnarrow"><label for="email">Contact email (optional)</label>
+<input id="email" class="inp" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.Email}}">
+{{template "configedit-errors" (.Errs.For "tls.email")}}
+<p class="hint">Given to the certificate authority as the account’s contact. Let’s Encrypt no longer sends expiry warnings and Caddy renews on its own, so most people leave this empty.</p></div>
+</details>
+<div class="wnav"><button class="btn" type="submit" name="go" value="next">Continue</button><button class="btn2" type="submit" name="go" value="back">Back</button></div>
+</form>{{end}}
+
+{{/* ---------------------------------------------------------------- 4 */}}
+{{define "wizard-review"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="review">
+<div><h2 class="h2 wtitle">Review</h2>
+<p class="ink2">This is the <span class="kbd">hearthgate.yml</span> the UI will write. Generating also creates the tunnel keys and both stacks’ files.</p></div>
+{{template "wizard-top" .}}
+<pre class="term">{{.YAML}}</pre>
+<div class="note wtraffic">
+<span class="wnote"><strong>Show traffic on the dashboard</strong><span class="hint">Caddy writes one line per request: hostname, status, size and duration. No visitor addresses, paths or headers. Hearthgate keeps only per-minute counts. You can turn it off later in Settings.</span></span>
+<label class="wcheck"><input type="checkbox" name="traffic" value="1"{{if .Traffic}} checked{{end}}> <span>Traffic statistics</span></label>
+</div>
+<ul class="wlist">
+<li><span class="kbd">generated/state.json</span> holds both WireGuard keys. Keep it private and backed up.</li>
+<li><span class="kbd">generated/home/</span>: the home gateway is already running and loads these by itself. It also starts reporting the tunnel’s state to the dashboard.</li>
+<li><span class="kbd">generated/edge/</span>: the four files for the VPS. You install them in the last step.</li>
+</ul>
+<div class="wnav"><button class="btn" type="submit" formaction="/setup/generate">Generate</button><button class="btn2" type="submit" name="go" value="preview">Update the preview</button><button class="btn2" type="submit" name="go" value="back">Back</button></div>
+</form>{{end}}
+
+{{/* ---------------------------------------------------------------- 5 */}}
+{{define "wizard-install"}}{{with .Install}}<div class="wform">
+<div id="setup-status" data-live>{{template "wizard-status" $}}</div>
+{{- if eq .Gen "done"}}
+<div><h2 class="h2 wtitle">Install the edge on your VPS</h2>
+<p class="ink2">The edge is the small stack on the VPS that takes visitors’ connections and passes them through the tunnel. Either way, this page watches from home and moves on by itself once the edge answers.</p></div>
+{{template "wizard-top" $}}
+<nav class="wchoose" aria-label="How to install the edge">
+<a class="radio{{if eq .How "ssh"}} on{{end}}" href="/setup?step=install&amp;how=ssh"{{if eq .How "ssh"}} aria-current="true"{{end}}><span class="rtext"><strong>Over SSH, from here <span class="t-ok">· recommended</span></strong><span class="hint">Hearthgate installs the edge now, and later updates it, restarts it and shows its logs. It uses a key of its own, which only reaches the user you name.</span></span></a>
+<a class="radio{{if eq .How "manual"}} on{{end}}" href="/setup?step=install&amp;how=manual"{{if eq .How "manual"}} aria-current="true"{{end}}><span class="rtext"><strong>I’ll copy the files over myself</strong><span class="hint">Hearthgate never connects to the VPS. The dashboard still shows the tunnel and your hostnames, measured from home.</span></span></a>
+</nav>
+{{- if eq .How "ssh"}}
+{{- if .SSHOn}}
+<div id="setup-ssh" data-live>{{template "wizard-ssh" $}}</div>
+{{- else}}
+{{- with .SSH}}{{if .AuthCmd}}
+<form class="wform wtop" method="post" action="/setup/ssh/test">{{template "csrf" $}}{{template "configedit-hash" $.File}}
+<div class="fld wnarrow"><label for="su">SSH user on the VPS that can run docker</label>
+<input id="su" class="inp mono" type="text" name="user" spellcheck="false" autocomplete="off" value="{{$.Install.User}}"></div>
+<div class="wsnip"><strong>Authorise Hearthgate’s own key on the VPS</strong>
+<p class="hint">From a computer that can already log in to it, run:</p>
+<pre class="term wrap">{{.AuthCmd}}</pre>
+<p class="hint">The private key stays in the UI’s own volume, and the UI can’t use any other key. Fingerprint: <span class="mono">{{.Key.Fingerprint}}</span></p></div>
+<details{{if or $.Install.DirErrs $.Install.PortErrs}} open{{end}}>
+<summary>Advanced: where on the VPS, and the SSH port</summary>
+<div class="wgrid">
+<div class="fld"><label for="dir">Directory on the VPS</label><input id="dir" class="inp mono" type="text" name="dir" spellcheck="false" autocomplete="off" value="{{$.Install.Dir}}">
+{{template "configedit-errors" $.Install.DirErrs}}<p class="hint">Relative to the SSH user’s home.</p></div>
+<div class="fld"><label for="ssh-port">SSH port</label><input id="ssh-port" class="inp mono" type="text" inputmode="numeric" name="ssh-port" value="{{$.Install.SSHPort}}">
+{{template "configedit-errors" $.Install.PortErrs}}</div>
+</div>
+</details>
+<div class="actions"><button class="btn2" type="submit"{{if $.Install.Busy}} disabled{{end}}>Test connection</button><span class="hint">Connects as {{.Target}} and checks that docker runs there.</span></div>
+</form>
+{{- else}}
+<form class="wform wtop" method="post" action="/setup/ssh/key">{{template "csrf" $}}
+<p class="ink2">Hearthgate connects with a key of its own. Make it, then authorise it on the VPS.</p>
+<div class="actions"><button class="btn2" type="submit">Make Hearthgate’s SSH key</button></div>
+</form>
+{{- end}}{{end}}
+<div id="setup-ssh" data-live>{{template "wizard-ssh" $}}</div>
+{{- end}}
+{{- else}}
+<div class="wform wtop">
+<p>Download the four files, copy the archive to the VPS, then run these there, as a user that can run docker:</p>
+<div class="actions"><a class="btn2" href="/edge/bundle">Download hearthgate-edge.tar.gz</a><a class="btnq" href="/edge">See each file</a></div>
+<pre class="term">{{.Cmds.Extract}}
+{{.Cmds.Chmod}}
+{{.Cmds.Env}}
+{{.Cmds.Up}}</pre>
+<ul class="wlist">
+{{- range .Files}}
+<li><span class="kbd">{{.Path}}</span> {{.What}}{{if .Secret}} (holds the edge’s keys: shown only on the Edge page, on request){{end}}</li>
+{{- end}}
+</ul>
+<details{{if .DirErrs}} open{{end}}>
+<summary>Advanced: where on the VPS</summary>
+<form class="wform" method="post" action="/setup/options">{{template "csrf" $}}{{template "configedit-hash" $.File}}
+<div class="fld wnarrow"><label for="dir">Directory on the VPS</label><input id="dir" class="inp mono" type="text" name="dir" spellcheck="false" autocomplete="off" value="{{.Dir}}">
+{{template "configedit-errors" .DirErrs}}<p class="hint">Relative to your home directory there. The commands above follow it.</p></div>
+<div class="actions"><button class="btn2" type="submit">Save</button></div>
+</form>
+</details>
+</div>
+{{- end}}
+<div id="setup-watch" data-live>{{template "wizard-watch" $}}</div>
+<div class="wnav"><form method="post" action="/setup/finish">{{template "csrf" $}}<button class="btn2" type="submit">Skip for now</button></form></div>
+{{- end}}
+</div>{{end}}{{end}}
+
+{{/* wizard-status: how Generate stands. A live region (setup-status). */}}
+{{define "wizard-status"}}{{with .Install}}
+{{- if eq .Gen "done"}}
+<div class="note ok"><span><strong>Generated.</strong> <span class="kbd">hearthgate.yml</span>, the tunnel keys and both stacks’ files are written, and the home gateway has loaded its files. It is waiting for the edge.</span></div>
+{{- if .GenFresh}}
+<p><a class="btn" href="/setup?step=install">Continue</a></p>
+{{- end}}
+{{- else if eq .Gen "running"}}
+<div class="note info" role="status"><span><strong>Generating.</strong> The tunnel keys and both stacks’ files are being written.</span></div>
+{{- else}}
+<div class="note bad" role="alert"><span><strong>Generating didn’t finish.</strong> {{if .GenText}}{{.GenText}}{{else}}It stopped before the files were written.{{end}} hearthgate.yml is saved and no key was replaced.</span></div>
+<form method="post" action="/setup/generate">{{template "csrf" $}}<button class="btn" type="submit"{{if .Busy}} disabled{{end}}>Generate again</button></form>
+{{- end}}
+{{- end}}{{end}}
+
+{{/* wizard-ssh: where the SSH setup stands. A live region (setup-ssh). */}}
+{{define "wizard-ssh"}}{{with .Install}}{{if and (eq .Gen "done") (eq .How "ssh")}}
+{{- if .SSHOn}}
+<div class="note ok"><span><strong>SSH access is on</strong> as <span class="mono">{{.Target}}</span>. Hearthgate installs the edge, and later updates it, over SSH with its own key.</span></div>
+<form method="post" action="/setup/ssh/deploy">{{template "csrf" $}}<button class="btn" type="submit"{{if .Busy}} disabled{{end}}>Install the edge</button></form>
+{{- else}}{{with .SSH}}{{with .Test}}
+{{- if not .Done}}
+<div class="note info" role="status"><span>Testing the connection as <span class="mono">{{.Target}}</span> …</span></div>
+{{- else if not .Passed}}
+<div class="note bad" role="alert"><span><strong>Not connected, and nothing was saved.</strong> The output says why. Fix that, then test again. <a href="/ops">Show the output</a></span></div>
+{{- else if not .Trusted}}
+<div class="note info wcol">
+<strong>First connection to {{$.Install.Address}}</strong>
+<span>The VPS presented this host key. Compare it with the one your provider’s console shows, or run <span class="kbd">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</span> on the VPS.</span>
+{{- range .NewFPs}}
+<span class="mono small wrap">{{.}}</span>
+{{- end}}
+<div class="actions">
+<form method="post" action="/setup/ssh/trust">{{template "csrf" $}}<button class="btn" type="submit">It matches: trust it</button></form>
+<form method="post" action="/setup/ssh/cancel">{{template "csrf" $}}<button class="btn2" type="submit">It doesn’t match</button></form>
+</div>
+</div>
+{{- else if $.Install.SSH.Ready}}
+<div class="note ok"><span><strong>Connected as <span class="mono">{{.Target}}</span>.</strong> Docker with the compose plugin runs there. The host key is saved in generated/known_hosts, the same file ctl uses.</span></div>
+<form method="post" action="/setup/ssh/deploy">{{template "csrf" $}}<button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Install the edge</button></form>
+{{- else}}
+<div class="note warn" role="status"><span>That test is too old, or for another user. Test the connection again.</span></div>
+{{- end}}
+{{- end}}{{end}}{{end}}
+{{- end}}{{end}}{{end}}
+
+{{/* wizard-watch: the edge, the tunnel and the certificate, watched from
+home. A live region (setup-watch). There is no "I've installed it" button:
+the page moves on by itself. */}}
+{{define "wizard-watch"}}{{with .Install}}{{if eq .Gen "done"}}<div class="wwatch">
+<div class="wwhead"><h3 class="h3">{{if .Watch.Done}}The edge is up{{else if .Watch.Failed}}Home hasn’t connected to the edge{{else}}Watching for the edge{{end}}</h3></div>
+<ol class="cps">
+{{- range .Watch.Items}}
+<li class="cp {{.State}}"><span class="sb">{{template "wizard-icon" .State}}</span><span class="ctext"><span class="cl">{{.Label}}</span><span class="cs">{{.Sub}}</span></span></li>
+{{- end}}
+</ol>
+<p class="hint">{{if eq .How "ssh"}}The install runs over SSH. The rest is measured from home, exactly as the dashboard will keep measuring it.{{else}}Hearthgate never connects to the VPS. It probes {{.HTTPSPort}} the way a visitor would, and reads the tunnel’s handshake from the home gateway, so it sees the edge come up by itself.{{end}}</p>
+{{- if .Watch.Done}}
+<div class="note ok wcol" role="status"><strong>Hearthgate is running</strong><span>{{.Watch.Body}}</span>
+<form method="post" action="/setup/finish">{{template "csrf" $}}<button class="btn" type="submit">Open the dashboard</button></form></div>
+{{- else if .Watch.Failed}}
+<div class="note bad wcol" role="alert"><strong>Home hasn’t connected to the edge</strong>
+<span>The edge answers on {{.HTTPSPort}}, so it is installed and running. No tunnel handshake has arrived, so the problem is the path from home to it:</span>
+<ul class="wlist">
+{{- range .Watch.Hints}}
+<li>{{.}}</li>
+{{- end}}
+</ul>
+<form method="post" action="/setup/watch"><input type="hidden" name="how" value="{{.How}}">{{template "csrf" $}}<button class="btn" type="submit">Keep watching</button></form></div>
+{{- end}}
+</div>{{end}}{{end}}{{end}}
+
+{{/* wizard-icon: a checklist line's icon. Its word is in the line's class,
+so a screen reader gets it too. Data: the state. */}}
+{{define "wizard-icon"}}<svg class="ic si{{if eq . "run"}} spin{{end}}" viewBox="0 0 16 16" aria-hidden="true">
+{{- if eq . "ok"}}<path d="M3 8.5l3 3 7-7"/>
+{{- else if eq . "warn"}}<path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/>
+{{- else if eq . "fail"}}<circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>
+{{- else if eq . "run"}}<path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5"/>
+{{- else}}<path d="M3.5 8h9"/>{{end}}</svg><span class="sr">{{if eq . "ok"}}done{{else if eq . "warn"}}done, with a warning{{else if eq . "fail"}}failed{{else if eq . "run"}}running{{else}}waiting{{end}}: </span>{{end}}
+
+{{/* wizard-map: V2's map, and what to know about the keys. A live region
+(setup-map). */}}
+{{define "wizard-map"}}{{template "map" .Map}}
+<p class="hint">{{.MapFoot}}</p>{{end}}
