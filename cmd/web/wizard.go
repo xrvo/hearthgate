@@ -489,7 +489,7 @@ func wizMessageOf(key string) *wizNote {
 // renderWizard writes the wizard page. live is the install step's view
 // attributes, nil for the draft steps.
 func (s *server) renderWizard(w http.ResponseWriter, r *http.Request, status int, pg *wizPage, live *liveMain) {
-	s.render(w, r, status, "wizard/index", page{Title: "Set up", Nav: "dashboard", Live: live, Data: pg})
+	s.render(w, r, status, "wizard/index", page{Title: "Set up", Nav: "setup", Live: live, Data: pg})
 }
 
 // draftPage builds the page of step n from the draft. The caller holds wz.mu.

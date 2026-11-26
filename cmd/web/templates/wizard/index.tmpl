@@ -115,7 +115,7 @@ networks:
 <div><h2 class="h2 wtitle">Review</h2>
 <p class="ink2">This is the <span class="kbd">hearthgate.yml</span> the UI will write. Generating also creates the tunnel keys and both stacks’ files.</p></div>
 {{template "wizard-top" .}}
-<pre class="term">{{.YAML}}</pre>
+<pre class="term wrap">{{.YAML}}</pre>
 <div class="note wtraffic">
 <span class="wnote"><strong>Show traffic on the dashboard</strong><span class="hint">Caddy writes one line per request: hostname, status, size and duration. No visitor addresses, paths or headers. Hearthgate keeps only per-minute counts. You can turn it off later in Settings.</span></span>
 <label class="wcheck"><input type="checkbox" name="traffic" value="1"{{if .Traffic}} checked{{end}}> <span>Traffic statistics</span></label>

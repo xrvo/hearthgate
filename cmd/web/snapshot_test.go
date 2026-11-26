@@ -83,6 +83,14 @@ func TestWriteSnapshots(t *testing.T) {
 		write("setup-"+st.Key+".html", w.Body.String())
 	}
 
+	// The install step, which needs a generated config, over SSH and by hand.
+	wz.fillTo("")
+	if run := wz.generate(true); !run.OK {
+		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
+	}
+	write("setup-install-ssh.html", wz.page("?step=install&how=ssh"))
+	write("setup-install-manual.html", wz.page("?step=install&how=manual"))
+
 	// /claim before anyone has claimed, /login after.
 	h := newHarness(t)
 	write("claim.html", h.get("/claim", "").Body.String())
