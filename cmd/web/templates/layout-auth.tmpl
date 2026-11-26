@@ -1,47 +1,47 @@
 {{/* Ticket W2: the claim, sign-in, password and message pages' bodies. */}}
-{{define "claim-form"}}<section class="auth">
+{{define "claim-form"}}<section class="auth card cardp">
 <h1>Choose a password</h1>
 <p>Enter the setup code from the server's log (<code>docker compose logs hearthgate</code>), then choose the password you'll sign in with. The code works once.</p>
 {{with .Data.Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 <form method="post" action="/claim">
 <label for="code">Setup code</label>
-<input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
+<input class="inp" id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus>
 <label for="password">Password</label>
-<input id="password" name="password" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
+<input class="inp" id="password" name="password" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
 <label for="confirm">The password again</label>
-<input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
+<input class="inp" id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
 <p class="hint">At least {{.Data.MinLen}} characters.</p>
-<button type="submit">Set the password and sign in</button>
+<button class="btn" type="submit">Set the password and sign in</button>
 </form>
 </section>
 {{end}}
 
-{{define "signin-form"}}<section class="auth">
+{{define "signin-form"}}<section class="auth card cardp">
 <h1>Sign in</h1>
 {{with .Data.Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 <form method="post" action="/login">
 <label for="password">Password</label>
-<input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-<button type="submit">Sign in</button>
+<input class="inp" id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+<button class="btn" type="submit">Sign in</button>
 </form>
 <p class="hint">Forgot it? Run <code>docker compose exec hearthgate web reset-password</code> on the server for a new setup code.</p>
 </section>
 {{end}}
 
-{{define "password-form"}}<section class="auth">
+{{define "password-form"}}<section class="auth card cardp">
 <h1>Change the password</h1>
 {{if .Data.Done}}<p class="notice" role="status">Password changed. Other sessions were signed out.</p>{{end}}
 {{with .Data.Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 <form method="post" action="/password">
 {{template "csrf" .}}
 <label for="current">Current password</label>
-<input id="current" name="current" type="password" autocomplete="current-password" required>
+<input class="inp" id="current" name="current" type="password" autocomplete="current-password" required>
 <label for="password">New password</label>
-<input id="password" name="password" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
+<input class="inp" id="password" name="password" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
 <label for="confirm">The new password again</label>
-<input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
+<input class="inp" id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="{{.Data.MinLen}}" required>
 <p class="hint">At least {{.Data.MinLen}} characters. Changing it signs out every other session and closes their live updates.</p>
-<button type="submit">Change the password</button>
+<button class="btn" type="submit">Change the password</button>
 </form>
 </section>
 {{end}}
