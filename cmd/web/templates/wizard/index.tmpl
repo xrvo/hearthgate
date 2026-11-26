@@ -263,7 +263,7 @@ the page moves on by itself. */}}
 <span>The edge answers on {{.HTTPSPort}}, so it is installed and running. No tunnel handshake has arrived, so the problem is the path from home to it:</span>
 <ul class="wlist">
 {{- range .Watch.Hints}}
-<li>{{.}}</li>
+<li>{{template "hint-text" .}}</li>
 {{- end}}
 </ul>
 <form method="post" action="/setup/watch"><input type="hidden" name="how" value="{{.How}}">{{template "csrf" $}}<button class="btn" type="submit">Keep watching</button></form></div>
