@@ -192,7 +192,15 @@ expect "the home tunnel has NET_ADMIN (the check below works)" home exec -T gate
 refuse "caddy has no NET_ADMIN, so cannot change the home firewall" home exec -T caddy sh -c "$net_admin"
 refuse "the home stream proxy has no NET_ADMIN, so cannot change the home firewall" home exec -T stream sh -c "$net_admin"
 refuse "the edge proxy has no NET_ADMIN, so cannot change the edge firewall" edge exec -T proxy sh -c "$net_admin"
-refuse "the home tunnel's configuration is read-only inside it" home exec -T gateway sh -c 'echo x >> /config/wg_confs/firewall.sh'
+# Since H2 the tunnel's files are data (wg0.conf, firewall.rules, agent-ports)
+# mounted read-only at /etc/hearthgate; the gateway's own watcher loads the
+# default-deny firewall before the tunnel. There is no firewall.sh to run.
+refuse "the home tunnel's configuration is read-only inside the gateway" home exec -T gateway sh -c 'echo x >> /etc/hearthgate/wg0.conf'
+refuse "the home tunnel's firewall rules are read-only inside the gateway" home exec -T gateway sh -c 'echo x >> /etc/hearthgate/firewall.rules'
+refuse "no firewall script is rendered for the home tunnel (the rules are data)" test -e "$WORK/generated/home/tunnel/firewall.sh"
+expect "the rendered tunnel files are the data files only" sh -c "cd '$WORK/generated/home/tunnel' && ls | sort | tr '\\n' ' ' | grep -qx 'agent-ports firewall.rules wg0.conf '"
+expect "the gateway's watcher loaded the default-deny firewall (INPUT and FORWARD DROP)" home exec -T gateway sh -c 'iptables -S INPUT | grep -q -- "-P INPUT DROP" && iptables -S FORWARD | grep -q -- "-P FORWARD DROP"'
+expect "the gateway loaded the rendered rules (it has rules beyond the policies)" home exec -T gateway sh -c 'iptables -S | grep -q -- "^-A "'
 # Runs the health check from docker-compose.yml: tunnel up, firewall default-deny.
 gateway_healthy() { home exec -T gateway sh -c "$(docker inspect -f '{{index .Config.Healthcheck.Test 1}}' "$(home ps -q gateway)")"; }
 expect "the home gateway is still healthy and default-deny afterwards" gateway_healthy
@@ -244,7 +252,7 @@ home start caddy >/dev/null 2>&1
 [ "$down_rc" != 0 ] && pass "ctl check fails while the gateway's TLS listener is down" || fail "ctl check fails while the gateway's TLS listener is down"
 says "the failure says where to look" "no TLS answer came back from home" "$down_out"
 says "and what to run" "docker compose logs caddy" "$down_out"
-apply_unchanged() { docker run --rm "${IMAGES[@]}" -v "$WORK_MOUNT:/work" --entrypoint ctl hearthgate:e2e apply | grep -q 'Nothing to change'; }
+apply_unchanged() { apply_out=$(docker run --rm "${IMAGES[@]}" -v "$WORK_MOUNT:/work" --entrypoint ctl hearthgate:e2e apply </dev/null 2>&1); case $apply_out in *"Nothing to change"*) return 0 ;; esac; echo "$apply_out" | head -15 | cut -c1-200; return 1; }
 expect "ctl apply reports nothing to change" apply_unchanged
 
 echo "== ctl edge: stop, inspect and restart the running edge"
@@ -293,6 +301,68 @@ else
 fi
 expect "the first hostname still answers" sh -c "curl -sk --max-time 10 --resolve 'app.e2e.test:$HTTPS_PORT:127.0.0.1' 'https://app.e2e.test:$HTTPS_PORT/' | grep -q '^Hostname:'"
 
+
+echo "== The web UI: setup code, claim, sign-in, and what it must not do"
+# Z3: add monitoring checks (Activity, Edge page meters) to this section.
+WEB_PORT=${HEARTHGATE_WEB_PORT:-18484}
+export HEARTHGATE_WEB_PORT=$WEB_PORT
+UI="https://localhost:$WEB_PORT"
+JAR="$WORK/ui.jar"
+# The UI refuses to run as root, so the project must belong to someone else.
+docker run --rm -v "$WORK_MOUNT:/w" "$ALPINE" chown 1000:1000 /w
+home up -d >/dev/null 2>&1 || true
+ui_logs=""
+for _ in $(seq 1 30); do
+	ui_logs=$(home logs hearthgate 2>&1 || true)
+	echo "$ui_logs" | grep -q 'Setup code:' && break
+	sleep 2
+done
+code=$(echo "$ui_logs" | sed -n 's/.*Setup code: *//p' | tail -1 | tr -d '\r ')
+pin=$(echo "$ui_logs" | sed -n 's/.*curl --pinnedpubkey): *//p' | tail -1 | tr -d '\r ')
+says "the UI prints its certificate pin and a setup code" "Setup code:" "$ui_logs"
+expect "the stack still comes up with the UI service (gateway healthy)" gateway_healthy
+pin_out=$(curl -s --max-time 10 --pinnedpubkey "$pin" -k -o /dev/null -w "%{http_code}" "$UI/login" 2>&1 || true)
+if [ -n "$pin" ] && [ "$pin_out" != 000 ] && [ "${pin_out%% *}" != 000 ]; then pass "the UI answers over HTTPS pinned to the printed key"; else fail "the UI answers over HTTPS pinned to the printed key ($pin_out)"; fi
+uc() { curl -sk --max-time 10 -c "$JAR" -b "$JAR" "$@"; }
+code_of() { uc -o /dev/null -w "%{http_code}" "$@" || true; }
+tok() { { uc "$UI$1" | tr '\n' ' ' | grep -o '<input[^>]*name="csrf"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p'; } || true; }
+is() { [ "$1" = "$2" ]; }
+unauth=$(code_of "$UI/")
+if is "$unauth" 303; then pass "an unauthenticated request is redirected, not served"; else fail "an unauthenticated request is redirected, not served (got $unauth)"; fi
+refuse "an unauthenticated request gets no dashboard content" sh -c "curl -sk '$UI/' | grep -qi 'edge'"
+t=$(tok /claim)
+PW='e2e-correct-horse-battery-staple'
+claim() { code_of -X POST "$UI/claim" "$@" --data-urlencode "csrf=$t" --data-urlencode "password=$PW" --data-urlencode "confirm=$PW"; }
+if is "$(claim -H "Origin: https://evil.example" --data-urlencode "code=$code")" 403; then pass "a claim with another site's Origin is refused"; else fail "a claim with another site's Origin is refused"; fi
+if is "$(claim --data-urlencode "code=$code")" 403; then pass "a claim with no Origin is refused"; else fail "a claim with no Origin is refused"; fi
+if is "$(claim -H "Origin: $UI" --data-urlencode "code=000000-wrong")" 403; then pass "a wrong setup code is refused"; else fail "a wrong setup code is refused"; fi
+claim_rc=$(claim -H "Origin: $UI" --data-urlencode "code=$code")
+if is "$claim_rc" 303; then pass "the setup code claims the UI and sets the password"; else fail "the setup code claims the UI and sets the password (got $claim_rc)"; fi
+claim_loc=$(uc -s -D - -o /dev/null "$UI/claim" || true)
+if echo "$claim_loc" | grep -qi "^location: /login"; then pass "the claim page closes once claimed (single-use code)"; else fail "the claim page closes once claimed (single-use code)"; fi
+rm -f "$JAR"; t=$(tok /login)
+signin() { code_of -X POST "$UI/login" "$@" --data-urlencode "csrf=$t"; }
+if is "$(signin -H "Origin: $UI" --data-urlencode "password=wrong-password-123")" 403; then pass "a wrong password is refused"; else fail "a wrong password is refused"; fi
+if is "$(signin -H "Origin: https://evil.example" --data-urlencode "password=$PW")" 403; then pass "sign-in with another site's Origin is refused"; else fail "sign-in with another site's Origin is refused"; fi
+if is "$(signin -H "Origin: $UI" --data-urlencode "password=$PW")" 303; then pass "sign-in with the new password works"; else fail "sign-in with the new password works"; fi
+home_loc=$(uc -o /dev/null -w "%{http_code} %{redirect_url}" "$UI/" || true)
+if echo "$home_loc" | grep -qE "/(login|claim)"; then fail "a signed-in request reaches the dashboard ($home_loc)"; else pass "a signed-in request reaches the dashboard ($home_loc)"; fi
+rc=$(code_of -X POST "$UI/logout" -H "Origin: https://evil.example"); if is "$rc" 403 || is "$rc" 303; then pass "a signed-in POST from another Origin is refused"; else fail "a signed-in POST from another Origin is refused (got $rc)"; fi
+rc=$(code_of -X POST "$UI/logout" -H "Origin: $UI"); if is "$rc" 403 || is "$rc" 303; then pass "a signed-in POST without the CSRF token is refused"; else fail "a signed-in POST without the CSRF token is refused (got $rc)"; fi
+home_loc=$(uc -o /dev/null -w "%{http_code} %{redirect_url}" "$UI/" || true)
+if echo "$home_loc" | grep -qE "/(login|claim)"; then fail "refused POSTs do not end the session ($home_loc)"; else pass "refused POSTs do not end the session"; fi
+# Must-nots.
+refuse "the edge cannot reach the UI port" edge exec -T tunnel nc -z -w 3 "$HOME_IP" 8484
+ui_id=$(home ps -q hearthgate)
+ui_exec() { docker exec "$ui_id" "$@"; }
+refuse "the UI cannot write docker-compose.yml" ui_exec sh -c 'echo x >> /work/docker-compose.yml'
+refuse "the UI cannot write .env" ui_exec sh -c 'echo x >> /work/.env'
+refuse "the UI cannot add a compose file beside docker-compose.yml" ui_exec sh -c 'echo x > /work/docker-compose.override.yml.new'
+refuse "the UI container has no docker socket" ui_exec test -e /var/run/docker.sock
+expect "the project is mounted read-only into the UI" sh -c "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/work\"}}{{.RW}}{{end}}{{end}}' $ui_id | grep -qx false"
+refuse "the UI has no NET_ADMIN" ui_exec sh -c "$net_admin"
+expect "the UI runs with a read-only root filesystem" sh -c "docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' $ui_id | grep -qx true"
+rm -f "$JAR"
 
 echo "== ctl push over SSH (to a throwaway SSH server with a stand-in docker command)"
 PUSH="$WORK/push"
@@ -431,10 +501,13 @@ says "a failed push says how to retry" "docker compose run --rm -T ctl bundle" "
 echo "== ctl init asks its questions and sets a project up in one run"
 WIZ="$WORK/wizard"
 mkdir -p "$WIZ"
-wiz_out=$(printf '198.51.100.7\nroot\nphotos.e2e.test\napp:80\n' | docker run --rm -i "${IMAGES[@]}" -v "$(hostpath "$WIZ"):/work" --entrypoint ctl hearthgate:e2e init 2>&1 || true)
-says "init generates the keys from the answers" "Generated the tunnel keys" "$wiz_out"
-says "init points at deploy" "docker compose run --rm ctl deploy" "$wiz_out"
-expect "init wrote the answers to hearthgate.yml" grep -q "ssh: root@198.51.100.7" "$WIZ/hearthgate.yml"
+wiz_out=$(docker run --rm -i "${IMAGES[@]}" -v "$(hostpath "$WIZ"):/work" --entrypoint ctl hearthgate:e2e init 2>&1 || true)
+says "init writes only a starting hearthgate.yml" "Nothing else was generated yet" "$wiz_out"
+sed -i -e "s|ubuntu@203.0.113.5|root@198.51.100.7|; s|203.0.113.5|198.51.100.7|; s|photos.example.com: immich-server:2283|photos.e2e.test: app:80|" "$WIZ/hearthgate.yml"
+wiz_apply=$(docker run --rm -i "${IMAGES[@]}" -v "$(hostpath "$WIZ"):/work" --entrypoint ctl hearthgate:e2e init 2>&1 </dev/null || true)
+says "a second init generates the keys from the answers" "Generated the tunnel keys" "$wiz_apply"
+says "a second init points at deploy" "docker compose run --rm ctl deploy" "$wiz_apply"
+expect "the edited hearthgate.yml keeps the answers after the second init" grep -q "ssh: root@198.51.100.7" "$WIZ/hearthgate.yml"
 
 echo "== The home stack does not need an SSH folder to start ctl"
 NOSSH="$WORK/nossh"
