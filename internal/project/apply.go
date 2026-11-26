@@ -351,7 +351,7 @@ func (p *Project) Write(files render.Files) error {
 // confirmation first (ctl's diff, the web UI's Review) get them from Pending.
 //
 // Apply reports StepSave (with saveKeys) and StepWrite, then a log line
-// "Wrote N files under generated/." that ctl prints.
+// "Wrote N files under generated/." that ctl prints (.env is counted apart).
 func (p *Project) Apply(st *state.State, files render.Files, saveKeys bool, progress Progress) (Changes, error) {
 	unlock, err := p.Lock(context.Background())
 	if err != nil {
@@ -382,8 +382,28 @@ func (p *Project) Apply(st *state.State, files render.Files, saveKeys bool, prog
 	if err := p.Write(files); err != nil {
 		return nil, err
 	}
-	progress.Emit(Event{Kind: EventLog, Step: StepWrite, Text: fmt.Sprintf("Wrote %s under generated/.", plural(len(changes), "file"))})
+	progress.Emit(Event{Kind: EventLog, Step: StepWrite, Text: wroteLine(changes)})
 	return changes, nil
+}
+
+// wroteLine counts the files under generated/ and mentions .env, which lives
+// at the project root, separately.
+func wroteLine(changes Changes) string {
+	gen, env := 0, false
+	for _, c := range changes {
+		if c.Path == render.EnvFile {
+			env = true
+		} else {
+			gen++
+		}
+	}
+	switch {
+	case gen == 0:
+		return "Wrote .env."
+	case env:
+		return fmt.Sprintf("Wrote %s under generated/ and .env.", plural(gen, "file"))
+	}
+	return fmt.Sprintf("Wrote %s under generated/.", plural(gen, "file"))
 }
 
 // ErrKeysChanged means the saved keys are not the ones a set of files was

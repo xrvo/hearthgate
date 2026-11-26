@@ -653,7 +653,7 @@ func TestSummarizeCountsEnvSeparately(t *testing.T) {
 	var out bytes.Buffer
 	(&app{out: &out}).summarize([]change{{path: ".env"}, {path: "generated/home/caddy/Caddyfile"}})
 	got := out.String()
-	for _, want := range []string{"home  1 file. Home reloads", ".env changed: run docker compose up -d"} {
+	for _, want := range []string{"This changes 1 generated file:", "home  1 file. Home reloads", ".env  changed, and compose reads it only on docker compose up -d"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary lacks %q:\n%s", want, got)
 		}
