@@ -363,3 +363,30 @@ func diffKeys(a, b map[string]string) []string {
 	}
 	return out
 }
+
+func TestRemoveStateBackup(t *testing.T) {
+	p := &Project{Dir: t.TempDir()}
+	if err := p.RemoveStateBackup(); err != nil { // no generated/ at all
+		t.Fatal(err)
+	}
+	gen := filepath.Join(p.Dir, GeneratedDir)
+	os.MkdirAll(gen, 0o755)
+	secret := filepath.Join(p.Dir, "secret")
+	os.WriteFile(secret, []byte("keep"), 0o600)
+	bak := filepath.Join(gen, "state.json.bak")
+	if err := os.Symlink(secret, bak); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	if err := p.RemoveStateBackup(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(bak); err == nil {
+		t.Error("state.json.bak is still there")
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "keep" {
+		t.Error("RemoveStateBackup followed the link")
+	}
+	if err := p.RemoveStateBackup(); err != nil { // already gone
+		t.Fatal(err)
+	}
+}

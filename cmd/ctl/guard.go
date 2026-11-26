@@ -117,6 +117,10 @@ const pushedName = "edge.pushed"
 func (a *app) markPushed(files render.Files) {
 	a.project().WriteGenerated(pushedName, []byte(files.WithPrefix(render.EdgeDir).Hash()+"\n"), 0o644)
 	a.project().WriteGenerated(pendingName, nil, 0o644)
+	// The edge runs the new keys now: the old ones kept by a rotation go.
+	if err := a.project().RemoveStateBackup(); err != nil {
+		fmt.Fprintf(a.errw, "note: could not remove generated/state.json.bak, which holds the keys before the last rotation: %v\n", err)
+	}
 }
 
 // edgeBehind reports whether ctl is set up to push but has not pushed this

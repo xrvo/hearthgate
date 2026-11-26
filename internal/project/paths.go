@@ -218,7 +218,8 @@ func (p *Project) LoadState() (*state.State, error) {
 
 // SaveState saves the keys, readable by their owner only. The file is
 // replaced by rename, so a crash or a full disk leaves the old keys whole;
-// the keys it replaces are kept as generated/state.json.bak (same mode).
+// the keys it replaces are kept as generated/state.json.bak (same mode) until
+// RemoveStateBackup, which runs once the new keys are in use.
 func (p *Project) SaveState(st *state.State) error {
 	data, err := st.Encode()
 	if err != nil {
@@ -230,6 +231,26 @@ func (p *Project) SaveState(st *state.State) error {
 		}
 	}
 	return p.WriteGenerated(stateName, data, state.Mode)
+}
+
+// RemoveStateBackup deletes generated/state.json.bak, the keys a rotation
+// replaced. It is kept only so a failed push can be retried or undone; once
+// the edge runs the new keys it would leave the old private keys on disk
+// after a rotation meant to retire them. A missing file is not an error, and
+// a link is removed, not followed.
+func (p *Project) RemoveStateBackup() error {
+	root, err := p.openGenerated(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(stateName + ".bak"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // loadStateAt is LoadState for a state file named by its path, confined to
