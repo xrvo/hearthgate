@@ -39,7 +39,7 @@ WORK_MOUNT=$(hostpath "$WORK")
 
 home() { (cd "$WORK" && docker compose -p hearthgate-e2e "$@"); }
 edge() { (cd "$WORK/generated/edge" && docker compose -p hearthgate-e2e-edge "$@"); }
-ctl()  { docker run --rm --add-host host.docker.internal:host-gateway -v "$WORK_MOUNT:/work" -v "$WORK_MOUNT/edgekeys:/ssh:ro" "${IMAGES[@]}" hearthgate:e2e "$@"; }
+ctl()  { docker run --rm --add-host host.docker.internal:host-gateway -v "$WORK_MOUNT:/work" -v "$WORK_MOUNT/edgekeys:/ssh:ro" "${IMAGES[@]}" --entrypoint ctl hearthgate:e2e "$@"; }
 
 # teardown removes everything a run creates. It works by project name, so it
 # also clears what an earlier, interrupted or KEEP=1 run left behind.
@@ -244,7 +244,7 @@ home start caddy >/dev/null 2>&1
 [ "$down_rc" != 0 ] && pass "ctl check fails while the gateway's TLS listener is down" || fail "ctl check fails while the gateway's TLS listener is down"
 says "the failure says where to look" "no TLS answer came back from home" "$down_out"
 says "and what to run" "docker compose logs caddy" "$down_out"
-apply_unchanged() { docker run --rm "${IMAGES[@]}" -v "$WORK_MOUNT:/work" hearthgate:e2e apply | grep -q 'Nothing to change'; }
+apply_unchanged() { docker run --rm "${IMAGES[@]}" -v "$WORK_MOUNT:/work" --entrypoint ctl hearthgate:e2e apply | grep -q 'Nothing to change'; }
 expect "ctl apply reports nothing to change" apply_unchanged
 
 echo "== ctl edge: stop, inspect and restart the running edge"
@@ -334,7 +334,7 @@ for _ in $(seq 1 30); do
 done
 pushctl() {
 	docker run --rm --add-host host.docker.internal:host-gateway "${IMAGES[@]}" \
-		-v "$(hostpath "$PUSH"):/work" -v "$(hostpath "$PUSH/keys"):/ssh:ro" hearthgate:e2e "$@"
+		-v "$(hostpath "$PUSH"):/work" -v "$(hostpath "$PUSH/keys"):/ssh:ro" --entrypoint ctl hearthgate:e2e "$@"
 }
 pushctl init >/dev/null
 push_out=$(pushctl push 2>&1) && push_rc=0 || push_rc=$?
@@ -382,7 +382,7 @@ again=$(pushctl push 2>&1 || true)
 if echo "$again" | grep -q 'Fingerprint\|Permanently added'; then fail "a known host key is not announced again"; echo "$again"; else pass "a known host key is not announced again"; fi
 
 nokeys() { docker run --rm --add-host host.docker.internal:host-gateway -e HEARTHGATE_SSH_DIR_HOST=/home/me/.ssh "${IMAGES[@]}" \
-	-v "$(hostpath "$PUSH"):/work" -v "$(hostpath "$PUSH/empty"):/ssh:ro" hearthgate:e2e "$@"; }
+	-v "$(hostpath "$PUSH"):/work" -v "$(hostpath "$PUSH/empty"):/ssh:ro" --entrypoint ctl hearthgate:e2e "$@"; }
 mkdir -p "$PUSH/empty"
 out=$(nokeys push 2>&1) && rc=0 || rc=$?
 nokeys_out=$out
@@ -409,7 +409,7 @@ expect "push works again once the old host key is deleted" pushctl push
 echo "== ctl bundle, installed through a plain ssh pipe"
 remote 'rm -rf ~/hearthgate /tmp/docker-calls'
 install=$(echo "$nokeys_out" | sed -n "s/.*| ssh [^']*'\\(.*\\)'\$/\\1/p" || true)
-refuse "ctl bundle refuses to write the archive to a terminal" docker run --rm -t "${IMAGES[@]}" -v "$(hostpath "$PUSH"):/work" hearthgate:e2e bundle
+refuse "ctl bundle refuses to write the archive to a terminal" docker run --rm -t "${IMAGES[@]}" -v "$(hostpath "$PUSH"):/work" --entrypoint ctl hearthgate:e2e bundle
 if [ -n "$install" ] && pushctl bundle | docker exec -i -u tester e2e-sshd sh -c "cd ~ && $install" >/dev/null 2>&1; then
 	pass "the manual install command that ctl prints runs on the edge"
 else
@@ -431,7 +431,7 @@ says "a failed push says how to retry" "docker compose run --rm -T ctl bundle" "
 echo "== ctl init asks its questions and sets a project up in one run"
 WIZ="$WORK/wizard"
 mkdir -p "$WIZ"
-wiz_out=$(printf '198.51.100.7\nroot\nphotos.e2e.test\napp:80\n' | docker run --rm -i "${IMAGES[@]}" -v "$(hostpath "$WIZ"):/work" hearthgate:e2e init 2>&1 || true)
+wiz_out=$(printf '198.51.100.7\nroot\nphotos.e2e.test\napp:80\n' | docker run --rm -i "${IMAGES[@]}" -v "$(hostpath "$WIZ"):/work" --entrypoint ctl hearthgate:e2e init 2>&1 || true)
 says "init generates the keys from the answers" "Generated the tunnel keys" "$wiz_out"
 says "init points at deploy" "docker compose run --rm ctl deploy" "$wiz_out"
 expect "init wrote the answers to hearthgate.yml" grep -q "ssh: root@198.51.100.7" "$WIZ/hearthgate.yml"
