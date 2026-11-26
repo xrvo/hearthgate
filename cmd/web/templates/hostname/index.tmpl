@@ -1,0 +1,95 @@
+{{/* Ticket P5: the hostname page (plan B step 6). Data: hostData. Two live
+regions of the "hostname" view (host-status, host-body). The forms are
+outside the regions, so a push never replaces a form being used. "Stop
+publishing it" posts to P3's POST /hostnames/remove with the config hash;
+the probe method posts to /hostname/method. */}}
+{{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
+
+{{define "content"}}{{with .Data}}<div class="pagecol dash hostpage">
+<div><a class="btnq" href="/"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg>Dashboard</a></div>
+{{- if not .Status.Known}}
+<div class="card cardp"><h1 class="h1 mono">{{.Name}}</h1><p class="ink2">That hostname isn’t published. <a href="/hostnames">See the hostnames</a>.</p></div>
+{{- else}}
+<div class="dashhead">
+<div id="host-status" data-live>{{template "host-status" .Status}}</div>
+<div class="seg" role="group" aria-label="Time range">
+{{- $name := .Name}}{{range .Ranges}}<a href="/hostname?name={{$name}}&amp;range={{.Key}}"{{if .On}} aria-current="page"{{end}}>{{.Short}}</a>{{end -}}
+</div>
+</div>
+{{- with .Msg}}<p class="note ok" role="status">{{.}}</p>{{end}}
+
+<div id="host-body" class="pagecol" data-live>{{template "host-body" .Body}}</div>
+
+<section class="card cardp" aria-labelledby="hs-t">
+<h2 id="hs-t" class="h2">This hostname</h2>
+<div class="srow">
+<div><strong>How to check it</strong><p class="hint">An HTTPS request (one HEAD / per probe) also notices when the app stops answering. A TLS handshake alone never reaches the app.</p></div>
+{{- if .Method.Can}}
+<form method="post" action="/hostname/method" class="seg" role="group" aria-label="Check method">
+{{template "csrf" $.Data}}<input type="hidden" name="hostname" value="{{.Name}}">
+<button type="submit" name="method" value="http" aria-pressed="{{if .Method.HandshakeOnly}}false{{else}}true{{end}}">HTTPS request</button>
+<button type="submit" name="method" value="tls" aria-pressed="{{if .Method.HandshakeOnly}}true{{else}}false{{end}}">TLS handshake only</button>
+</form>
+{{- else}}
+<span class="small muted">{{if .Method.HandshakeOnly}}TLS handshake only{{else}}HTTPS request{{end}}</span>
+{{- end}}
+</div>
+<div class="srow">
+<div><strong>Stop publishing it</strong><p class="hint">Saved to hearthgate.yml, then reviewed and applied like any change. Its history is kept.</p>
+{{- if not .Remove.Can}}<p class="hint">{{.Remove.Why}}</p>{{end}}</div>
+{{- if .Remove.Can}}
+<form method="post" action="/hostnames/remove">
+{{template "csrf" $.Data}}{{template "configedit-hash" .Remove.File}}
+<input type="hidden" name="hostname" value="{{.Name}}">
+<input type="hidden" name="back" value="/">
+<button class="btn2" type="submit">Stop publishing {{.Name}}</button>
+</form>
+{{- else}}
+<button class="btn2" type="button" disabled>Stop publishing {{.Name}}</button>
+{{- end}}
+</div>
+</section>
+{{- end}}
+</div>{{end}}{{end}}
+
+{{define "host-status"}}<div class="hosthead">
+<div class="titlerow"><h1 class="h1 mono hostname">{{.Name}}</h1><span class="pill s-{{.State}} {{.State.Class}}">{{template "map-icon" .State}}{{.Short}}</span></div>
+<p class="ink2 small mono">→ {{.Target}} on hearthgate-dmz</p>
+</div>
+<section class="card cardp" aria-labelledby="hop-t">
+<h2 id="hop-t" class="h2">How a visitor reaches it, right now</h2>
+<ol class="hops">
+{{- range .Hops}}
+<li class="hop s-{{.State}} {{.State.Class}}">
+<span class="hopmark">{{template "map-icon" .State}}</span>
+<span class="hl">{{.Label}}</span>
+<span class="small hsub">{{.Sub}}</span>
+{{- if .Hints}}<ul class="hints small ink2">{{range .Hints}}<li>{{.}}</li>{{end}}</ul>{{end}}
+</li>
+{{- end}}
+</ol>
+<p class="small muted">{{.Note}}</p>
+</section>{{end}}
+
+{{define "host-body"}}<div class="tilerow">
+<div class="tile hero">
+<span class="lbl">Reachable through the edge · {{.Range.Label}}</span>
+<span class="herov">{{.Avail}}</span>
+{{.Strip}}
+</div>
+<div class="tiles">
+{{- range .Tiles}}
+<div class="tile"><span class="lbl">{{.Label}}</span><span class="tv{{if .Warn}} t-warn{{end}}">{{.Value}}</span><span class="small ink2">{{.Sub}}</span></div>
+{{- end}}
+</div>
+</div>
+
+<section class="card cardp" aria-labelledby="hr-t">
+<div><h2 id="hr-t" class="h2">Requests</h2><p class="small muted">Counted by Caddy at home. Red bars are server errors (5xx).</p></div>
+{{- if .TrafficOn}}{{.Requests}}{{else}}<p class="muted">Traffic statistics are off. Turn them on in Settings.</p>{{end}}
+</section>
+
+<section class="card cardp" aria-labelledby="ht-t">
+<div><h2 id="ht-t" class="h2">Round trip through the edge</h2><p class="small muted">Measured from home to the edge’s HTTPS port, through the tunnel and back: what the VPS adds for every visitor. The median of each probe interval.</p></div>
+{{.RTT}}
+</section>{{end}}
