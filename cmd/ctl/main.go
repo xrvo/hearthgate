@@ -451,7 +451,7 @@ func (a *app) cmdRotate(ctx context.Context, yes, noPush bool) error {
 		return err
 	}
 	fmt.Fprintln(a.out, "This replaces the WireGuard keys on both sides. The tunnel is down from the")
-	fmt.Fprintln(a.out, "moment the edge restarts until you run `docker compose up -d` at home.")
+	fmt.Fprintln(a.out, "moment the edge restarts until it has received the new keys (ctl push does that).")
 	if !yes {
 		if ok, err := a.confirmOrYes("Rotate keys?"); err != nil {
 			return err
