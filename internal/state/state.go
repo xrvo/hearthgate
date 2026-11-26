@@ -2,6 +2,7 @@
 package state
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,14 +70,29 @@ func Parse(data []byte, name string) (*State, error) {
 		return nil, fmt.Errorf("%s is corrupt: %w", name, err)
 	}
 	for _, k := range []string{s.HomePrivate, s.EdgePrivate} {
+		if err := canonicalKey(k); err != nil {
+			return nil, fmt.Errorf("%s is corrupt: private key %w", name, err)
+		}
 		if _, err := keys.Public(k); err != nil {
 			return nil, fmt.Errorf("%s is corrupt: %w", name, err)
 		}
 	}
-	if s.Preshared == "" {
-		return nil, fmt.Errorf("%s is corrupt: missing preshared key", name)
+	if err := canonicalKey(s.Preshared); err != nil {
+		return nil, fmt.Errorf("%s is corrupt: preshared key %w", name, err)
 	}
 	return &s, nil
+}
+
+// canonicalKey checks that k is the standard base64 of exactly 32 bytes and
+// nothing else. The keys are written into wg0.conf as they are, and Go's
+// decoder skips newlines, so a key with a line break in it (a PostUp line)
+// would otherwise pass.
+func canonicalKey(k string) error {
+	raw, err := base64.StdEncoding.Strict().DecodeString(k)
+	if err != nil || len(raw) != 32 || base64.StdEncoding.EncodeToString(raw) != k {
+		return errors.New("is not a 32-byte base64 key")
+	}
+	return nil
 }
 
 // Mode is the state file's permission: readable by its owner only.

@@ -546,8 +546,8 @@ func TestHomeComposeSelfReload(t *testing.T) {
 		service, next string
 		wants         []string
 	}{
-		{"caddy", "\n  stream:", []string{"caddy run --config /etc/hearthgate/Caddyfile --adapter caddyfile &", "kill -USR1 $$pid", "trap 'kill -TERM $$pid"}},
-		{"stream", "\n  # The web UI:", []string{"nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &", "if nginx -t -c /etc/hearthgate/nginx.conf; then", "kill -HUP $$pid", "trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT"}},
+		{"caddy", "\n  stream:", []string{"caddy run --config $$R/Caddyfile --adapter caddyfile &", "kill -USR1 $$pid", "trap 'kill -TERM $$pid"}},
+		{"stream", "\n  # The web UI:", []string{"nginx -c $$R/nginx.conf -g 'daemon off;' &", "nginx -t -c $$R/next", "kill -HUP $$pid", "trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT"}},
 	} {
 		_, block, ok := strings.Cut(compose, "\n  "+s.service+":\n")
 		if !ok {
@@ -555,7 +555,7 @@ func TestHomeComposeSelfReload(t *testing.T) {
 		}
 		block, _, _ = strings.Cut(block, s.next)
 		wantAll(t, s.service, block, s.wants...)
-		wantAll(t, s.service, block, "find /etc/hearthgate -type f -exec md5sum {} +", "wait $$pid\n")
+		wantAll(t, s.service, block, "md5sum <$$R/", "find $$D -mindepth 1 ! -path", "wait $$pid\n")
 		if strings.Contains(block, "--watch") {
 			t.Errorf("%s uses --watch", s.service)
 		}

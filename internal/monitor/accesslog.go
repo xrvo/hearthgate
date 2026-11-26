@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -152,7 +153,7 @@ func (t *AccessLogTailer) collect(ctx context.Context) error {
 		if statErr != nil {
 			return nil // missing: traffic off, or nothing logged yet
 		}
-		f, err := os.Open(t.path)
+		f, err := openLog(t.path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -186,7 +187,7 @@ func (t *AccessLogTailer) collect(ctx context.Context) error {
 		}
 		t.f.Close()
 		t.reset(nil)
-		f, err := os.Open(t.path)
+		f, err := openLog(t.path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // renamed again since the Stat: next call
 		}
@@ -357,4 +358,26 @@ func (t *AccessLogTailer) result() []TrafficSample {
 		return out[i].Hostname < out[j].Hostname
 	})
 	return out
+}
+
+// openLog opens the access log for reading. The volume is Caddy's to write,
+// but anything that can write there could swap the file for a symbolic link
+// (to read a file of the UI's, as counts) or a FIFO (to stall the sampler on
+// the open or the read), so it opens with the gateway status reader's flags
+// and checks the descriptor, not the path, for a regular file.
+func openLog(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|statusOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("access log: %s is not a regular file", path)
+	}
+	return f, nil
 }
