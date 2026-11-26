@@ -636,3 +636,27 @@ photos.example.com {
 		t.Error("render is not deterministic")
 	}
 }
+
+// The proxy shares the tunnel's network namespace, which Compose only
+// refreshes when it restarts the tunnel itself. After a crash or a docker
+// restart the proxy would keep the dead namespace, so nginx runs under a
+// watchdog that exits when the tunnel's interfaces are gone and lets the
+// restart policy rejoin.
+func TestEdgeProxyRestartsWhenTunnelNamespaceIsLost(t *testing.T) {
+	files, _ := mustRender(t, sample)
+	compose := strings.ReplaceAll(content(t, files, EdgeDir+"docker-compose.yml"), "\r\n", "\n")
+	_, block, ok := strings.Cut(compose, "\n  proxy:\n")
+	if !ok {
+		t.Fatal("edge compose has no proxy service")
+	}
+	block, _, _ = strings.Cut(block, "\nnetworks:")
+	wantAll(t, "edge proxy", block,
+		"nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &",
+		"trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT",
+		"[ -d /sys/class/net/wg0 ]", "[ -d /sys/class/net/eth0 ]",
+		"sleep 5 & wait $$!", "[ $$miss -ge 2 ]", "exit 1\n",
+		`network_mode: "service:tunnel"`, "restart: unless-stopped", "restart: true")
+	if bare := strings.ReplaceAll(block, "$$", ""); strings.Contains(bare, "$") {
+		t.Errorf("edge proxy has a $ that compose would substitute; write $$")
+	}
+}

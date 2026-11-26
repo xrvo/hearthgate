@@ -34,7 +34,32 @@ services:
   # TCP passthrough to home; shares the tunnel's network, not its keys.
   proxy:
     image: {{.Nginx}}
-    command: ["nginx", "-c", "/etc/hearthgate/nginx.conf", "-g", "daemon off;"]
+    # nginx runs under a watchdog. Sharing the tunnel's network namespace only
+    # lasts as long as that container: if the tunnel restarts any way but
+    # through Compose (the daemon after a crash, docker restart, a host
+    # reboot), this container keeps the dead namespace and every request fails
+    # until it is restarted. So the loop exits non-zero when wg0 (the tunnel)
+    # or eth0 (the Docker network) is missing twice in a row; the restart
+    # policy then starts it in the tunnel's current namespace, retrying while
+    # the tunnel is down. The image stops containers with SIGQUIT.
+    command:
+      - sh
+      - -c
+      - |
+        nginx -c /etc/hearthgate/nginx.conf -g 'daemon off;' &
+        pid=$$!
+        trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT
+        miss=0
+        while kill -0 $$pid 2>/dev/null; do
+          sleep 5 & wait $$!
+          if [ -d /sys/class/net/wg0 ] && [ -d /sys/class/net/eth0 ]; then miss=0; else miss=$$((miss + 1)); fi
+          if [ $$miss -ge 2 ]; then
+            echo "hearthgate: the tunnel's network is gone, restarting to join the new one"
+            kill -QUIT $$pid; wait $$pid
+            exit 1
+          fi
+        done
+        wait $$pid
     network_mode: "service:tunnel"
     depends_on:
       tunnel:
