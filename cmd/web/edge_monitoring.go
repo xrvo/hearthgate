@@ -1,0 +1,626 @@
+// Ticket P7: what the Edge page shows of monitoring (plan B step 6, Decision
+// 23, B5).
+//
+// "What Hearthgate sees from home" works without SSH: five tiles from the
+// public probe, the gateway's status and the edge files' marks. With SSH the
+// Remote control panel gains the edge poll's containers (state, uptime,
+// restarts, image against home), the VPS's load, memory and disk, and logs
+// with Follow.
+//
+// Everything is a region of the "edge" live view: edge-home, edge-vps and
+// edge-follow, rendered from templates/partials/edge-monitoring.tmpl (shared
+// by every page, because a page file can't fill another page's slots).
+// Ages carry data-since and data-stale-after from M7's settings
+// (monitor.Stale).
+//
+// Follow is not a stream held open to the VPS. It is a loop that, every
+// followEvery, takes the operation lock (never waiting: it skips a round
+// while an operation or the edge poll runs), reads the last lines through
+// P4's logs step on its own SSH client, and tells the live layer
+// (view.TopicEdgeLog). The page shows the latest lines, each cleaned and cut
+// by edgeText and the whole capped. Plain form posts start and stop it; it
+// also stops when the session that started it ends, after followMax, when
+// SSH is turned off, on an error, and with the server.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/web/chart"
+)
+
+const edgeLiveName = "edge"
+
+func init() {
+	addSSHRoute("POST", "/edge/follow", (*server).edgeFollowPost)
+	addRoute("POST", "/edge/follow/stop", (*server).edgeFollowStopPost)
+	views.Register(edgeLiveView())
+}
+
+func edgeLiveView() view.View[*server] {
+	region := func(id string, on view.Topic, part string, data func(m *edgeMon) any) view.Region[*server] {
+		return view.Region[*server]{ID: id, On: on,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				cfg, err := readConfig(s.dir)
+				if err != nil {
+					return "", nil
+				}
+				d := data(s.edgeMon(cfg, in.CSRF))
+				if d == nil {
+					return "", nil
+				}
+				return s.partial(part, d)
+			}}
+	}
+	return view.View[*server]{Name: edgeLiveName, Regions: []view.Region[*server]{
+		region("edge-home", monitor.ChangeProbe|monitor.ChangeGateway|monitor.ChangeEdge|view.TopicPending, "edge-home",
+			func(m *edgeMon) any { return m.Home }),
+		region("edge-vps", monitor.ChangeEdge, "edge-vps",
+			func(m *edgeMon) any {
+				if m.VPS == nil {
+					return nil
+				}
+				return m.VPS
+			}),
+		region("edge-follow", view.TopicEdgeLog, "edge-follow",
+			func(m *edgeMon) any {
+				if m.Follow == nil {
+					return nil
+				}
+				return m.Follow
+			}),
+	}}
+}
+
+// ---------------------------------------------------------------------------
+// Data
+
+// edgeMon is what the Edge page's monitoring slots show.
+type edgeMon struct {
+	Home   *monHome
+	VPS    *monVPS     // with SSH
+	Follow *followView // with SSH
+}
+
+type monHome struct{ Tiles []monTile }
+
+// monTile is one tile of "What Hearthgate sees from home".
+type monTile struct {
+	Label, Value, Sub, Dot, Src string
+	Spark                       template.HTML
+	Age                         monAge
+}
+
+// monAge is a number's age, for app.js to keep ticking (data-since).
+type monAge struct {
+	Has        bool
+	Text       string
+	Since      string // RFC 3339
+	StaleAfter int    // seconds
+	Stale      bool
+}
+
+func (s *server) monAge(at time.Time, cadence time.Duration) monAge {
+	if at.IsZero() {
+		return monAge{}
+	}
+	return monAge{Has: true, Text: agoSince(s.now(), at), Since: at.UTC().Format(time.RFC3339),
+		StaleAfter: int(monitor.StaleAfter * cadence / time.Second), Stale: monitor.Stale(at, s.now(), cadence)}
+}
+
+// edgePollCadence is how often the edge is polled; "only when asked" has no
+// cadence, so a poll goes grey after a day.
+func edgePollCadence(st monitor.Settings) time.Duration {
+	if st.EdgePollInterval <= 0 {
+		return 8 * time.Hour
+	}
+	return st.EdgePollInterval
+}
+
+// shortSpan writes d as "42 s", "7 minutes", "3 hours".
+func shortSpan(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d s", max(0, int(d/time.Second)))
+	}
+	return spanWords(d)
+}
+
+func (s *server) edgeMon(cfg *config.Config, csrf string) *edgeMon {
+	m := &edgeMon{}
+	var stale []string
+	filesOK := false
+	if bundle, err := s.readEdgeFiles(); err == nil {
+		stale, filesOK = s.edgeStale(bundle), true
+	}
+	m.Home = s.monHome(cfg, stale, filesOK)
+	if cfg.SSH != "" {
+		m.VPS = s.monVPS(cfg)
+		m.Follow = s.follow().view(s, csrf)
+	}
+	return m
+}
+
+func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monHome {
+	now := s.now()
+	st := s.monitorSettings()
+	rd := s.reader()
+	rg := rangeSpecs[0]
+	w := newWindow(rd, rg, now)
+	h := &monHome{}
+
+	// The public HTTPS port, probed from home.
+	port := monTile{Label: "Public HTTPS port", Dot: "d-off", Src: "Probed from home"}
+	addr := fmt.Sprintf("%s:%d", cfg.EdgeAddress, cfg.HTTPSPort)
+	var newest time.Time
+	var fresh, connected int
+	var connect, rtt []float64
+	var perHost [][]monitor.Point
+	for _, p := range cfg.Publish {
+		perHost = append(perHost, w.pts(monitor.MetricConnect, p.Hostname))
+		smp, ok := rd.LatestProbe(p.Hostname)
+		if !ok {
+			continue
+		}
+		if smp.At.After(newest) {
+			newest = smp.At
+		}
+		if monitor.Stale(smp.At, now, st.ProbeInterval) {
+			continue
+		}
+		fresh++
+		if smp.Connect > 0 {
+			connected++
+			connect = append(connect, smp.Connect.Seconds())
+			if smp.TLS > 0 {
+				rtt = append(rtt, smp.TLS.Seconds())
+			}
+		}
+	}
+	switch {
+	case len(cfg.Publish) == 0:
+		port.Value, port.Sub = "Nothing to probe", addr+" · publish a hostname and it is probed"
+	case newest.IsZero():
+		port.Value, port.Sub = "Not probed yet", addr+" · the first probe takes about a minute"
+	case fresh == 0:
+		port.Value, port.Sub = "No recent probe", addr+" · the last answer is old"
+	case connected == 0:
+		port.Value, port.Dot, port.Sub = "Not answering", "d-bad", addr+" · connections fail"
+	default:
+		port.Value, port.Dot = "Answering", "d-ok"
+		port.Sub = addr + " · " + ms(quantile(connect, 0.5)) + " to connect"
+		if len(rtt) > 0 {
+			port.Sub += ", " + ms(quantile(rtt, 0.5)) + " round trip"
+		}
+	}
+	if m := mean(perHost); m != nil {
+		port.Spark = spark("Time to connect", chart.UnitSeconds, rg.Step, m)
+	}
+	port.Age = s.monAge(newest, st.ProbeInterval)
+	h.Tiles = append(h.Tiles, port)
+
+	// The tunnel and what crosses it, from the gateway's status file.
+	gw, haveGW := rd.LatestGateway()
+	gwFresh := haveGW && !gw.Stale && !monitor.Stale(gw.At, now, monitor.GatewayStatusInterval)
+	tun := monTile{Label: "Tunnel", Dot: "d-off", Src: "Reported by the home gateway every 10 s"}
+	xfer := monTile{Label: "Transfer through the tunnel", Dot: "d-off", Src: "Counted by the home gateway"}
+	switch {
+	case !haveGW:
+		tun.Value, tun.Sub = "No status yet", "The gateway writes its status every 10 s"
+		xfer.Value, xfer.Sub = "–", "no status yet"
+	case !gwFresh:
+		tun.Value, tun.Sub = "Status is old", "The gateway may have stopped writing it"
+		xfer.Value, xfer.Sub = "–", "the gateway’s status is old"
+	default:
+		hs := max(0, gw.HandshakeAge+now.Sub(gw.Written))
+		switch {
+		case !gw.WG0Up:
+			tun.Value, tun.Dot, tun.Sub = "Interface down", "d-bad", "wg0 isn’t up on the home gateway"
+		case !gw.HasHandshake:
+			tun.Value, tun.Dot, tun.Sub = "Never connected", "d-bad", "no handshake with "+cfg.Endpoint()+" yet"
+		case hs > project.MaxHandshakeAge:
+			tun.Value, tun.Dot, tun.Sub = "No recent handshake", "d-bad", "last one "+shortSpan(hs)+" ago · endpoint "+cfg.Endpoint()
+		default:
+			tun.Value, tun.Dot, tun.Sub = "Connected", "d-ok", "handshake "+shortSpan(hs)+" ago · endpoint "+cfg.Endpoint()
+		}
+		if gw.WG0Up && !gw.FirewallLoaded {
+			tun.Sub += " · firewall not loaded"
+		}
+		xfer.Dot = "d-ok"
+		xfer.Value = chart.Format(float64(gw.RxBytes)+float64(gw.TxBytes), chart.UnitBytes)
+		xfer.Sub = "received " + chart.Format(float64(gw.RxBytes), chart.UnitBytes) + " · sent " + chart.Format(float64(gw.TxBytes), chart.UnitBytes) + " since wg0 came up"
+		xfer.Spark = spark("Sent through the tunnel", chart.UnitBytes, rg.Step, w.pts(monitor.MetricTx, ""))
+	}
+	if haveGW {
+		tun.Age = s.monAge(gw.At, monitor.GatewayStatusInterval)
+		xfer.Age = tun.Age
+	}
+	h.Tiles = append(h.Tiles, tun, xfer)
+
+	// The agents' ports, probed by the gateway.
+	ag := monTile{Label: "Agents", Dot: "d-off", Src: "Probed by the home gateway every 5 min"}
+	switch {
+	case len(cfg.Agents) == 0:
+		ag.Value, ag.Sub = "None", "Add one on the Agents page"
+	case !haveGW || gw.AgentsAt.IsZero():
+		ag.Value, ag.Sub = "Not probed yet", plural(len(cfg.Agents), "agent")+" configured"
+	default:
+		open := map[int]bool{}
+		for _, p := range gw.Agents {
+			open[p.Port] = p.Open
+		}
+		n := 0
+		var names []string
+		for _, a := range cfg.Agents {
+			if open[a.Listen] {
+				n++
+			}
+			names = append(names, fmt.Sprintf("%s on :%d", a.Name, a.Listen))
+		}
+		ag.Value = fmt.Sprintf("%d of %d answering", n, len(cfg.Agents))
+		ag.Dot = "d-ok"
+		if n < len(cfg.Agents) {
+			ag.Dot = "d-bad"
+		}
+		ag.Sub = strings.Join(names, " · ")
+		ag.Age = s.monAge(gw.AgentsAt, monitor.AgentProbeInterval)
+	}
+	h.Tiles = append(h.Tiles, ag)
+
+	// The edge files, as far as Hearthgate can tell.
+	ef := monTile{Label: "Edge files", Dot: "d-off", Src: "You mark them copied; some it detects"}
+	if cfg.SSH != "" {
+		ef.Src = "Compared over SSH with every poll"
+	}
+	switch {
+	case !filesOK:
+		ef.Value, ef.Sub = "Not generated", "Finish the setup or apply the pending changes"
+	case len(stale) > 0:
+		ef.Value, ef.Dot = plural(len(stale), "file")+" changed", "d-warn"
+		ef.Sub = "waiting to be copied to the VPS"
+		if cfg.SSH != "" {
+			ef.Sub = "Hearthgate can install them now"
+		}
+	default:
+		ef.Value, ef.Dot, ef.Sub = "Copied", "d-ok", "as far as Hearthgate can tell"
+		if cfg.SSH != "" {
+			ef.Value, ef.Sub = "Match home", "nothing waits to be installed"
+		}
+	}
+	h.Tiles = append(h.Tiles, ef)
+	return h
+}
+
+// monVPS is the edge poll as the Remote control panel shows it.
+type monVPS struct {
+	Empty      string // why there is nothing to show
+	Age        monAge
+	Containers []monContainer
+	Load       monLoad
+	Meters     []monMeter
+}
+
+type monContainer struct {
+	Name, What, Dot, State, Since, Restarts, Image string
+	ImgPill, ImgText                               string
+}
+
+type monLoad struct {
+	Value, Sub string
+	Spark      template.HTML
+}
+
+type monMeter struct {
+	Sub   string
+	Meter template.HTML
+}
+
+var containerWhat = map[string]string{"tunnel": "WireGuard and the firewall", "proxy": "nginx, passing 443 through"}
+
+func (s *server) monVPS(cfg *config.Config) *monVPS {
+	now := s.now()
+	st := s.monitorSettings()
+	v := &monVPS{}
+	e, ok := s.reader().LatestEdge()
+	if !ok {
+		v.Empty = "Not polled yet. Hearthgate polls the edge every few minutes, and right after each operation."
+		return v
+	}
+	v.Age = s.monAge(e.At, edgePollCadence(st))
+	if !e.Installed {
+		v.Empty = "The edge directory ~/" + cfg.EdgeDir + " has no docker-compose.yml yet: install the edge files first."
+		return v
+	}
+	want := map[string]string{}
+	if img, err := project.EdgeImages(); err == nil {
+		want["tunnel"], want["proxy"] = img.WireGuard, img.Nginx
+	}
+	byName := map[string]monitor.EdgeContainer{}
+	for _, c := range e.Containers {
+		byName[c.Service] = c
+	}
+	for _, name := range project.EdgeServices {
+		row := monContainer{Name: name, What: containerWhat[name], Dot: "d-off", State: "Not created", Since: "not on the VPS", Restarts: "no restart count"}
+		if c, ok := byName[name]; ok {
+			row.Restarts = fmt.Sprintf("restarts %d", c.Restarts)
+			row.Image = c.Image
+			if c.Running {
+				row.Dot, row.State, row.Since = "d-ok", "Running", "up"
+				if !c.Started.IsZero() {
+					row.Since = "up " + shortSpan(now.Sub(c.Started))
+				}
+			} else {
+				row.Dot, row.State, row.Since = "d-bad", "Stopped", "not running"
+			}
+			switch {
+			case c.Image == "" || want[name] == "":
+				row.ImgPill, row.ImgText = "p-off", "unknown"
+			case c.Image == want[name]:
+				row.ImgPill, row.ImgText = "p-ok", "matches home"
+			default:
+				row.ImgPill, row.ImgText = "p-info", "differs from home"
+			}
+		}
+		v.Containers = append(v.Containers, row)
+	}
+
+	rg := rangeSpecs[0]
+	w := newWindow(s.reader(), rg, now)
+	v.Load = monLoad{Value: chart.Format(e.Load1, chart.UnitLoad),
+		Sub:   "1-minute average · 5 min " + chart.Format(e.Load5, chart.UnitLoad) + " · 15 min " + chart.Format(e.Load15, chart.UnitLoad),
+		Spark: spark("Load", chart.UnitLoad, rg.Step, w.pts(monitor.MetricEdgeLoad, ""))}
+	size := chart.Size{Width: 240, Height: 32}
+	meter := func(label string, total, avail uint64, sub string) monMeter {
+		if total == 0 {
+			return monMeter{Sub: "no reading", Meter: chart.Meter(label, 0, 1, chart.UnitBytes, chart.StatusNone, size)}
+		}
+		used := total - min(avail, total)
+		return monMeter{Sub: sub, Meter: chart.Meter(label, float64(used), float64(total), chart.UnitBytes, meterStatus(float64(used)/float64(total)), size)}
+	}
+	v.Meters = []monMeter{
+		meter("Memory", e.MemTotal, e.MemAvailable, "in use, Docker included"),
+		meter("Disk", e.DiskTotal, e.DiskAvailable, "the filesystem ~/"+cfg.EdgeDir+" is on"),
+	}
+	return v
+}
+
+func meterStatus(ratio float64) chart.Status {
+	switch {
+	case ratio >= 0.95:
+		return chart.StatusCritical
+	case ratio >= 0.85:
+		return chart.StatusWarning
+	}
+	return chart.StatusGood
+}
+
+// ---------------------------------------------------------------------------
+// Follow
+
+// Follow's limits.
+const (
+	followMaxLines = 200    // lines shown
+	followMaxRunes = 40_000 // runes shown in all
+	followMax      = 10 * time.Minute
+)
+
+// followEvery is the time between two reads of the logs; tests shorten it.
+var followEvery = 5 * time.Second
+
+var (
+	errFollowSession = errors.New("the session that started it ended")
+	errFollowStopped = errors.New("stopped")
+	errFollowTimeout = errors.New("limit reached")
+	errFollowBusy    = errors.New("an operation is running")
+)
+
+// followRun is one Follow, from its start until it stops. Its lines stay
+// shown after it stops.
+type followRun struct {
+	service string
+	cancel  context.CancelCauseFunc
+
+	mu      sync.Mutex
+	active  bool
+	at      time.Time // the last successful read
+	lines   []string
+	dropped int
+	why     string // why it stopped
+}
+
+// followState is a server's Follow: at most one run.
+type followState struct {
+	mu  sync.Mutex
+	cur *followRun
+	wg  sync.WaitGroup // running loops, for tests
+}
+
+var followStates sync.Map // *server → *followState
+
+func (s *server) follow() *followState {
+	if v, ok := followStates.Load(s); ok {
+		return v.(*followState)
+	}
+	v, _ := followStates.LoadOrStore(s, &followState{})
+	return v.(*followState)
+}
+
+// start stops any run and starts one on service for session.
+func (f *followState) start(s *server, service string, session view.SessionID) {
+	ctx, stopTimer := context.WithTimeoutCause(s.ctx, followMax, errFollowTimeout)
+	ctx, cancel := context.WithCancelCause(ctx)
+	run := &followRun{service: service, cancel: cancel, active: true}
+	stopListen := s.ends.Listen(func(id view.SessionID, _ view.EndReason) {
+		if id == session {
+			cancel(errFollowSession)
+		}
+	})
+	f.mu.Lock()
+	if f.cur != nil {
+		f.cur.cancel(errFollowStopped)
+	}
+	f.cur = run
+	f.wg.Add(1)
+	f.mu.Unlock()
+	topics.Notify(view.TopicEdgeLog)
+	go func() {
+		defer f.wg.Done()
+		defer stopListen()
+		defer stopTimer()
+		s.followLoop(ctx, run)
+	}()
+}
+
+func (f *followState) stop() {
+	f.mu.Lock()
+	cur := f.cur
+	f.mu.Unlock()
+	if cur != nil {
+		cur.cancel(errFollowStopped)
+	}
+}
+
+func (s *server) followLoop(ctx context.Context, run *followRun) {
+	var failure string
+	t := time.NewTimer(0)
+	defer t.Stop()
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			break loop
+		case <-t.C:
+		}
+		logs, err := s.followRead(ctx, run.service)
+		switch {
+		case errors.Is(err, errFollowBusy):
+		case err != nil:
+			if ctx.Err() == nil {
+				failure = "Following stopped: " + sentence(edgeText(err.Error()))
+			}
+			break loop
+		default:
+			run.mu.Lock()
+			run.lines, run.dropped, run.at = capFollow(logs.Lines), logs.Dropped, s.now()
+			run.mu.Unlock()
+			topics.Notify(view.TopicEdgeLog)
+		}
+		t.Reset(followEvery)
+	}
+	run.mu.Lock()
+	run.active = false
+	switch {
+	case failure != "":
+		run.why = failure
+	case errors.Is(context.Cause(ctx), errFollowSession):
+		run.why = "Following stopped when you signed out."
+	case errors.Is(context.Cause(ctx), errFollowTimeout):
+		run.why = fmt.Sprintf("Following stopped after %d minutes. Start it again to keep reading.", int(followMax/time.Minute))
+	default:
+		run.why = "Following stopped."
+	}
+	run.mu.Unlock()
+	topics.Notify(view.TopicEdgeLog)
+}
+
+// followRead reads the last lines of service's log once, as P4's log
+// operation does, on its own SSH client. It never waits for the operation
+// lock: while an operation or the edge poll holds it, the round is skipped.
+func (s *server) followRead(ctx context.Context, service string) (*edgeLogs, error) {
+	cfg, err := s.sshConfig()
+	if err != nil {
+		return nil, err
+	}
+	if !s.opLock.TryLock() {
+		return nil, errFollowBusy
+	}
+	defer s.opLock.Unlock()
+	c := s.client(cfg)
+	defer c.Close()
+	logs := &edgeLogs{Service: service, At: s.now()}
+	var mu sync.Mutex
+	capture := project.Progress(func(e project.Event) {
+		if e.Kind == project.EventLog && e.Edge {
+			mu.Lock()
+			logs.add(e.Text)
+			mu.Unlock()
+		}
+	})
+	err = s.edge().steps.logs(ctx, c, cfg, service, edgeLogTail, capture)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return logs, nil
+}
+
+// capFollow keeps the last followMaxLines lines, and no more than
+// followMaxRunes runes in all.
+func capFollow(lines []string) []string {
+	if len(lines) > followMaxLines {
+		lines = lines[len(lines)-followMaxLines:]
+	}
+	total, keep := 0, 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		n := utf8.RuneCountInString(lines[i]) + 1
+		if total+n > followMaxRunes {
+			break
+		}
+		total, keep = total+n, keep+1
+	}
+	return append([]string(nil), lines[len(lines)-keep:]...)
+}
+
+// followView is the Follow region's data.
+type followView struct {
+	CSRF    string
+	Active  bool
+	Service string
+	Age     monAge
+	Lines   []string
+	Dropped int
+	Note    string
+	Limit   string
+}
+
+func (f *followState) view(s *server, csrf string) *followView {
+	v := &followView{CSRF: csrf, Limit: fmt.Sprintf("%d minutes", int(followMax/time.Minute))}
+	f.mu.Lock()
+	cur := f.cur
+	f.mu.Unlock()
+	if cur == nil {
+		return v
+	}
+	cur.mu.Lock()
+	defer cur.mu.Unlock()
+	v.Active, v.Service, v.Lines, v.Dropped, v.Note = cur.active, cur.service, append([]string(nil), cur.lines...), cur.dropped, cur.why
+	v.Age = s.monAge(cur.at, 3*followEvery)
+	return v
+}
+
+func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
+	service := r.PostFormValue("service")
+	if service != "tunnel" && service != "proxy" {
+		http.Redirect(w, r, "/edge?msg=no-service", http.StatusSeeOther)
+		return
+	}
+	s.follow().start(s, service, mustSession(r).id)
+	http.Redirect(w, r, "/edge", http.StatusSeeOther)
+}
+
+func (s *server) edgeFollowStopPost(w http.ResponseWriter, r *http.Request) {
+	s.follow().stop()
+	http.Redirect(w, r, "/edge", http.StatusSeeOther)
+}

@@ -309,6 +309,9 @@ type edgeView struct {
 
 	// Tunnel keys.
 	RotateOpen bool
+
+	// P7: what the monitoring slots show.
+	Mon *edgeMon
 }
 
 type edgeFileView struct {
@@ -378,7 +381,9 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v.Setup = s.setupView(cfg, q)
 	}
-	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v})
+	// P7: the monitoring slots, and the live view.
+	v.Mon = s.edgeMon(cfg, v.CSRF)
+	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, nil)})
 }
 
 func contains(list []string, s string) bool {

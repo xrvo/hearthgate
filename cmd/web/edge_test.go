@@ -73,6 +73,7 @@ func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
 	h := newHarness(t)
 	e := &edgeHarness{harness: h, dir: h.s.dir, store: &edgeStore{}}
+	e.store.Reader = noStore{} // P7: the Edge page reads the store
 	doc := edgeTestConfig
 	if ssh {
 		doc = strings.Replace(doc, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n", 1)
