@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,12 +144,31 @@ func (s *Sampler) Settings() Settings {
 // then applies it at once: the cadences re-arm from each source's last run,
 // and the store keeps the new history length.
 func (s *Sampler) SetSettings(st Settings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setLocked(st)
+}
+
+// Update implements Control: f edits a copy of the current settings under
+// the sampler's lock, then the result is saved and applied like SetSettings,
+// so overlapping updates can't revert each other.
+func (s *Sampler) Update(f func(*Settings) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.settings
+	st.HandshakeOnly = slices.Clone(st.HandshakeOnly)
+	if err := f(&st); err != nil {
+		return err
+	}
+	return s.setLocked(st)
+}
+
+// setLocked is SetSettings with s.mu held.
+func (s *Sampler) setLocked(st Settings) error {
 	st, err := st.Normalize()
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.o.SettingsRoot != nil {
 		if err := SaveSettings(s.o.SettingsRoot, st); err != nil {
 			return err
@@ -340,6 +360,7 @@ func (s *Sampler) config(ctx context.Context) *config.Config {
 	retain := s.sawConfig && !slices.Equal(published, s.published)
 	sshChanged := s.sawConfig && cfg.SSH != s.ssh
 	s.published, s.ssh, s.sawConfig, s.cfg = published, cfg.SSH, true, cfg
+	s.pruneHandshakeOnly(published)
 	s.mu.Unlock()
 	if retain {
 		s.events.Retain(published)
@@ -384,6 +405,31 @@ func (s *Sampler) report(key string, err error) {
 	}
 }
 
+// pruneHandshakeOnly drops HandshakeOnly entries for hostnames no longer
+// published, so a hostname added again later is probed in full, not silently
+// TLS-only. s.mu is held. The pruned settings are saved too, unless the
+// settings file was ignored at start (that file is left as it is; the prune
+// then stays in memory).
+func (s *Sampler) pruneHandshakeOnly(published []string) {
+	keep := make([]string, 0, len(s.settings.HandshakeOnly))
+	for _, h := range s.settings.HandshakeOnly {
+		if slices.ContainsFunc(published, func(p string) bool { return strings.EqualFold(p, h) }) {
+			keep = append(keep, h)
+		}
+	}
+	if len(keep) == len(s.settings.HandshakeOnly) {
+		return
+	}
+	st := s.settings
+	st.HandshakeOnly = keep
+	if s.o.SettingsRoot != nil && s.loadErr == nil {
+		if err := SaveSettings(s.o.SettingsRoot, st); err != nil {
+			s.logf("monitor: couldn't save the pruned settings: %v", err)
+		}
+	}
+	s.settings = st
+}
+
 // runProbes probes every published hostname at once (each probe waits its
 // own jitter first) and records each sample as it arrives.
 func (s *Sampler) runProbes(ctx context.Context) {
@@ -394,7 +440,7 @@ func (s *Sampler) runProbes(ctx context.Context) {
 	ho := s.Settings().HandshakeOnly
 	var wg sync.WaitGroup
 	for _, p := range cfg.Publish {
-		t := ProbeTarget{Hostname: p.Hostname, HandshakeOnly: slices.Contains(ho, p.Hostname)}
+		t := ProbeTarget{Hostname: p.Hostname, HandshakeOnly: slices.Contains(ho, strings.ToLower(p.Hostname))}
 		wg.Go(func() {
 			smp := s.o.Probe.Probe(ctx, cfg, t)
 			if ctx.Err() != nil {

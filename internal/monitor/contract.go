@@ -705,6 +705,11 @@ type Control interface {
 	// SetSettings validates s, saves it to web-data and applies it from the
 	// next tick. On an error nothing changes.
 	SetSettings(s Settings) error
+	// Update runs f on a copy of the current settings while holding the lock
+	// SetSettings takes, then saves and applies the result like SetSettings;
+	// an error from f changes nothing. It is the read-modify-write, so
+	// overlapping updates don't revert each other.
+	Update(f func(*Settings) error) error
 	// Kick runs src as soon as it can instead of at its next tick. It never
 	// blocks; kicks that arrive while one is pending collapse into one, and
 	// the sampler may hold a source to one kicked run every 5 seconds.

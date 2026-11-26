@@ -251,6 +251,29 @@ func (c *Control) SetSettings(s monitor.Settings) error {
 	return nil
 }
 
+// Update edits a copy of the current settings under the lock, and keeps it
+// if it validates.
+func (c *Control) Update(f func(*monitor.Settings) error) error {
+	if c.Err != nil {
+		return c.Err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := monitor.DefaultSettings()
+	if c.settings != nil {
+		s = *c.settings
+	}
+	s.HandshakeOnly = slices.Clone(s.HandshakeOnly)
+	if err := f(&s); err != nil {
+		return err
+	}
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	c.settings = &s
+	return nil
+}
+
 // Kick records src.
 func (c *Control) Kick(src monitor.Source) {
 	c.mu.Lock()

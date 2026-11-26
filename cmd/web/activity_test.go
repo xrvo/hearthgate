@@ -108,3 +108,14 @@ func TestMonitoringPagesWithoutASampler(t *testing.T) {
 	wantStatus(t, c.post("/settings/monitoring/save", url.Values{}), 503)
 	wantStatus(t, c.post("/settings/monitoring/reset", url.Values{"confirm": {"yes"}}), 503)
 }
+
+func TestMonitoringTrafficNeedsOnOrOff(t *testing.T) {
+	c, _, _ := p6(t)
+	before := len(c.editTitles())
+	for _, kv := range [][]string{nil, {"traffic", ""}, {"traffic", "maybe"}} {
+		wantStatus(t, c.send("/settings/monitoring/traffic", kv...), 422)
+	}
+	if c.cfg().Traffic || len(c.editTitles()) != before {
+		t.Error("a missing or odd traffic value queued a change")
+	}
+}

@@ -45,10 +45,12 @@ func hostnameView() view.View[*server] {
 	}
 	return view.View[*server]{Name: hostViewName, Params: []string{"name", "range"}, Regions: []view.Region[*server]{
 		region("host-status", dashStore, "host-status", func(s *server, name string, rg rangeSpec) any {
-			return s.hostStatus(name)
+			cfg, _ := s.dashConfig()
+			return s.hostStatus(name, cfg)
 		}),
 		region("host-body", dashStore, "host-body", func(s *server, name string, rg rangeSpec) any {
-			return s.hostBody(name, rg)
+			cfg, _ := s.dashConfig()
+			return s.hostBody(name, rg, cfg)
 		}),
 	}}
 }
@@ -121,7 +123,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	cfg, _ := s.dashConfig()
 	d := hostData{Name: name, Range: rg, CSRF: mustSession(r).csrf, Msg: hostMessages[q.Get("msg")]}
 	d.Ranges = rangeLinks(rg)
-	d.Status, d.Body = s.hostStatus(name), s.hostBody(name, rg)
+	d.Status, d.Body = s.hostStatus(name, cfg), s.hostBody(name, rg, cfg)
 	if !d.Status.Known {
 		s.render(w, r, http.StatusNotFound, hostPage, page{Title: "Hostname", Nav: "hostnames", Data: d})
 		return
@@ -158,14 +160,16 @@ func (s *server) hostnameMethod(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusNotFound, "No such hostname", "That hostname isn’t published, so there is nothing to change.")
 		return
 	}
-	set := s.control.Settings()
-	set.HandshakeOnly = slices.DeleteFunc(slices.Clone(set.HandshakeOnly), func(h string) bool { return strings.EqualFold(h, name) })
-	if method == "tls" {
-		set.HandshakeOnly = append(set.HandshakeOnly, strings.ToLower(name))
-	}
-	if err := s.control.SetSettings(set); err != nil {
+	err := s.control.Update(func(set *monitor.Settings) error {
+		set.HandshakeOnly = slices.DeleteFunc(slices.Clone(set.HandshakeOnly), func(h string) bool { return strings.EqualFold(h, name) })
+		if method == "tls" {
+			set.HandshakeOnly = append(set.HandshakeOnly, strings.ToLower(name))
+		}
+		return nil
+	})
+	if err != nil {
 		s.log.Printf("probe method: %v", err)
-		s.message(w, r, http.StatusInternalServerError, "The setting wasn’t saved", sentence(err.Error()))
+		s.message(w, r, http.StatusInternalServerError, "The setting wasn’t saved", "Hearthgate couldn’t write its monitoring settings to its data folder.")
 		return
 	}
 	s.control.Kick(monitor.SourceProbe)
@@ -183,9 +187,8 @@ func hostEntry(cfg *config.Config, name string) int {
 
 // hostStatus is the status region: the pill and the hop checklist, from the
 // latest probe.
-func (s *server) hostStatus(name string) hostStatusData {
+func (s *server) hostStatus(name string, cfg *config.Config) hostStatusData {
 	d := hostStatusData{Name: name}
-	cfg, _ := s.dashConfig()
 	if cfg == nil || hostEntry(cfg, name) < 0 {
 		return d
 	}
@@ -193,7 +196,7 @@ func (s *server) hostStatus(name string) hostStatusData {
 	d.Known, d.Target = true, cfg.Publish[hostEntry(cfg, name)].Target.String()
 	now := s.now()
 	set := s.monitorSettings()
-	for _, a := range s.dashMap().Apps {
+	for _, a := range s.dashMap(cfg).Apps {
 		if a.Hostname == d.Name {
 			d.State = a.State
 			switch a.State {
@@ -269,7 +272,7 @@ func hopRows(cfg *config.Config, p monitor.ProbeSample, have, stale, handshake b
 	rows[2].Sub = "home answers"
 	rows[3].Sub = "answers"
 	if !p.CertExpiry.IsZero() {
-		rows[3].Sub = "trusted certificate, " + daysLeft(int(p.CertExpiry.Sub(p.At)/(24*time.Hour)))
+		rows[3].Sub = "trusted certificate, " + daysLeft(certDays(p.CertExpiry, p.At))
 	}
 	switch {
 	case handshake:
@@ -317,9 +320,8 @@ func hopRows(cfg *config.Config, p monitor.ProbeSample, have, stale, handshake b
 }
 
 // hostBody is the body region: availability, the tiles and the charts.
-func (s *server) hostBody(name string, rg rangeSpec) hostBodyData {
+func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBodyData {
 	d := hostBodyData{Range: rg}
-	cfg, _ := s.dashConfig()
 	i := -1
 	if cfg != nil {
 		i = hostEntry(cfg, name)
@@ -347,7 +349,10 @@ func (s *server) hostBody(name string, rg rangeSpec) hostBodyData {
 
 	rt := hostTile{Label: "Round trip", Value: "–", Sub: "no probes in this range yet"}
 	if vs := values(p50); len(vs) > 0 {
-		rt.Value, rt.Sub = ms(quantile(vs, 0.5)), "median · 95% under "+ms(quantile(values(p95), 0.95))
+		rt.Value, rt.Sub = ms(quantile(vs, 0.5)), "median"
+		if p := values(p95); len(p) > 0 {
+			rt.Sub += " · 95% under " + ms(maxOf(p)) // the worst step's own 95th percentile
+		}
 	}
 	reqT := hostTile{Label: "Requests", Value: "Off", Sub: "traffic statistics are off"}
 	errT := hostTile{Label: "Server errors (5xx)", Value: "Off", Sub: "traffic statistics are off"}
@@ -363,10 +368,13 @@ func (s *server) hostBody(name string, rg rangeSpec) hostBodyData {
 	}
 	cert := hostTile{Label: "Certificate", Value: "–", Sub: "not seen yet"}
 	if p, ok := r.LatestProbe(name); ok && !p.CertExpiry.IsZero() {
-		days := int(p.CertExpiry.Sub(now) / (24 * time.Hour))
+		days := certDays(p.CertExpiry, now)
 		cert.Value, cert.Warn = plural(days, "day"), days < 14
 		cert.Sub = caLabel(cfg.TLSCA) + " · Caddy renews it with 30 days left"
-		if cert.Warn {
+		switch {
+		case days < 0:
+			cert.Value, cert.Sub = "expired", "and not renewed: docker compose logs caddy"
+		case cert.Warn:
 			cert.Sub = "left, and not renewed: docker compose logs caddy"
 		}
 	}
