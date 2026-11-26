@@ -1,0 +1,189 @@
+// Ticket P6: Settings → Monitoring (plan B step 6). P3's Settings page links
+// here from its "settings-monitoring" block.
+//
+//	GET  /settings/monitoring          the page
+//	POST /settings/monitoring/save     probe, edge, history: the UI's own settings, applied at once
+//	POST /settings/monitoring/traffic  traffic (on|off), config-hash: a hearthgate.yml edit, queued in the tray
+//	GET  /settings/monitoring/reset    asks for confirmation
+//	POST /settings/monitoring/reset    confirm=yes: empties the history
+//
+// The first group is monitor.Control (M7: validated, saved in web-data and
+// applied from the next tick). Traffic statistics change Caddy's config, so
+// they go through P0's editor and Review and Apply like any other change.
+// Reset history is two steps with no script: a page that says what goes, and
+// a form on it.
+package main
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/monitor"
+)
+
+func init() {
+	addRoute("GET", "/settings/monitoring", (*server).monitoringPage)
+	addRoute("POST", "/settings/monitoring/save", (*server).monitoringSave)
+	addRoute("POST", "/settings/monitoring/traffic", (*server).monitoringTraffic)
+	addRoute("GET", "/settings/monitoring/reset", (*server).monitoringResetAsk)
+	addRoute("POST", "/settings/monitoring/reset", (*server).monitoringReset)
+}
+
+var monitoringMessages = map[string]string{
+	"saved":   "Saved. Hearthgate uses the new settings from its next sample.",
+	"traffic": "Saved. Apply it from Review when you're ready.",
+	"reset":   "The history was emptied. It fills in again from the next sample.",
+}
+
+// monitoringChoice is one radio button.
+type monitoringChoice struct {
+	Value, Label string
+	Checked      bool
+}
+
+var (
+	probeChoices = []struct {
+		Value, Label string
+		D            time.Duration
+	}{{"30s", "Every 30 seconds", 30 * time.Second}, {"1m", "Every minute", time.Minute}, {"5m", "Every 5 minutes", 5 * time.Minute}}
+	edgeChoices = []struct {
+		Value, Label string
+		D            time.Duration
+	}{{"1m", "Every minute", time.Minute}, {"5m", "Every 5 minutes", 5 * time.Minute}, {"15m", "Every 15 minutes", 15 * time.Minute}, {"manual", "Only when asked, and after an operation", 0}}
+	historyChoices = []struct {
+		Value, Label string
+		Days         int
+	}{{"30", "30 days", 30}, {"90", "90 days", 90}}
+)
+
+type monitoringData struct {
+	File    *configFile
+	Running bool // the sampler is wired
+	Ignored bool // a saved settings file was refused at start
+	Probe   []monitoringChoice
+	Edge    []monitoringChoice
+	History []monitoringChoice
+	Traffic bool
+	Msg     string
+	Refusal string
+}
+
+func (s *server) monitoringPage(w http.ResponseWriter, r *http.Request) {
+	s.renderMonitoring(w, r, http.StatusOK, &monitoringData{Msg: monitoringMessages[r.URL.Query().Get("msg")]})
+}
+
+// renderMonitoring renders the page with the saved choices.
+func (s *server) renderMonitoring(w http.ResponseWriter, r *http.Request, status int, d *monitoringData) {
+	f, ok := s.loadConfig(w, r)
+	if !ok {
+		return
+	}
+	d.File, d.Running = f, s.control != nil
+	d.Traffic = f.Cfg != nil && f.Doc.Traffic
+	if s.control != nil {
+		set := s.control.Settings()
+		for _, c := range probeChoices {
+			d.Probe = append(d.Probe, monitoringChoice{c.Value, c.Label, c.D == set.ProbeInterval})
+		}
+		for _, c := range edgeChoices {
+			d.Edge = append(d.Edge, monitoringChoice{c.Value, c.Label, c.D == set.EdgePollInterval})
+		}
+		for _, c := range historyChoices {
+			d.History = append(d.History, monitoringChoice{c.Value, c.Label, c.Days == set.HistoryDays})
+		}
+		if e, ok := s.control.(interface{ SettingsError() error }); ok && e.SettingsError() != nil {
+			d.Ignored = true
+		}
+	}
+	s.render(w, r, status, "settings/monitoring", page{Title: "Monitoring settings", Nav: "settings", Data: d})
+}
+
+func (s *server) monitoringSave(w http.ResponseWriter, r *http.Request) {
+	if s.control == nil {
+		s.message(w, r, http.StatusServiceUnavailable, "Monitoring isn't running", "There is nothing to change.")
+		return
+	}
+	set := s.control.Settings()
+	bad := false
+	pick := func(v string) (time.Duration, bool) {
+		for _, c := range probeChoices {
+			if c.Value == v {
+				return c.D, true
+			}
+		}
+		return 0, false
+	}
+	if d, ok := pick(r.PostFormValue("probe")); ok {
+		set.ProbeInterval = d
+	} else {
+		bad = true
+	}
+	found := false
+	for _, c := range edgeChoices {
+		if c.Value == r.PostFormValue("edge") {
+			set.EdgePollInterval, found = c.D, true
+		}
+	}
+	bad = bad || !found
+	found = false
+	for _, c := range historyChoices {
+		if c.Value == r.PostFormValue("history") {
+			set.HistoryDays, found = c.Days, true
+		}
+	}
+	bad = bad || !found
+
+	err := errors.New("choose one of the options")
+	if !bad {
+		err = s.control.SetSettings(set)
+	}
+	switch {
+	case err == nil:
+		http.Redirect(w, r, "/settings/monitoring?msg=saved", http.StatusSeeOther)
+	case bad || errors.Is(err, monitor.ErrInvalidSettings):
+		s.renderMonitoring(w, r, http.StatusUnprocessableEntity, &monitoringData{Refusal: "One of those choices isn't available. Nothing was changed."})
+	default:
+		s.log.Printf("monitoring settings: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "The settings weren't saved", "Hearthgate couldn't write them to its data folder.")
+	}
+}
+
+func (s *server) monitoringTraffic(w http.ResponseWriter, r *http.Request) {
+	f := readConfigForm(r)
+	on := f.Text("traffic") == "on"
+	title := "Turn traffic statistics off"
+	if on {
+		title = "Turn traffic statistics on"
+	}
+	err := s.configEdit().save(f, title, func(d *configDoc) error {
+		d.Traffic = on
+		return nil
+	})
+	s.finishSave(w, r, err, "/settings/monitoring?msg=traffic", func(status int, refusal string) {
+		s.renderMonitoring(w, r, status, &monitoringData{Refusal: refusal})
+	})
+}
+
+type monitoringResetData struct{ Running bool }
+
+func (s *server) monitoringResetAsk(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, "settings/monitoring_reset", page{Title: "Reset history", Nav: "settings", Data: &monitoringResetData{Running: s.control != nil}})
+}
+
+func (s *server) monitoringReset(w http.ResponseWriter, r *http.Request) {
+	if s.control == nil {
+		s.message(w, r, http.StatusServiceUnavailable, "Monitoring isn't running", "There is no history to reset.")
+		return
+	}
+	if r.PostFormValue("confirm") != "yes" {
+		http.Redirect(w, r, "/settings/monitoring/reset", http.StatusSeeOther)
+		return
+	}
+	if err := s.control.ResetHistory(); err != nil {
+		s.log.Printf("resetting the history: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "The history wasn't reset", "Hearthgate couldn't empty its data folder.")
+		return
+	}
+	http.Redirect(w, r, "/settings/monitoring?msg=reset", http.StatusSeeOther)
+}

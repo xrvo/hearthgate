@@ -1,0 +1,65 @@
+{{/* Ticket P6: Settings → Monitoring. Data: *monitoringData. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">Monitoring</h1>
+<p class="ink2">How often Hearthgate samples, and how long it keeps what it saw. <a href="/settings">Back to Settings</a></p></div>
+{{- with .Msg}}
+<p class="notice ok" role="status">{{.}}</p>
+{{- end}}
+{{- with .Refusal}}
+<p class="notice warn" role="alert">{{.}}</p>
+{{- end}}
+{{- if .Ignored}}
+<p class="notice warn" role="status">The saved monitoring settings couldn't be used when Hearthgate started, so the defaults are in use. Saving below replaces them.</p>
+{{- end}}
+{{- if .Running}}
+<section class="card cardp" aria-labelledby="mon-intervals">
+<h2 id="mon-intervals" class="h2">Sampling and history</h2>
+<p class="ink2">These are Hearthgate's own settings. They apply from the next sample and need no Review.</p>
+<form method="post" action="/settings/monitoring/save" class="fld">{{template "csrf" $}}
+<fieldset class="opts"><legend>Check each hostname</legend>
+{{- range .Probe}}
+<label class="opt"><input type="radio" name="probe" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
+{{- end}}
+</fieldset>
+<fieldset class="opts"><legend>Read the VPS over SSH</legend>
+{{- range .Edge}}
+<label class="opt"><input type="radio" name="edge" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
+{{- end}}
+</fieldset>
+<p class="ink2 small">Only used when SSH access to the VPS is set up on the Edge page.</p>
+<fieldset class="opts"><legend>Keep the history for</legend>
+{{- range .History}}
+<label class="opt"><input type="radio" name="history" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
+{{- end}}
+</fieldset>
+<div class="actions"><button class="btn" type="submit">Save</button></div>
+</form>
+</section>
+{{- else}}
+<section class="card cardp"><p>Monitoring isn't running, so there is nothing to change here.</p></section>
+{{- end}}
+
+<section class="card cardp" aria-labelledby="mon-traffic">
+<h2 id="mon-traffic" class="h2">Traffic statistics</h2>
+<p class="ink2">With this on, Caddy writes a rolled access log holding only the time, hostname, method, status, size and duration of each request. Hearthgate counts requests from it. No addresses, paths or headers are kept. It is a change to hearthgate.yml, so it waits in the tray until you apply it.</p>
+{{template "configedit-banner" .File}}
+{{- if .File.Managed}}
+<p>Traffic statistics are <strong>{{if .Traffic}}on{{else}}off{{end}}</strong>.</p>
+<form method="post" action="/settings/monitoring/traffic">{{template "csrf" $}}{{template "configedit-hash" .File}}
+<input type="hidden" name="traffic" value="{{if .Traffic}}off{{else}}on{{end}}">
+<button class="btn" type="submit">Turn traffic statistics {{if .Traffic}}off{{else}}on{{end}}</button></form>
+{{- else if .File.Missing}}
+<p>There is no hearthgate.yml yet. Finish the setup first.</p>
+{{- else if .File.Err}}
+<p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p>
+{{- end}}
+</section>
+
+{{- if .Running}}
+<section class="card cardp" aria-labelledby="mon-reset">
+<h2 id="mon-reset" class="h2">Reset history</h2>
+<p class="ink2">Forgets every sample and every event Hearthgate has kept. Your configuration isn't touched.</p>
+<a class="btn2" href="/settings/monitoring/reset">Reset history…</a>
+</section>
+{{- end}}
+</div>{{end}}{{end}}
