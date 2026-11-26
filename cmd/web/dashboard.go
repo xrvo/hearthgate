@@ -90,6 +90,7 @@ type dashData struct {
 type dashStatusData struct {
 	State      monitor.MapStatus
 	Title, Sub string
+	Setup      bool   // no hearthgate.yml yet: link to the wizard (P2)
 	ConfigErr  string // why hearthgate.yml can't be read, or ""
 	StaleFiles int    // edge files changed since they were copied (SSH off)
 }
@@ -190,6 +191,7 @@ func (s *server) dashStatus(rg rangeSpec) dashStatusData {
 	switch {
 	case cfg == nil:
 		d.State, d.Title, d.Sub = monitor.MapUnknown, "No configuration yet", "Finish the setup, and the dashboard fills in."
+		d.Setup = s.setupNeeded()
 	case published == 0:
 		d.State, d.Title, d.Sub = monitor.MapOff, "Nothing is published yet", "Publish a hostname under Hostnames and its path shows here."
 	case m.Waiting:
