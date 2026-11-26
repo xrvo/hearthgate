@@ -127,6 +127,18 @@ services:
       gateway:
         condition: service_healthy   # the firewall is loaded
         restart: true
+    # Runs as root with no capability but binding 443 and 80 (older Docker
+    # keeps ports under 1024 for root without it). Read-only apart from its
+    # volumes: /config holds Caddy's autosave of the running config, which
+    # nothing reads back (the loop above always starts from the Caddyfile), so
+    # it lives in memory; /tmp holds the loop's copy.
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /config
     volumes:
       - ./generated/home/caddy:/etc/hearthgate:ro
       - caddy-data:/data
@@ -183,6 +195,15 @@ services:
         wait $$pid
     network_mode: "service:gateway"
     depends_on: *after-gateway
+    # nginx starts as root and runs its workers as `nobody` (SETUID, SETGID);
+    # an agent's port can be any from 1 to 65535 (NET_BIND_SERVICE). The
+    # stream-only config makes no cache directories, so it needs no CHOWN.
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp                        # the loop's copy of the config, and nginx's pid file
     volumes:
       - ./generated/home/stream:/etc/hearthgate:ro
     restart: unless-stopped
