@@ -249,7 +249,8 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 	if !e.s.opLock.TryLock() {
 		t.Fatal("lock taken")
 	}
-	e.s.follow().start(e.s, "tunnel", "sess-1")
+	sess1, sess2 := e.newSession(), e.newSession()
+	e.s.follow().start(e.s, "tunnel", sess1)
 	time.Sleep(100 * time.Millisecond)
 	if n := len(e.callList()); n != 0 {
 		t.Errorf("SSH ran %d times while an operation held the lock: %v", n, e.callList())
@@ -258,12 +259,14 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 	waitFor(t, "a read", func() bool { l, _ := e.followLines(); return len(l) == 1 })
 
 	// Another session ending changes nothing; its own ending stops it.
-	e.s.ends.End("sess-2", view.EndLogout)
+	e.s.sessions.remove(sess2)
+	e.s.ends.End(sess2, view.EndLogout)
 	time.Sleep(50 * time.Millisecond)
 	if _, active := e.followLines(); !active {
 		t.Fatal("stopped by another session's end")
 	}
-	e.s.ends.End("sess-1", view.EndLogout)
+	e.s.sessions.remove(sess1)
+	e.s.ends.End(sess1, view.EndLogout)
 	e.s.follow().wg.Wait()
 	if _, active := e.followLines(); active {
 		t.Error("still following after its session ended")
@@ -279,7 +282,7 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 	e.s.edge().steps.logs = func(context.Context, *remote.Client, *config.Config, string, int, project.Progress) error {
 		return context.DeadlineExceeded
 	}
-	e.s.follow().start(e.s, "proxy", "sess-3")
+	e.s.follow().start(e.s, "proxy", e.newSession())
 	e.s.follow().wg.Wait()
 	wantAll(t, "error", e.region("edge-follow"), "Following stopped: ")
 
@@ -304,4 +307,122 @@ func TestEdgeMonitoringRegionsAreInTheView(t *testing.T) {
 	if !re.MatchString(v.Name) {
 		t.Errorf("view name %q", v.Name)
 	}
+}
+
+func (e *edgeHarness) newSession() view.SessionID {
+	e.t.Helper()
+	_, sess, err := e.s.sessions.create()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return sess.id
+}
+
+// A stalled round ends at followRound and frees the operation lock.
+func TestEdgeFollowRoundTimesOut(t *testing.T) {
+	old := followRound
+	followRound = 50 * time.Millisecond
+	t.Cleanup(func() { followRound = old })
+	e, _ := newMonHarness(t, true)
+	e.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Config, _ string, _ int, _ project.Progress) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() { _, err := e.s.followRead(context.Background(), "tunnel"); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a stalled round reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the round did not end")
+	}
+	if !e.s.opLock.TryLock() {
+		t.Fatal("the operation lock is still held")
+	}
+	e.s.opLock.Unlock()
+}
+
+// A round cut short by stopping stores nothing.
+func TestEdgeFollowCutRoundIsNotStored(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	started := make(chan struct{})
+	e.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Config, _ string, _ int, p project.Progress) error {
+		p(project.Event{Kind: project.EventLog, Edge: true, Text: "partial"})
+		close(started)
+		<-ctx.Done()
+		return nil // like project.EdgeLogs: no error on cancel
+	}
+	sess := e.newSession()
+	e.s.follow().start(e.s, "tunnel", sess)
+	<-started
+	e.s.follow().stop(sess)
+	e.s.follow().wg.Wait()
+	if lines, _ := e.followLines(); len(lines) != 0 {
+		t.Errorf("stored a cut round: %v", lines)
+	}
+}
+
+// Only the owning session stops or replaces a run; a dead session starts none.
+func TestEdgeFollowOwnerOnly(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	e.logLines = []string{"one"}
+	a, b := e.newSession(), e.newSession()
+	if !e.s.follow().start(e.s, "tunnel", a) {
+		t.Fatal("start refused")
+	}
+	if e.s.follow().start(e.s, "proxy", b) {
+		t.Error("another session replaced the run")
+	}
+	if e.s.follow().stop(b) {
+		t.Error("another session stopped the run")
+	}
+	if _, active := e.followLines(); !active {
+		t.Error("the run was stopped")
+	}
+	if e.s.follow().cur.service != "tunnel" {
+		t.Error("the run was replaced")
+	}
+	if !e.s.follow().start(e.s, "proxy", a) {
+		t.Error("the owner could not replace its run")
+	}
+	if !e.s.follow().stop(a) {
+		t.Error("the owner could not stop")
+	}
+	e.s.follow().wg.Wait()
+	if !e.s.follow().start(e.s, "tunnel", b) {
+		t.Error("a session could not start after the run ended")
+	}
+	e.s.follow().stop(b)
+	e.s.follow().wg.Wait()
+
+	// A session that is already gone ends its run at once.
+	e.s.follow().start(e.s, "tunnel", "gone")
+	e.s.follow().wg.Wait()
+	if _, active := e.followLines(); active {
+		t.Error("a run for a dead session kept going")
+	}
+	wantAll(t, "why", e.region("edge-follow"), "stopped when you signed out")
+}
+
+// Over HTTP the other session gets a 409.
+func TestEdgeFollowOtherSessionRefused(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"proxy"}}), "/edge")
+	cur := e.s.follow().cur
+	cur.mu.Lock()
+	cur.owner = "someone-else"
+	cur.mu.Unlock()
+	if w := e.post("/edge/follow/stop", nil); w.Code != 409 {
+		t.Errorf("stop: %d", w.Code)
+	}
+	if w := e.post("/edge/follow", url.Values{"service": {"tunnel"}}); w.Code != 409 {
+		t.Errorf("start: %d", w.Code)
+	}
+	cur.cancel(errFollowStopped)
+	e.s.follow().wg.Wait()
 }

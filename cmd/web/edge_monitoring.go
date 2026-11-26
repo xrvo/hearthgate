@@ -415,6 +415,10 @@ const (
 	followMax      = 10 * time.Minute
 )
 
+// followRound is the longest one SSH read may take; a VPS that stalls after
+// connect would otherwise hold the operation lock. Tests shorten it.
+var followRound = 30 * time.Second
+
 // followEvery is the time between two reads of the logs; tests shorten it.
 var followEvery = 5 * time.Second
 
@@ -429,6 +433,7 @@ var (
 // shown after it stops.
 type followRun struct {
 	service string
+	owner   view.SessionID // the session that started it
 	cancel  context.CancelCauseFunc
 
 	mu      sync.Mutex
@@ -456,18 +461,35 @@ func (s *server) follow() *followState {
 	return v.(*followState)
 }
 
-// start stops any run and starts one on service for session.
-func (f *followState) start(s *server, service string, session view.SessionID) {
+// start starts a run on service for session, replacing the session's own
+// run. It reports false, starting nothing, while another session's run is
+// active.
+func (f *followState) start(s *server, service string, session view.SessionID) bool {
 	ctx, stopTimer := context.WithTimeoutCause(s.ctx, followMax, errFollowTimeout)
 	ctx, cancel := context.WithCancelCause(ctx)
-	run := &followRun{service: service, cancel: cancel, active: true}
+	run := &followRun{service: service, owner: session, cancel: cancel, active: true}
 	stopListen := s.ends.Listen(func(id view.SessionID, _ view.EndReason) {
 		if id == session {
 			cancel(errFollowSession)
 		}
 	})
+	// Listen first, then check: a session that ends in between is caught by
+	// the listener (live.go's serveStream does the same).
+	if !s.sessionAlive(session) {
+		cancel(errFollowSession)
+	}
 	f.mu.Lock()
 	if f.cur != nil {
+		f.cur.mu.Lock()
+		other := f.cur.active && f.cur.owner != session
+		f.cur.mu.Unlock()
+		if other {
+			f.mu.Unlock()
+			stopListen()
+			stopTimer()
+			cancel(errFollowStopped)
+			return false
+		}
 		f.cur.cancel(errFollowStopped)
 	}
 	f.cur = run
@@ -480,15 +502,26 @@ func (f *followState) start(s *server, service string, session view.SessionID) {
 		defer stopTimer()
 		s.followLoop(ctx, run)
 	}()
+	return true
 }
 
-func (f *followState) stop() {
+// stop ends the run if session started it; it reports false while another
+// session's run is active.
+func (f *followState) stop(session view.SessionID) bool {
 	f.mu.Lock()
 	cur := f.cur
 	f.mu.Unlock()
-	if cur != nil {
-		cur.cancel(errFollowStopped)
+	if cur == nil {
+		return true
 	}
+	cur.mu.Lock()
+	other := cur.active && cur.owner != session
+	cur.mu.Unlock()
+	if other {
+		return false
+	}
+	cur.cancel(errFollowStopped)
+	return true
 }
 
 func (s *server) followLoop(ctx context.Context, run *followRun) {
@@ -503,6 +536,10 @@ loop:
 		case <-t.C:
 		}
 		logs, err := s.followRead(ctx, run.service)
+		if ctx.Err() != nil {
+			// Cut short: the lines are partial, so they aren't stored.
+			break loop
+		}
 		switch {
 		case errors.Is(err, errFollowBusy):
 		case err != nil:
@@ -546,6 +583,8 @@ func (s *server) followRead(ctx context.Context, service string) (*edgeLogs, err
 		return nil, errFollowBusy
 	}
 	defer s.opLock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, followRound)
+	defer cancel()
 	c := s.client(cfg)
 	defer c.Close()
 	logs := &edgeLogs{Service: service, At: s.now()}
@@ -610,17 +649,26 @@ func (f *followState) view(s *server, csrf string) *followView {
 	return v
 }
 
+// followOther is the 409 body when another session's run is active.
+const followOther = "Another signed-in session is following the logs. Only it can stop it, or it ends by itself after a few minutes."
+
 func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
 	service := r.PostFormValue("service")
 	if service != "tunnel" && service != "proxy" {
 		http.Redirect(w, r, "/edge?msg=no-service", http.StatusSeeOther)
 		return
 	}
-	s.follow().start(s, service, mustSession(r).id)
+	if !s.follow().start(s, service, mustSession(r).id) {
+		http.Error(w, followOther, http.StatusConflict)
+		return
+	}
 	http.Redirect(w, r, "/edge", http.StatusSeeOther)
 }
 
 func (s *server) edgeFollowStopPost(w http.ResponseWriter, r *http.Request) {
-	s.follow().stop()
+	if !s.follow().stop(mustSession(r).id) {
+		http.Error(w, followOther, http.StatusConflict)
+		return
+	}
 	http.Redirect(w, r, "/edge", http.StatusSeeOther)
 }
