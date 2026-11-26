@@ -650,3 +650,6 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 .wmap .link.s-unknown .ln { background: var(--field); }
 .wmap .link .lt, .wmap .link .lb { position: static; text-align: left; justify-content: flex-start; white-space: normal; }
 .wmap .link .xm { position: static; margin: 0; }
+
+/* ---- nav badge ---- */
+.topbar nav .badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--accent-wash); color: var(--accent-ink); font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }

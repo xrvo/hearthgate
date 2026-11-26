@@ -504,6 +504,9 @@ type page struct {
 	SignedIn bool    // a session: show the navigation and load app.js
 	SSH      bool    // edge.ssh is set
 	Ops      *opsBar // P1: the pending tray and the progress strip
+	// EdgeStale is the count on the Edge nav item's badge (edge files the VPS
+	// doesn't have yet), set by decorate: as fresh as the page load.
+	EdgeStale int
 }
 
 type navItem struct{ Key, Label, Path string }

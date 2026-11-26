@@ -33,7 +33,7 @@ TestTemplatesHaveNoInlineScriptOrStyle enforces plan B's CSP rule. */}}
 <nav aria-label="Sections">
 <ul>
 {{- range .NavItems}}
-<li><a href="{{.Path}}"{{if eq .Key $.Nav}} aria-current="page"{{end}}>{{.Label}}</a></li>
+<li><a href="{{.Path}}"{{if eq .Key $.Nav}} aria-current="page"{{end}}>{{.Label}}{{if and (eq .Key "edge") $.EdgeStale}} <span class="badge" aria-hidden="true">{{$.EdgeStale}}</span><span class="sr">{{$.EdgeStale}} edge files to copy</span>{{end}}</a></li>
 {{- end}}
 </ul>
 </nav>

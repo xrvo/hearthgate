@@ -250,6 +250,20 @@ func (s *server) edgeStale(bundle render.Files) []string {
 	return out
 }
 
+// staleEdgeCount is how many edge files wait for the user to copy them: the
+// stale-files banner's and the nav badge's number. Zero with edge.ssh set
+// (a push installs them), without files, or without a readable config.
+func (s *server) staleEdgeCount(cfg *config.Config) int {
+	if cfg == nil || cfg.SSH != "" {
+		return 0
+	}
+	bundle, err := s.readEdgeFiles()
+	if err != nil {
+		return 0
+	}
+	return len(s.edgeStale(bundle))
+}
+
 // pushedHash reads generated/edge.pushed: the hash of the bundle the last
 // SSH push installed, or "".
 func (s *server) pushedHash() string {

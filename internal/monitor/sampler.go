@@ -434,6 +434,13 @@ func (s *Sampler) runAccessLog(ctx context.Context) {
 	if cfg == nil {
 		return
 	}
+	// monitoring.traffic off: there is no log, and reading nothing would record
+	// minutes of "no requests". Record nothing, so they stay gaps (the config is
+	// read per run, so Apply's change takes effect at the next one).
+	if !cfg.Traffic {
+		s.report(string(SourceAccessLog), nil)
+		return
+	}
 	samples, err := s.o.AccessLog.Collect(ctx, cfg)
 	if ctx.Err() == nil {
 		s.report(string(SourceAccessLog), err)

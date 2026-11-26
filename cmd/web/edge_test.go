@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -712,5 +713,37 @@ func TestDeployKeyFormat(t *testing.T) {
 	}
 	if !strings.HasPrefix(k.Fingerprint, "ED25519 SHA256:") {
 		t.Errorf("fingerprint %q", k.Fingerprint)
+	}
+}
+
+func TestNavBadgeStaleEdgeFiles(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	e.s.store = nil
+	body := e.get("/hostnames", e.token).Body.String()
+	n := len(edgeFiles)
+	wantAll(t, "badge", body, `<span class="badge" aria-hidden="true">`+strconv.Itoa(n)+`</span>`,
+		`<span class="sr">`+strconv.Itoa(n)+` edge files to copy</span>`)
+	if strings.Count(body, `class="badge"`) != 1 {
+		t.Errorf("badge count in %q", body)
+	}
+
+	bundle, err := e.s.readEdgeFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.markEdgeCopied(bundle, bundle.Paths()[:1], markedByPush)
+	want := strconv.Itoa(n - 1)
+	wantAll(t, "one copied", e.get("/hostnames", e.token).Body.String(), `aria-hidden="true">`+want+`</span>`)
+
+	e.s.markEdgeCopied(bundle, bundle.Paths(), markedByPush)
+	if body := e.get("/hostnames", e.token).Body.String(); strings.Contains(body, `class="badge"`) {
+		t.Errorf("badge with nothing to copy: %q", body)
+	}
+
+	// With SSH on, a push installs the files: no badge.
+	s := newEdgeHarness(t, true)
+	s.s.store = nil
+	if body := s.get("/hostnames", s.token).Body.String(); strings.Contains(body, `class="badge"`) {
+		t.Error("badge with edge.ssh set")
 	}
 }
