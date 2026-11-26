@@ -551,6 +551,29 @@ func TestWizardClosesWhenTheChecklistIsDone(t *testing.T) {
 	wantRedirect(t, w.post("/setup/finish", nil), "/") // the button still works
 }
 
+// An edge that already answers before Generate finished (another stack on
+// the same host, reused keys) doesn't close the wizard: only samples taken
+// after Generate count, as for settle.
+func TestWizardStaysOpenOnSamplesFromBeforeGenerate(t *testing.T) {
+	w := newGeneratedHarness(t)
+	now := w.s.now()
+	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
+		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	wz := w.s.wizard()
+	wz.mu.Lock()
+	wz.genEnd = now.Add(time.Second) // Generate finished after those samples
+	wz.watching = true
+	wz.watchUntil = now.Add(time.Minute)
+	wz.mu.Unlock()
+	if !wz.keepWatching() {
+		t.Error("the watch stopped on samples from before Generate")
+	}
+	if !w.s.wizardMarked() {
+		t.Error("the wizard closed on samples from before Generate")
+	}
+}
+
 // A save that lost to another writer leaves no marker behind.
 func TestWizardStaleSaveDropsTheMarker(t *testing.T) {
 	w := newWizHarness(t)
