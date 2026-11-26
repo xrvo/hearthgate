@@ -44,12 +44,13 @@ ctl()  { docker run --rm --add-host host.docker.internal:host-gateway -v "$WORK_
 # teardown removes everything a run creates. It works by project name, so it
 # also clears what an earlier, interrupted or KEEP=1 run left behind.
 teardown() {
-	docker rm -f e2e-app e2e-agent e2e-sshd e2e-edge-ssh >/dev/null 2>&1 || true
+	docker rm -f e2e-app e2e-agent e2e-sshd e2e-edge-ssh e2e-wiz-ui e2e-wiz-edge >/dev/null 2>&1 || true
 	docker compose -p hearthgate-e2e down -v --remove-orphans >/dev/null 2>&1 || true
 	docker compose -p hearthgate-e2e-edge down -v --remove-orphans >/dev/null 2>&1 || true
 	docker compose -p hearthgate-e2e-nossh down -v --remove-orphans >/dev/null 2>&1 || true
 	# Generated files may belong to the container user, so remove them from a container.
-	docker run --rm -v "$WORK_MOUNT:/w" "$ALPINE" sh -c 'rm -rf /w/generated /w/.env /w/push /w/nossh /w/edgekeys /w/wizard' >/dev/null 2>&1 || true
+	docker run --rm -v "$WORK_MOUNT:/w" "$ALPINE" sh -c 'rm -rf /w/generated /w/.env /w/push /w/nossh /w/edgekeys /w/wizard /w/wiz2' >/dev/null 2>&1 || true
+	docker volume rm -f e2e-wiz-data >/dev/null 2>&1 || true
 	rm -rf "$WORK"
 }
 cleanup() {
@@ -78,6 +79,8 @@ mkdir -p "$WORK/edgekeys"
 cp "$ROOT/docker-compose.yml" "$ROOT/tests/e2e/docker-compose.override.yml" "$WORK/"
 # Run the image built here in place of the published one.
 sed -i "s|ghcr.io/[^ ]*|hearthgate:e2e|" "$WORK/docker-compose.yml"
+# Z6: the UI container reaches the edge's sshd through the host.
+printf '  hearthgate:\n    extra_hosts:\n      - "host.docker.internal:host-gateway"\n' >> "$WORK/docker-compose.override.yml"
 cat > "$WORK/hearthgate.yml" <<EOF
 edge:
   address: host.docker.internal
@@ -472,7 +475,144 @@ else
 	fail "found the edge's tunnel container"
 fi
 
-# Z5: a hostile line in the edge's log renders inert: needs the UI's SSH set up, which Z6 does (see its wizard flow).
+# Z6a: the web UI over SSH. Part 1 uses the main project's UI (its edge.ssh is root@host.docker.internal, its host key
+# already trusted by ctl's earlier calls); part 2 runs the wizard in a fresh project with its own UI container.
+echo "== The web UI over SSH: deploy key, edge polls, recovery, a hostile log line"
+ui_post() { local page=$1 path=$2; shift 2; local tk; tk=$(tok "$page"); code_of -X POST "$UI$path" -H "Origin: $UI" --data-urlencode "csrf=$tk" "$@"; }
+page_text() { uc "$UI$1" | tr '\n' ' ' | sed 's/<[^>]*>/ /g' | tr -s ' ' || true; }
+ui_pub=$(docker exec -u 1000 "$ui_id" sh -c 'cat /var/lib/hearthgate-web/id_ed25519.pub 2>/dev/null' | tr -d '\r' || true)
+if [ -z "$ui_pub" ]; then
+	ui_post /edge /edge/ssh/setup >/dev/null
+	ui_pub=$(docker exec -u 1000 "$ui_id" sh -c 'cat /var/lib/hearthgate-web/id_ed25519.pub' | tr -d '\r' || true)
+fi
+if grep -q '^ssh-ed25519 ' <<<"$ui_pub"; then pass "the UI made its own SSH deploy key"; else fail "the UI made its own SSH deploy key"; fi
+ui_fp=$(docker exec -i e2e-edge-ssh ssh-keygen -lf /dev/stdin <<<"$ui_pub" | awk '{print $2}' || true)
+docker exec -i e2e-edge-ssh sh -c 'cat >> /root/.ssh/authorized_keys' <<<"$ui_pub"   # what the user does by hand
+ui_accepted() { { docker logs e2e-edge-ssh 2>&1 | grep -c "Accepted publickey for root.*$ui_fp"; } || true; }
+ask_edge() { ui_post /edge /edge/status >/dev/null; }
+edge_answer() { page_text /edge | grep -o "The edge’s answer.\{0,160\}" || true; }
+# ask_until <text> <tries>: ask the edge every 5 s until its answer says text.
+ask_until() {
+	local i a=""
+	for i in $(seq 1 "$2"); do ask_edge; sleep 5; a=$(edge_answer); grep -qF -- "$1" <<<"$a" && return 0; done
+	echo "$a"; return 1
+}
+if ask_until "tunnel container is running" 12; then pass "the UI asks the edge over SSH with its deploy key (no ctl)"; else fail "the UI asks the edge over SSH with its deploy key (no ctl)"; fi
+if [ "$(ui_accepted)" -ge 1 ]; then pass "the edge's sshd logged the UI's key being accepted"; else fail "the edge's sshd logged the UI's key being accepted"; fi
+
+# Plan B: the edge polls share one multiplexed connection. Poll every minute and watch for two or more polls.
+ui_post /settings/monitoring /settings/monitoring/save --data-urlencode probe=1m --data-urlencode edge=1m --data-urlencode history=30 >/dev/null
+sleep 5
+acc0=$(ui_accepted)
+sleep 130
+acc1=$(ui_accepted)
+poll_age=$(page_text /edge | grep -o "Polled over SSH · [0-9]* s ago" || true)
+age_s=$(sed -n 's/.*· \([0-9]*\) s ago/\1/p' <<<"$poll_age")
+if [ -n "$age_s" ] && [ "$age_s" -lt 75 ]; then pass "the edge is polled every minute ($poll_age)"; else fail "the edge is polled every minute ($poll_age)"; fi
+if [ "$acc0" -ge 1 ] && [ "$((acc1 - acc0))" -le 1 ]; then pass "two or more polls reuse one SSH connection (Accepted publickey: $acc0 -> $acc1)"; else fail "two or more polls reuse one SSH connection (Accepted publickey: $acc0 -> $acc1)"; fi
+mux=$(docker exec "$ui_id" ps -o args 2>/dev/null | grep -c '\[mux\]' || true)
+if [ "$mux" = 1 ]; then pass "exactly one SSH master connection in the UI container"; else fail "exactly one SSH master connection in the UI container ($mux)"; fi
+
+# Recovery: freeze the edge's sshd; the next ask fails; unfreeze it; the edge answers again within 40 s.
+docker pause e2e-edge-ssh >/dev/null
+ask_edge
+bad=""
+for _ in $(seq 1 20); do bad=$(edge_answer); grep -qF "could not ask the edge" <<<"$bad" && break; sleep 5; done
+if grep -qF "could not ask the edge" <<<"$bad"; then pass "an ask fails while the edge's sshd is unreachable"; else fail "an ask fails while the edge's sshd is unreachable"; echo "$bad"; fi
+docker unpause e2e-edge-ssh >/dev/null
+t0=$SECONDS
+if ask_until "tunnel container is running" 8 && [ $((SECONDS - t0)) -le 45 ]; then pass "the next ask succeeds within 40 s of sshd coming back"; else fail "the next ask succeeds within 40 s of sshd coming back"; fi
+defunct=$(docker exec "$ui_id" ps -o stat,args 2>/dev/null | grep -c 'defunct\|^Z' || true)
+if [ "$defunct" = 0 ]; then pass "no <defunct> ssh processes in the UI container"; else fail "no <defunct> ssh processes in the UI container ($defunct)"; fi
+
+# A hostile line in the proxy's log renders inert on /edge after the logs action.
+docker exec "$(edge ps -q proxy)" sh -c "printf '<script>alert(1)</script> \\033[31mRED\\033[0m\\n' > /proc/1/fd/1"
+ui_post /edge /edge/logs --data-urlencode service=proxy >/dev/null
+edge_html=""
+for _ in $(seq 1 20); do edge_html=$(uc "$UI/edge" || true); grep -qF "alert(1)" <<<"$edge_html" && break; sleep 3; done
+if grep -qF "alert(1)" <<<"$edge_html"; then pass "the hostile log line reached the Edge page"; else fail "the hostile log line reached the Edge page"; fi
+if grep -qF '<script>alert(1)' <<<"$edge_html"; then fail "the raw <script> from the edge log is absent"; else pass "the raw <script> from the edge log is absent"; fi
+if grep -qF '&lt;script&gt;alert(1)&lt;/script&gt;' <<<"$edge_html"; then pass "the escaped form of the hostile line is present"; else fail "the escaped form of the hostile line is present"; fi
+if ! grep -qF "alert(1)" <<<"$edge_html" || grep -q $'\033' <<<"$edge_html"; then fail "the ANSI escape from the edge log is stripped"; else pass "the ANSI escape from the edge log is stripped"; fi
+
+# The wizard's SSH path, in a fresh project with its own UI container (the main project already has a config). The probe
+# and gateway samples behind its checklist come from the main stack (its gateway-status volume, its edge on
+# host.docker.internal); the "VPS" it installs to is a throwaway sshd with the stand-in docker command.
+W2="$WORK/wiz2"; W2_PORT=18485; UI0=$UI; JAR0=$JAR
+mkdir -p "$W2/generated" "$W2/keys"
+cp "$ROOT/docker-compose.yml" "$W2/"
+sed -i "s|ghcr.io/[^ ]*|hearthgate:e2e|" "$W2/docker-compose.yml"
+cat > "$W2/keys/docker-stub" <<'STUB'
+#!/bin/sh
+case "$*" in
+	"version --format"*) echo 29.0.0 ;;
+	"compose version --short") echo 2.40.0 ;;
+	"compose ps"*) ;;
+	*) echo "$@" | tee -a /tmp/docker-calls ;;
+esac
+STUB
+docker run --rm -v "$(hostpath "$W2"):/w" "$ALPINE" chown -R 1000:1000 /w
+docker run -d --name e2e-wiz-edge -p 12225:22 -v "$(hostpath "$W2/keys"):/keys" "$ALPINE" sh -c '
+	set -e
+	apk add --no-cache openssh-server >/dev/null
+	ssh-keygen -A >/dev/null
+	adduser -D tester && echo "tester:$(head -c 18 /dev/urandom | base64)" | chpasswd 2>/dev/null
+	mkdir -p /home/tester/.ssh && chown tester /home/tester/.ssh && chmod 700 /home/tester/.ssh
+	cp /keys/docker-stub /usr/local/bin/docker && chmod +x /usr/local/bin/docker
+	exec /usr/sbin/sshd -D -e' >/dev/null
+docker run -d --name e2e-wiz-ui --init --read-only --tmpfs /tmp --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+	--security-opt no-new-privileges:true --add-host host.docker.internal:host-gateway -p "$W2_PORT:8484" \
+	-e "HEARTHGATE_WIREGUARD_IMAGE=$WIREGUARD" -e "HEARTHGATE_NGINX_IMAGE=$NGINX" \
+	-v "$(hostpath "$W2"):/work:ro" -v "$(hostpath "$W2/generated"):/work/generated" -v e2e-wiz-data:/var/lib/hearthgate-web \
+	-v hearthgate-e2e_gateway-status:/run/hearthgate:ro hearthgate:e2e >/dev/null
+UI="https://localhost:$W2_PORT"; JAR="$(hostpath "$WORK")/ui2.jar"; rm -f "$JAR"
+w_logs=""
+for _ in $(seq 1 30); do w_logs=$(docker logs e2e-wiz-ui 2>&1 || true); grep -q 'Setup code:' <<<"$w_logs" && break; sleep 2; done
+w_code=$(sed -n 's/.*Setup code: *//p' <<<"$w_logs" | tail -1 | tr -d '\r ')
+t=$(tok /claim)
+claim_rc=$(code_of -X POST "$UI/claim" -H "Origin: $UI" --data-urlencode "csrf=$t" --data-urlencode "password=$PW" --data-urlencode "confirm=$PW" --data-urlencode "code=$w_code")
+rm -f "$JAR"; t=$(tok /login)
+code_of -X POST "$UI/login" -H "Origin: $UI" --data-urlencode "csrf=$t" --data-urlencode "password=$PW" >/dev/null
+if is "$claim_rc" 303; then pass "the fresh project's UI is claimed"; else fail "the fresh project's UI is claimed ($claim_rc)"; fi
+home_loc=$(uc "$UI/setup" | tr '\n' ' ' || true)
+if grep -q "Where is your VPS" <<<"$home_loc"; then pass "with no hearthgate.yml the setup wizard opens"; else fail "with no hearthgate.yml the setup wizard opens"; fi
+wiz_save() { ui_post "/setup?step=$1" /setup/save --data-urlencode "step=$1" --data-urlencode "go=next" "${@:2}"; }
+rc1=$(wiz_save vps --data-urlencode addr=host.docker.internal --data-urlencode wg-port=$WG_PORT --data-urlencode https-port=$HTTPS_PORT --data-urlencode http-port=$HTTP_PORT)
+rc2=$(wiz_save hostname --data-urlencode host=app.e2e.test --data-urlencode target=e2e-app:80)
+rc3=$(wiz_save certificates --data-urlencode ca=internal --data-urlencode email=)
+if is "$rc1$rc2$rc3" 303303303; then pass "the wizard takes the VPS, hostname and certificate steps"; else fail "the wizard takes the VPS, hostname and certificate steps ($rc1 $rc2 $rc3)"; fi
+ui_post "/setup?step=review" /setup/generate --data-urlencode step=review --data-urlencode traffic=1 >/dev/null
+wz=""
+for _ in $(seq 1 45); do wz=$(uc "$UI/setup?step=install&how=ssh" || true); grep -q 'action="/setup/ssh/key"' <<<"$wz" && break; sleep 2; done
+if grep -q 'action="/setup/ssh/key"' <<<"$wz"; then pass "Generate finishes and the install step offers SSH"; else fail "Generate finishes and the install step offers SSH"; fi
+expect "Generate wrote the project's hearthgate.yml" test -s "$W2/generated/hearthgate.yml"
+wpage="/setup?step=install&how=ssh"
+ui_post "$wpage" /setup/ssh/key >/dev/null
+w_pub=$(docker exec -u 1000 e2e-wiz-ui sh -c 'cat /var/lib/hearthgate-web/id_ed25519.pub' | tr -d '\r' || true)
+docker exec -i e2e-wiz-edge sh -c 'cat >> /home/tester/.ssh/authorized_keys && chown tester /home/tester/.ssh/authorized_keys && chmod 600 /home/tester/.ssh/authorized_keys' <<<"$w_pub"
+hash=$(uc "$UI$wpage" | tr '\n' ' ' | grep -o '<input[^>]*name="config-hash"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p' || true)
+ui_post "$wpage" /setup/ssh/test --data-urlencode user=tester --data-urlencode ssh-port=12225 --data-urlencode "config-hash=$hash" >/dev/null
+for _ in $(seq 1 30); do wz=$(uc "$UI$wpage&user=tester" || true); grep -qE "It matches: trust it|didn’t pass" <<<"$wz" && break; sleep 2; done
+if grep -q "It matches: trust it" <<<"$wz"; then
+	pass "the wizard's connection test reaches the host-key prompt"
+	test_tok=$(tr '\n' ' ' <<<"$wz" | grep -o '<input[^>]*name="test"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p' || true)
+	ui_post "$wpage" /setup/ssh/trust --data-urlencode "test=$test_tok" >/dev/null
+	ui_post "$wpage" /setup/ssh/deploy >/dev/null
+	wz=""
+	for _ in $(seq 1 120); do wz=$(uc "$UI$wpage" | tr '\n' ' ' || true); grep -qi "home has not connected" <<<"$wz" && break; sleep 2; done
+	# The "VPS" runs a stand-in docker command, so no edge answers on the HTTPS port and no tunnel handshake ever arrives:
+	# the install step ends after its 3 minute tunnel wait with "home has not connected" and the checklist keeps watching.
+	if grep -qi "home has not connected" <<<"$wz"; then pass "the deploy from the UI waits 3 minutes for a handshake, then the install step says home has not connected"; else fail "the deploy from the UI waits for a handshake, then the install step says home has not connected"; fi
+	grep -q "home has not connected" <<<"$wz" || grep -o '<span class="cs">[^<]*</span>' <<<"$wz" | head -5 >&2
+	if grep -q "Watching for the edge" <<<"$wz" && ! grep -q "The edge is up" <<<"$wz"; then pass "with no real edge behind the stand-in the checklist keeps watching and does not claim Done"; else fail "with no real edge behind the stand-in the checklist keeps watching and does not claim Done"; fi
+	expect "the deploy copied the bundle to the VPS and started the stack" docker exec -u tester e2e-wiz-edge sh -c 'cd ~/hearthgate && test -f tunnel/wg0.conf && grep -qx "compose up -d --remove-orphans" /tmp/docker-calls'
+else
+	fail "the wizard's SSH test reaches the host-key prompt, so trusting, deploying and the checklist can run"
+fi
+UI=$UI0; JAR=$JAR0
+# Z6b: the manual path (download the bundle, install it by hand, the watch marks it, the UI opens no SSH) and the live
+# changes (add a hostname and an agent in the UI, Apply, home reloads, the hub reaches gateway:<port>) go here.
+
 rm -f "$JAR"
 
 echo "== ctl push over SSH (to a throwaway SSH server with a stand-in docker command)"
