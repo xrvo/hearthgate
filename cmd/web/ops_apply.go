@@ -556,6 +556,15 @@ func (o *opsState) markPushed(files render.Files) {
 	fmt.Fprintln(f, files.WithPrefix(render.EdgeDir).Hash())
 	f.Close()
 	o.writeGenerated("edge.pending", "")
+	o.removeStateBackup()
+}
+
+// removeStateBackup deletes generated/state.json.bak, the keys a rotation
+// replaced, once the edge has the new ones (ctl does the same in markPushed).
+func (o *opsState) removeStateBackup() {
+	if err := o.project().RemoveStateBackup(); err != nil {
+		o.s.log.Printf("removing generated/state.json.bak, the keys before the last rotation: %v", err)
+	}
 }
 
 // edgeNeedsFiles reports whether Apply must give the edge its files: they

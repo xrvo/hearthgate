@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xrvo/hearthgate/internal/config"
@@ -42,5 +44,32 @@ func TestApplyPushesWhenTheEdgeIsBehind(t *testing.T) {
 	os.Remove(filepath.Join(dir, "generated", "edge.pushed"))
 	if o.edgeNeedsFiles(pd) {
 		t.Error("without SSH a home-only change marked edge files to copy")
+	}
+}
+
+// A rotation keeps the old keys as state.json.bak; a push that succeeds
+// removes them, a failed one keeps them for the retry.
+func TestMarkPushedRemovesTheKeyBackup(t *testing.T) {
+	o := newOpsHarness(t)
+	bak := filepath.Join(o.dir, "generated", "state.json.bak")
+	os.WriteFile(bak, []byte("old keys"), 0o600)
+	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
+
+	o.pushErr = errors.New("ssh: connection refused")
+	o.pending.set(doc + "  exporter: node-exporter:9100\n")
+	o.apply()
+	if o.run().OK {
+		t.Fatal("the push should have failed")
+	}
+	if _, err := os.Stat(bak); err != nil {
+		t.Errorf("a failed push removed state.json.bak: %v", err)
+	}
+
+	o.pushErr = nil
+	o.pending.set(doc + "  exporter: node-exporter:9101\n")
+	o.apply()
+	o.run()
+	if _, err := os.Stat(bak); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state.json.bak after a successful push: %v", err)
 	}
 }

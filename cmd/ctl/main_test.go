@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 const testConfig = `
@@ -721,5 +722,22 @@ func TestFailedPushLeavesThePushOwed(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(dir, "generated", "edge.pending"))
 	if strings.TrimSpace(string(got)) == "" {
 		t.Error("a failed push left no edge.pending")
+	}
+}
+
+// markPushed (a successful push, or a check that finds the edge current)
+// removes the old keys a rotation kept as state.json.bak.
+func TestMarkPushedRemovesTheKeyBackup(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "generated"), 0o755)
+	bak := filepath.Join(dir, "generated", "state.json.bak")
+	os.WriteFile(bak, []byte("old keys"), 0o600)
+	a := &app{dir: dir, errw: &bytes.Buffer{}}
+	a.markPushed(render.Files{})
+	if _, err := os.Stat(bak); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("state.json.bak after markPushed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "generated", "edge.pushed")); err != nil {
+		t.Error(err)
 	}
 }
