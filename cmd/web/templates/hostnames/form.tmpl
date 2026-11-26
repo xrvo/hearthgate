@@ -1,0 +1,29 @@
+{{/* Ticket P3: add or edit a hostname. Data: *hostFormData. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">{{if .Editing}}Edit {{.Original}}{{else}}Add a hostname{{end}}</h1>
+<p class="ink2">Where the hostname goes is a container on your home network and its port, like <span class="mono">immich-server:2283</span>.</p></div>
+{{- with .Refusal}}
+<p class="notice warn" role="alert">{{.}}</p>
+{{- end}}
+{{template "configedit-banner" .File}}
+{{- if .File.Managed}}
+<section class="card cardp">
+<form method="post" action="{{if .Editing}}/hostnames/edit{{else}}/hostnames/add{{end}}" class="fld">{{template "csrf" $}}{{template "configedit-hash" .File}}
+{{- template "configedit-errors" .Errs.Except}}
+{{- if .Editing}}
+<input type="hidden" name="hostname" value="{{.Original}}">
+<label for="new-hostname">Hostname</label>
+<input id="new-hostname" class="inp mono" type="text" name="new-hostname" spellcheck="false" autocomplete="off" value="{{.Hostname}}" required>
+{{- else}}
+<label for="hostname">Hostname</label>
+<input id="hostname" class="inp mono" type="text" name="hostname" spellcheck="false" autocomplete="off" placeholder="photos.example.net" value="{{.Hostname}}" required autofocus>
+{{- end}}
+<label for="target">Goes to</label>
+<input id="target" class="inp mono" type="text" name="target" spellcheck="false" autocomplete="off" placeholder="container:port" value="{{.Target}}" required>
+<div class="actions"><button class="btn" type="submit">{{if .Editing}}Save{{else}}Add{{end}}</button><a class="btn2" href="/hostnames">Cancel</a></div>
+</form>
+</section>
+{{- else}}
+<p><a href="/hostnames">Back to the hostnames</a></p>
+{{- end}}
+</div>{{end}}{{end}}

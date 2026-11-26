@@ -471,3 +471,11 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .chart-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
 .chart-table th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--line); }
 .chart-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+
+/* ---- P3 ---- */
+.opts { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.opts legend { font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 6px; }
+.opt { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: start; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; cursor: pointer; }
+.opt input { grid-row: 1 / span 3; margin-top: 3px; }
+.opt span { grid-column: 2; }
+.tbl form { display: inline; }

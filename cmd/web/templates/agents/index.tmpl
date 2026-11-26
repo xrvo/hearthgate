@@ -1,0 +1,48 @@
+{{/* Ticket P3: the Agents list. Data: *agentsData. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div class="pagehead">
+<div><h1 class="h1">Agents</h1>
+<p class="ink2">Containers on the VPS that your home hubs connect to, such as a monitoring agent. Changes wait in the tray until you apply them.</p></div>
+{{- if .File.Managed}}
+<a class="btn" href="/agents/new">Add an agent</a>
+{{- end}}
+</div>
+{{- with .Msg}}
+<p class="notice ok" role="status">{{.}}</p>
+{{- end}}
+{{- with .Refusal}}
+<p class="notice warn" role="alert">{{.}}</p>
+{{- end}}
+{{- template "configedit-errors" .Errs}}
+{{template "configedit-banner" .File}}
+{{- if .File.Missing}}
+<div class="card cardp"><p>There is no hearthgate.yml yet. Finish the setup first.</p></div>
+{{- else if .File.Err}}
+<div class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></div>
+{{- else}}
+<section class="card cardp" aria-label="Agents">
+{{- if .Agents}}
+<table class="tbl">
+<thead><tr><th scope="col">Name</th><th scope="col">Container on the VPS</th><th scope="col">Port at home</th>{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
+<tbody>
+{{- range .Agents}}
+<tr>
+<td class="mono">{{.Name}}</td>
+<td class="mono">{{.Target}}</td>
+<td class="mono">{{if .Listen}}{{.Listen}}{{end}}</td>
+{{- if $.Data.File.Managed}}
+<td><div class="actions">
+<a class="btn2" href="/agents/edit?name={{.Name}}">Edit</a>
+<form method="post" action="/agents/remove">{{template "csrf" $}}{{template "configedit-hash" $.Data.File}}<input type="hidden" name="name" value="{{.Name}}"><button class="btnq" type="submit">Remove</button></form>
+</div></td>
+{{- end}}
+</tr>
+{{- end}}
+</tbody>
+</table>
+{{- else}}
+<p>No agents. Add one if a hub at home should reach a container on the VPS.</p>
+{{- end}}
+</section>
+{{- end}}
+</div>{{end}}{{end}}
