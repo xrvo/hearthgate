@@ -67,20 +67,11 @@ func WaitForTunnel(ctx context.Context, c *remote.Client, cfg *config.Config, wa
 
 // permanentEdgeError reports whether err is one of ssh's refusals that
 // waiting cannot fix: a rejected sign-in, or a host key that is unknown or
-// has changed. remote words these in explain; match on that wording.
+// has changed. remote wraps a sentinel for each.
 func permanentEdgeError(err error) bool {
-	msg := err.Error()
-	for _, s := range []string{
-		"refused the sign-in as",
-		"after too many keys were tried",
-		"presented a different host key",
-		"no saved host key for",
-	} {
-		if strings.Contains(msg, s) {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, remote.ErrAuthRefused) ||
+		errors.Is(err, remote.ErrHostKeyChanged) ||
+		errors.Is(err, remote.ErrHostKeyUnknown)
 }
 
 func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Config, wait time.Duration) error {

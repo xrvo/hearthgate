@@ -570,3 +570,46 @@ func (c *Client) portFlag() string {
 func (c *Client) copyID(pub string) string {
 	return fmt.Sprintf("ssh-copy-id -i %s%s %s", pub, c.portFlag(), c.Target)
 }
+
+// Sentinels for ssh failures that waiting cannot fix. An error returned for
+// one of these wraps it, so callers use errors.Is rather than matching the
+// message. The sentinels' own text is never shown: the explained message is.
+var (
+	// ErrAuthRefused: the server refused the sign-in, or closed the
+	// connection after too many keys were tried.
+	ErrAuthRefused = errors.New("ssh sign-in refused")
+	// ErrHostKeyChanged: the edge presented a different host key.
+	ErrHostKeyChanged = errors.New("ssh host key changed")
+	// ErrHostKeyUnknown: there is no saved host key for the edge.
+	ErrHostKeyUnknown = errors.New("no saved ssh host key")
+)
+
+// explainedError carries explain's message unchanged and wraps a sentinel.
+type explainedError struct {
+	msg  string
+	kind error
+}
+
+func (e *explainedError) Error() string { return e.msg }
+func (e *explainedError) Unwrap() error { return e.kind }
+
+// explainErr is explain as an error: nil when there is nothing to say,
+// otherwise the message, wrapping a sentinel for the problems that have one.
+func (c *Client) explainErr(p problem, output string) error {
+	msg := c.explain(p, output)
+	if msg == "" {
+		return nil
+	}
+	var kind error
+	switch p {
+	case problemAuth, problemTooManyKeys:
+		kind = ErrAuthRefused
+	case problemHostKeyChanged:
+		kind = ErrHostKeyChanged
+	case problemHostKeyUnknown:
+		kind = ErrHostKeyUnknown
+	default:
+		return errors.New(msg)
+	}
+	return &explainedError{msg: msg, kind: kind}
+}
