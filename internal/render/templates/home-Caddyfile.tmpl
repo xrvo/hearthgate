@@ -29,8 +29,39 @@
 		}
 	}
 }
+{{- if .Traffic}}
+
+# Counts only: no address, URI, header or TLS detail is written (monitoring.traffic).
+(hearthgate_log) {
+	@hearthgate_probe header User-Agent Hearthgate-probe/*
+	log_skip @hearthgate_probe
+	log {
+		output file /var/log/hearthgate/access.log {
+			mode 0644
+			roll_size 10MiB
+			roll_keep 1
+			roll_uncompressed
+		}
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>uri delete
+				request>headers delete
+				request>tls delete
+				resp_headers delete
+			}
+		}
+	}
+}
+{{- end}}
 {{range .Publish}}
 {{.Hostname}} {
+{{- if $.Traffic}}
+	import hearthgate_log
+{{- end}}
 	reverse_proxy {{.Target}}
 }
 {{end -}}
