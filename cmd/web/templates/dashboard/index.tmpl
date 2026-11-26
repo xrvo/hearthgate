@@ -1,0 +1,121 @@
+{{/* Ticket P5: the Dashboard (plan B step 6, Decisions B10, B11). Data:
+dashData. Three live regions of the "dashboard" view: dash-status, map and
+dash-body, rendered from the "dash-status", "map" and "dash-body" templates
+below (and V2's "map" partial). The range control is plain links, so it works
+without JS and the view's parameters follow it. Charts come from
+internal/web/chart and are escaped there. Without JS the page reloads itself
+every minute. */}}
+{{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
+
+{{define "content"}}{{with .Data}}<div class="pagecol dash">
+<div class="dashhead">
+<div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
+<div class="seg" role="group" aria-label="Time range">
+{{- range .Ranges}}<a href="/?range={{.Key}}"{{if .On}} aria-current="page"{{end}}>{{.Short}}</a>{{end -}}
+</div>
+</div>
+
+<section class="card mapcard" aria-labelledby="map-title"><div id="map" data-live>{{template "map" .Map}}</div></section>
+
+<div id="dash-body" class="pagecol" data-live>{{template "dash-body" .Body}}</div>
+</div>{{end}}{{end}}
+
+{{define "dash-icon"}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true">
+{{- if eq . "ok"}}<path d="M3 8.5l3 3 7-7"/>
+{{- else if eq . "warn"}}<path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/>
+{{- else if eq . "bad"}}<circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>
+{{- else if eq . "change"}}<circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/>
+{{- else}}<circle cx="8" cy="8" r="6.5"/><path d="M8 7.5v4M8 5v.5"/>{{end}}</svg>
+<span class="sr">{{if eq . "ok"}}Good{{else if eq . "warn"}}Warning{{else if eq . "bad"}}Problem{{else if eq . "change"}}Change{{else}}Note{{end}}: </span>{{end}}
+
+{{define "dash-status"}}<div class="statusline">
+<span class="statusmark {{.State.Class}}">{{template "map-icon" .State}}</span>
+<div><h1 class="h1">{{.Title}}</h1><p class="ink2">{{.Sub}}</p></div>
+</div>
+{{- with .ConfigErr}}<p class="note warn" role="status">{{.}}</p>{{end}}
+{{- if .StaleFiles}}
+<div class="note warn" role="status">
+<p><strong>{{.StaleFiles}} edge {{if eq .StaleFiles 1}}file{{else}}files{{end}} changed.</strong> Copy {{if eq .StaleFiles 1}}it{{else}}them{{end}} to the VPS and restart the edge there. Until you do, it runs the previous {{if eq .StaleFiles 1}}one{{else}}ones{{end}}. <a class="btn2" href="/edge">Show the edge files</a></p>
+</div>
+{{- end}}{{end}}
+
+{{define "dash-body"}}<div class="tilerow">
+<div class="tile hero">
+<span class="lbl">Reachable through the edge · {{.Range.Label}}</span>
+<span class="herov">{{.Hero.Value}}</span>
+<span class="small ink2">{{.Hero.Sub}}</span>
+{{.Hero.Strip}}
+</div>
+<div class="tiles">
+{{- range .Tiles}}
+<div class="tile">
+<span class="lbl">{{.Label}}</span>
+{{- if .Off}}
+<span class="small muted">Traffic statistics are off. Turn them on in Settings to see this.</span>
+{{- else}}
+<span class="tv">{{.Value}}</span>
+<span class="small ink2">{{.Sub}}</span>
+{{- with .Delta}}<span class="small muted">{{.}}</span>{{end}}
+<span class="sparkwrap">{{.Spark}}</span>
+{{- end}}
+</div>
+{{- end}}
+</div>
+</div>
+
+<section class="card" aria-labelledby="hn-t">
+<div class="sechead cardp"><h2 id="hn-t" class="h2">Published hostnames</h2><a class="btnq" href="/hostnames">Manage</a></div>
+{{- if .NoHosts}}
+<p class="cardp muted">No hostnames published yet. Publish one under Hostnames and it appears here.</p>
+{{- else}}
+<div class="hscroll"><div class="hmin">
+<div class="hgrid hhead"><span>Hostname</span><span>Availability · {{.Range.Short}}</span><span>Round trip</span><span>Requests</span><span>Certificate</span></div>
+{{- range .Hosts}}
+<div class="hgrid hrow">
+<span class="hname">
+<a class="mono" href="{{.Href}}">{{.Name}}</a>
+<span class="small muted mono">→ {{.Target}}</span>
+<span class="small status {{.State.Class}}">{{template "map-icon" .State}}{{.Short}}</span>
+</span>
+{{- if .HasData}}
+<span class="mini">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></span>
+<span class="mini">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></span>
+<span class="mini">{{if .Req}}{{.Req}}{{end}}<span class="small ink2">{{.ReqTxt}}</span></span>
+{{- else}}
+<span class="small muted nodata">No history yet. It fills in with the next probes.</span>
+{{- end}}
+<span class="small {{if .CertWarn}}t-warn{{else}}ink2{{end}}">{{.CertTxt}}</span>
+</div>
+{{- end}}
+</div></div>
+{{- end}}
+</section>
+
+<div class="twocol">
+<section class="card cardp traffic" aria-labelledby="tr-t">
+<div><h2 id="tr-t" class="h2">Requests through the edge</h2><p class="small muted">{{.Traffic.Sub}}</p></div>
+{{- if .TrafficOn}}
+{{.Traffic.Chart}}
+<details class="rtable"><summary>Show as a table</summary>
+<div class="tablescroll"><table class="tbl"><thead><tr><th>{{if eq .Range.Key "24h"}}Hour{{else}}Day{{end}}</th><th class="n">Requests</th><th class="n">5xx</th><th class="n">Data out</th></tr></thead>
+<tbody>
+{{- range .Traffic.Table}}<tr><td>{{.When}}</td><td class="n">{{.Req}}</td><td class="n">{{.Err}}</td><td class="n">{{.Bytes}}</td></tr>{{end}}
+</tbody></table></div>
+</details>
+{{- else}}
+<p class="muted">Traffic statistics are off, so Caddy keeps no access log. Turn them on in Settings.</p>
+{{- end}}
+</section>
+
+<section class="card cardp" aria-labelledby="ac-t">
+<div class="sechead"><h2 id="ac-t" class="h2">Activity</h2><a class="btnq" href="/activity">See all</a></div>
+{{- range .Events}}
+<div class="ev">
+<span class="evi {{.Kind}}">{{template "dash-icon" .Kind}}</span>
+<span class="evtext"><span class="evt">{{.Title}}</span>{{with .Body}}<span class="evb">{{.}}</span>{{end}}<span class="evm">{{.When}}</span></span>
+</div>
+{{- else}}
+<p class="muted">Nothing has happened yet.</p>
+{{- end}}
+</section>
+</div>{{end}}
