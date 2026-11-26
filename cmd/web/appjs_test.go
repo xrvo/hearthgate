@@ -1,0 +1,103 @@
+package main
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// appJSSource is static/app.js as embedded, so the checks below hold for what
+// the server sends.
+func appJSSource(t *testing.T) string {
+	t.Helper()
+	b, err := embedded.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// stripJSComments drops whole-line comments and trailing "// " comments, so
+// the checks below look at code only. app.js has no "//" inside a string, which
+// this plain pattern relies on.
+func stripJSComments(src string) string {
+	block := regexp.MustCompile(`(?s)/\*.*?\*/`)
+	src = block.ReplaceAllString(src, "")
+	line := regexp.MustCompile(`(?m)(^|\s)//.*$`)
+	return line.ReplaceAllString(src, "")
+}
+
+// TestAppJSSize: plan B's default is under 300 lines, so it stays readable.
+func TestAppJSSize(t *testing.T) {
+	n := strings.Count(appJSSource(t), "\n")
+	if n >= 300 {
+		t.Errorf("app.js has %d lines; the plan says under 300", n)
+	}
+}
+
+// TestAppJSHasOneHTMLSink: the only place a string becomes markup is swap()
+// (spikes/S5.md), through the hg-swap Trusted Types policy. Nothing else may
+// write or parse HTML, evaluate code, or touch the document stream.
+func TestAppJSHasOneHTMLSink(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+
+	const head = "function swap("
+	i := strings.Index(code, head)
+	if i < 0 {
+		t.Fatal("app.js has no swap()")
+	}
+	j := strings.Index(code[i:], "\n}\n")
+	if j < 0 {
+		t.Fatal("cannot find the end of swap()")
+	}
+	body := code[i : i+j]
+	if n := strings.Count(body, ".innerHTML"); n != 1 || !strings.Contains(body, "toHTML(") {
+		t.Errorf("swap() should assign innerHTML once, through toHTML(); found %d", n)
+	}
+	rest := code[:i] + code[i+j:]
+
+	for _, bad := range []string{
+		"innerHTML", "outerHTML", "insertAdjacentHTML", "insertAdjacentElement", "DOMParser",
+		"document.write", "createContextualFragment", "srcdoc", "setHTMLUnsafe", "parseHTMLUnsafe",
+		"eval(", "new Function", "Function(", "setTimeout(\"", "setTimeout('", "setInterval(\"", "setInterval('",
+		"importScripts", "document.cookie", "XMLHttpRequest",
+	} {
+		if strings.Contains(rest, bad) {
+			t.Errorf("app.js uses %q outside swap()", bad)
+		}
+	}
+	for _, bad := range []string{"eval(", "new Function", "DOMParser", "document.write", "outerHTML", "insertAdjacentHTML"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("swap() uses %q", bad)
+		}
+	}
+}
+
+// TestAppJSTrustedTypes: one named policy, matching the CSP's trusted-types
+// list, and no default policy.
+func TestAppJSTrustedTypes(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	if n := strings.Count(code, "createPolicy("); n != 1 {
+		t.Errorf("app.js creates %d policies; want exactly one", n)
+	}
+	if !strings.Contains(code, `createPolicy("hg-swap"`) {
+		t.Error(`the policy is not named "hg-swap"`)
+	}
+	if !strings.Contains(csp, "trusted-types hg-swap") {
+		t.Error("the CSP does not allow the hg-swap policy")
+	}
+	if strings.Contains(code, `"default"`) {
+		t.Error("app.js must not create a default policy")
+	}
+}
+
+// TestAppJSNoDependencies: no network beyond the page's own origin, no
+// imports, no inline-handler style code.
+func TestAppJSNoDependencies(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, bad := range []string{"import ", "require(", "http://", "https://", "WebSocket", "sendBeacon", ".onclick", "setAttribute(\"on"} {
+		if strings.Contains(code, bad) {
+			t.Errorf("app.js contains %q", bad)
+		}
+	}
+}

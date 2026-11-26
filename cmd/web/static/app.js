@@ -1,4 +1,214 @@
-// Hearthgate web UI script. A placeholder: ticket L2 writes the live layer
-// here (region swaps through the hg-swap Trusted Types policy). Served only
-// to a session, from 'self', as plan B's CSP requires.
+// Hearthgate web UI script (ticket L2, plan B step 7). Every page works
+// without it; it only makes the page update by itself. It does five things:
+// swap live regions, keep ages ticking, grey stale values, show chart
+// readouts and toggle the theme. It runs under the CSP with Trusted Types
+// (one policy, hg-swap), builds no HTML from data, and every action stays a
+// form post. Served only to a session, from 'self'. See spikes/S5.md.
 "use strict";
+
+// ---- Region swaps -------------------------------------------------------
+
+// Trusted Types: one policy, created once. Where the API is missing, the CSP
+// directives are ignored too, so a plain string works. No default policy.
+const toHTML = (() => {
+  const tt = window.trustedTypes;
+  if (tt && tt.createPolicy) {
+    const p = tt.createPolicy("hg-swap", { createHTML: (s) => s });
+    return (s) => p.createHTML(s);
+  }
+  return (s) => s;
+})();
+
+// swap replaces an element's children with server-rendered HTML. It is the
+// only place app.js turns a string into markup: the parse happens in an inert
+// template, and nothing is built from data in the browser.
+function swap(el, html) {
+  const t = document.createElement("template");
+  t.innerHTML = toHTML(html);
+  el.replaceChildren(t.content);
+}
+
+// ---- Live stream --------------------------------------------------------
+
+const main = document.querySelector("main[data-live-view]");
+let es = null;
+let timer = 0;
+let delay = 5000;
+
+function state(s) {
+  if (main) main.setAttribute("data-live-state", s);
+}
+
+// One message per region: {"region": id, "html": the region's content}, the
+// default event type. Only elements marked data-live are swapped, found by id.
+function onMessage(ev) {
+  let m;
+  try {
+    m = JSON.parse(ev.data);
+  } catch (e) {
+    return;
+  }
+  if (!m || typeof m.region !== "string" || typeof m.html !== "string") return;
+  const el = document.getElementById(m.region);
+  if (el && el.hasAttribute("data-live")) swap(el, m.html);
+}
+
+// retry reopens a closed stream after the current delay, which doubles up to 60 s.
+function retry() {
+  timer = setTimeout(startStream, delay);
+  delay = Math.min(delay * 2, 60000);
+}
+
+// startStream starts the stream. EventSource retries by itself while CONNECTING;
+// only a CLOSED stream (a 401 or a redirect ends it, and the status is never
+// exposed) needs the probe: the sign-in page on 401 or a redirect, else
+// reopen after 5 s, doubling to 60 s.
+function startStream() {
+  const q = main.getAttribute("data-live-query");
+  const url = "/live?view=" + encodeURIComponent(main.getAttribute("data-live-view")) + (q ? "&" + q : "");
+  es = new EventSource(url);
+  es.onopen = () => {
+    delay = 5000;
+    state("open");
+  };
+  es.onmessage = onMessage;
+  es.onerror = () => {
+    if (es.readyState !== EventSource.CLOSED) {
+      state("reconnecting");
+      return;
+    }
+    state("closed");
+    fetch("/static/app.js", { method: "HEAD", credentials: "same-origin", redirect: "manual" })
+      .then((r) => {
+        if (r.status === 401 || r.type === "opaqueredirect") location.assign("/login");
+        else retry();
+      })
+      .catch(retry);
+  };
+}
+
+function stopStream() {
+  clearTimeout(timer);
+  if (es) es.close();
+  es = null;
+}
+
+if (main && window.EventSource) {
+  startStream();
+  // A page kept in the back/forward cache must not hold a stream (four per session).
+  addEventListener("pagehide", stopStream);
+  addEventListener("pageshow", (e) => {
+    if (e.persisted && !es) startStream();
+  });
+}
+
+// ---- Ages and stale values ---------------------------------------------
+
+// ago is "just now", "12 s ago", "4 min ago", "3 h ago" or "2 d ago", as the
+// server writes them (agoText in internal/monitor, ago in cmd/web).
+function ago(sec) {
+  if (sec < 1) return "just now";
+  if (sec < 60) return Math.floor(sec) + " s ago";
+  if (sec < 3600) return Math.floor(sec / 60) + " min ago";
+  if (sec < 48 * 3600) return Math.floor(sec / 3600) + " h ago";
+  return Math.floor(sec / 86400) + " d ago";
+}
+
+// Each second: rewrite the text of every [data-since] element, and add
+// "stale" once its age passes data-stale-after. The server adds "stale" itself
+// when a value is already old, and the client never removes it.
+function tick() {
+  const now = Date.now();
+  document.querySelectorAll("[data-since]").forEach((el) => {
+    const t = Date.parse(el.getAttribute("data-since"));
+    if (isNaN(t)) return;
+    const sec = Math.max(0, (now - t) / 1000);
+    const text = ago(sec);
+    if (el.textContent !== text) el.textContent = text;
+    const limit = parseInt(el.getAttribute("data-stale-after"), 10);
+    if (limit > 0 && sec > limit) el.classList.add("stale");
+  });
+}
+setInterval(tick, 1000);
+
+// ---- Chart readouts -----------------------------------------------------
+
+// Delegated, so charts that arrive in a swap work too. A step carries data-x
+// (x centre in viewBox units) and data-readout (finished text); the figure has
+// one .chart-crosshair line and one [data-readout-target] paragraph. Text is
+// set with textContent only.
+function hover(step) {
+  const fig = step && step.closest("figure");
+  if (!fig) return;
+  const line = fig.querySelector(".chart-crosshair");
+  const out = fig.querySelector("[data-readout-target]");
+  const x = step.getAttribute("data-x");
+  if (line && x !== null) {
+    line.setAttribute("x1", x);
+    line.setAttribute("x2", x);
+  }
+  if (out) out.textContent = step.getAttribute("data-readout") || "";
+}
+
+function unhover(fig) {
+  const line = fig.querySelector(".chart-crosshair");
+  const out = fig.querySelector("[data-readout-target]");
+  if (line) {
+    line.setAttribute("x1", "-1");
+    line.setAttribute("x2", "-1");
+  }
+  if (out) out.textContent = "";
+}
+
+document.addEventListener("pointerover", (e) => {
+  if (e.target instanceof Element) hover(e.target.closest("[data-x][data-readout]"));
+});
+document.addEventListener("pointerout", (e) => {
+  if (!(e.target instanceof Element)) return;
+  const fig = e.target.closest("figure");
+  if (fig && !(e.relatedTarget instanceof Node && fig.contains(e.relatedTarget))) unhover(fig);
+});
+
+// ---- Theme --------------------------------------------------------------
+
+// The theme follows prefers-color-scheme until the person picks one with a
+// [data-theme-toggle] button; the pick is kept in localStorage (which may be
+// blocked: then it lasts for the page only).
+const THEME_KEY = "hg-theme";
+const root = document.documentElement;
+const dark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : { matches: false };
+
+function stored() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === "light" || v === "dark" ? v : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function effective() {
+  return root.getAttribute("data-theme") || (dark.matches ? "dark" : "light");
+}
+
+function pressed() {
+  document.querySelectorAll("[data-theme-toggle]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(effective() === "dark"));
+  });
+}
+
+const saved = stored();
+if (saved) root.setAttribute("data-theme", saved);
+pressed();
+
+document.addEventListener("click", (e) => {
+  if (!(e.target instanceof Element) || !e.target.closest("[data-theme-toggle]")) return;
+  const next = effective() === "dark" ? "light" : "dark";
+  root.setAttribute("data-theme", next);
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch (err) {
+    // blocked storage: the choice lasts until the page closes
+  }
+  pressed();
+});
