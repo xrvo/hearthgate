@@ -30,13 +30,14 @@ Hearthgate turns that around. The VPS is a dumb pipe that forwards encrypted tra
 
 - **Public HTTPS for home services** with automatic certificates and no DNS API token.
 - **No inbound ports at home.** Home dials out, so it works behind CGNAT.
+- **A web UI at home** for setup and day-to-day control, and a dashboard that shows whether each hostname works, checked from home.
 - **One config file,** kept at home, generates both sides. The edge receives only its rendered bundle.
 - **Safe-direction monitoring.** Home pulls from agents running on the edge; the edge never pushes into home.
 - **Plain Docker Compose.** Your containers join a network and need no special modes or capabilities.
 
 ## What you give up
 
-Hearthgate is deliberately small. It has no web UI, no built-in login or SSO layer and no user management. If you want those and are comfortable trusting your VPS, Pangolin is a good choice.
+Hearthgate is deliberately small. The web UI is for you, the owner, with one password: it has no accounts for visitors, no login or SSO layer in front of your apps and no user management. If you want those and are comfortable trusting your VPS, Pangolin is a good choice.
 
 ## Requirements
 
@@ -44,7 +45,8 @@ Hearthgate is deliberately small. It has no web UI, no built-in login or SSO lay
 - Linux kernel 5.6+ (built-in WireGuard) on both machines
 - A VPS with a public IP, and `443/tcp`, `80/tcp` and `51820/udp` open
 - A DNS record for each hostname you publish, pointing at the VPS
-- For `ctl deploy`: SSH access from home to the VPS, as a user who can run `docker`
+- To install and control the edge from home (the web UI or `ctl deploy`): SSH access from home to the VPS, as a user who can run `docker`. Without it you copy the edge's files yourself
+- A browser on your home network, for the web UI
 
 ## Quick start
 
@@ -53,14 +55,19 @@ On your **home server**:
 ```sh
 mkdir hearthgate && cd hearthgate
 wget https://github.com/xrvo/hearthgate/releases/latest/download/docker-compose.yml
-docker compose run --rm ctl init     # asks four questions, then generates keys and both stacks
-docker compose up -d                 # start the home gateway
-docker compose run --rm ctl deploy   # install the edge on the VPS, wait for the tunnel, verify
+docker compose up -d                 # starts the home gateway and the web UI
+docker compose logs hearthgate       # the certificate fingerprint and a one-time setup code
 ```
 
-You can also copy [`docker-compose.yml`](docker-compose.yml) from the repository by hand. There is nothing to clone or build: the compose file pulls `linuxserver/wireguard`, the official Caddy and nginx images, and the published `ghcr.io/xrvo/hearthgate` image for `ctl`.
+You can also copy [`docker-compose.yml`](docker-compose.yml) from the repository by hand. There is nothing to clone or build: the compose file pulls `linuxserver/wireguard`, the official Caddy and nginx images, and the published `ghcr.io/xrvo/hearthgate` image, which runs the web UI and `ctl`.
 
-`init` asks for the VPS's address, the SSH user to reach it as, a first hostname to publish and the home container it should reach. It writes them to `hearthgate.yml`:
+Then open `https://<your home server>:8484` (the port is `HEARTHGATE_WEB_PORT`, 8484 unless you set it in `.env`). The UI makes its own self-signed certificate, so the browser warns once: check that the fingerprint it shows matches the one in the log, continue, and enter the setup code to choose a password. The code works once. If you forget the password, `docker compose exec hearthgate web reset-password` prints a new code.
+
+The setup wizard at `/setup` asks for the VPS's address, a first hostname to publish and the home container it should reach, and which certificate authority to use. It checks that DNS for the hostname points at the VPS, and recommends Let's Encrypt when it does and self-signed certificates until then. **Generate** writes `hearthgate.yml` and the keys, and the last step installs the edge, either **over SSH, from here** or by showing you the files to copy to the VPS yourself. The UI then watches from home until the edge connects.
+
+You can keep to the command line instead: `docker compose run --rm ctl init` and the commands below still work, and the UI and `ctl` share the same files. With no `hearthgate.yml` yet, `init` points you at the web UI, or, where there is no terminal to ask on, writes an example for you to edit; a second `init` generates from it.
+
+The file `hearthgate.yml` looks like this:
 
 ```yaml
 edge:
@@ -71,18 +78,23 @@ publish:
   photos.example.com: immich-server:2283   # public hostname -> home container
 ```
 
-`deploy` first checks that the VPS is ready: SSH works, Docker and Compose answer, nothing else holds the public ports, and DNS for each hostname points at the VPS. It then installs and starts the edge, waits for home to connect, and runs `check`. Certificates are issued automatically the first time each hostname is requested.
+Installing the edge first checks that the VPS is ready: SSH works, Docker and Compose answer, nothing else holds the public ports, and DNS for each hostname points at the VPS. Certificates are issued automatically the first time each hostname is requested.
 
-To publish more hostnames or add [agents](#configuration), edit `hearthgate.yml` and deploy again:
+To publish more hostnames or add [agents](#configuration), use the Hostnames and Agents pages. A change waits in a tray until you open **Review**; **Apply** then writes the files, and home reloads them by itself within a few seconds. If the edge's files changed, the UI updates it over SSH, or lists the files to copy. The command line does the same:
 
 ```sh
 docker compose run --rm ctl deploy   # shows a diff, asks, then updates the edge
-docker compose up -d                 # picks up the change at home
 ```
 
-If `docker compose up -d` reports that the gateway is unhealthy, `docker compose logs gateway` shows what WireGuard's container saw. Most often the configuration has not been generated yet (the log says `No valid tunnel config found`; run `init`, then `docker compose up -d` again), or the kernel has no WireGuard support (`ip link add dev wg0 type wireguard` fails). If the log says permissions could not be set, the generated files belong to a different user than the gateway runs as, for example after running `ctl` with `sudo`; it is harmless, and `docker compose run --rm ctl apply` followed by `docker compose up -d` lines them up again. Where there is no terminal to ask on, `init` writes an example `hearthgate.yml` for you to edit, and a second `init` generates from it.
+`docker compose up -d` is needed only when `.env` changes, which `ctl` tells you when it happens; the generated files reload without it.
 
-`ctl` reaches the VPS as `edge.ssh`. It signs in with your SSH agent, or with `id_ed25519`, `id_ecdsa` or `id_rsa` from `~/.ssh`. It does not read `~/.ssh/config`. If your keys live elsewhere, set `HEARTHGATE_SSH_DIR` to that directory.
+The web UI's port is open to everything that can reach your home server on that port, and it is not meant for the internet. Keep it to your home network and don't forward it. See the [security model](#security-model).
+
+If `docker compose up -d` reports that the gateway is unhealthy, `docker compose logs gateway` shows what WireGuard's container saw. Most often the configuration has not been generated yet (the log says `No valid tunnel config found`; generate in the UI or run `ctl init`, then `docker compose up -d` again), or the kernel has no WireGuard support (`ip link add dev wg0 type wireguard` fails). If the log says permissions could not be set, the generated files belong to a different user than the gateway runs as, for example after running `ctl` with `sudo`; it is harmless, and `docker compose run --rm ctl apply` followed by `docker compose up -d` lines them up again.
+
+The web UI reaches the VPS with a key of its own, made in the UI and kept in the `web-data` volume: it shows you the public half to add to the VPS's `authorized_keys`, then the VPS's host key fingerprint to trust. It never uses your agent or `~/.ssh`, unless you uncomment the `~/.ssh` line under the `hearthgate` service in `docker-compose.yml`, which gives the UI read access to your personal keys (see the security model).
+
+On the command line, `ctl` reaches the VPS as `edge.ssh`. It signs in with your SSH agent, or with `id_ed25519`, `id_ecdsa` or `id_rsa` from `~/.ssh`. It does not read `~/.ssh/config`. If your keys live elsewhere, set `HEARTHGATE_SSH_DIR` to that directory.
 
 If it cannot connect, `ctl` says why (no key found, key not authorised on the VPS, wrong port, changed host key, Docker missing on the VPS) and lists what to try. The [troubleshooting guide](https://hearthgate.io/docs/guides/troubleshooting/) explains each message `ctl` prints. The first time it connects it shows the VPS's host key fingerprint and remembers the key in `generated/known_hosts`.
 
@@ -100,6 +112,18 @@ docker compose run --rm -T ctl bundle | ssh ubuntu@203.0.113.5 \
 The `.env` part records your SSH user's IDs, so the WireGuard container runs as the owner of its files.
 
 `ctl` prints this command, filled in for your configuration, whenever the edge needs installing by hand. Repeat it whenever `ctl apply` says the edge bundle changed. The `-T` matters: without it the archive would pass through a terminal and arrive corrupted, so `ctl bundle` stops and tells you.
+
+## Monitoring
+
+The dashboard answers one question: can a visitor reach each hostname, and if not, which hop is broken. Everything it measures is measured at home.
+
+- **Probes** run from home every minute by default (30 s or 5 min in **Settings → Monitoring**). Each looks up the hostname, connects to the VPS on the HTTPS port, completes a TLS handshake with the hostname and, unless you choose handshake-only, sends `HEAD /` with the User-Agent `Hearthgate-probe/<version>`. A 405 from your app counts as up. Probe requests are left out of the traffic counts.
+- **The gateway** writes the tunnel's last handshake and each agent port's state to a status file every few seconds, which the UI reads. It holds no keys.
+- **Request counts** come from Caddy's access log when `monitoring.traffic` is on (below).
+- **The edge poll** runs only with SSH access, every 5 minutes by default: container states, CPU, memory and disk on the VPS, and checksums of the edge's files. Without SSH the Edge page shows what home can see and nothing more.
+- **History** is kept in the `web-data` volume: one-minute detail for 48 hours, then hourly figures and the activity log for 90 days (30 if you choose). **Reset history** in Settings → Monitoring empties it.
+
+`monitoring.traffic` in `hearthgate.yml` turns on request counts per hostname: the number, the status classes, the bytes and how long responses took. The wizard turns it on for a new project; without the key it is off, and then Caddy writes no log. With it on, Caddy keeps the time, the hostname, the method, the status, the response size and the duration of each request, in the `caddy-logs` volume, rolled at 10 MiB with one older file kept. It deletes the visitor's address and port, the path and query string, every request and response header and the TLS details before the line is written. Turn it off in Settings → Monitoring, or remove the key, and apply.
 
 ## Connecting your containers
 
@@ -166,7 +190,7 @@ In the hub, add a system with host `gateway` and port `45876`. Leave the agent's
 
 ## Configuration
 
-`hearthgate.yml` is the only file you edit. It never leaves your home server. The [configuration reference](https://hearthgate.io/docs/reference/configuration/) has a full example and the validation rules.
+`hearthgate.yml` is the only file you edit, in the UI or by hand. It never leaves your home server. It lives at `generated/hearthgate.yml`; a `hearthgate.yml` beside the compose file is a link to it, and a file from an earlier release there is moved in on the next run. The [configuration reference](https://hearthgate.io/docs/reference/configuration/) has a full example and the validation rules.
 
 | Key | Default | Description |
 |---|---|---|
@@ -181,6 +205,7 @@ In the hub, add a system with host `gateway` and port `45876`. Leave the agent's
 | `agents` | none | Map of name → `container:port` on `hearthgate-agents` |
 | `tls.ca` | `letsencrypt` | `letsencrypt`, `letsencrypt-staging`, or `internal` (self-signed, for testing) |
 | `tls.email` | none | Contact address given to the certificate authority |
+| `monitoring.traffic` | `false` (the wizard sets `true`) | Count requests per hostname from Caddy's access log; see [Monitoring](#monitoring) |
 | `tunnel.subnet` | `10.210.0.0/30` | Addresses used inside the tunnel |
 | `networks.dmz` | `10.210.1.0/24` | Subnet of `hearthgate-dmz` |
 | `networks.mgmt` | `10.210.2.0/24` | Subnet of `hearthgate-mgmt` |
@@ -200,20 +225,15 @@ agents:
     listen: 19100          # hubs connect to gateway:19100
 ```
 
-After any change:
-
-```sh
-docker compose run --rm ctl deploy   # shows a diff, asks, then updates the edge
-docker compose up -d                 # picks up the change at home
-```
+After a hand edit, run `docker compose run --rm ctl deploy`: it shows a diff, asks, then updates the edge, and home reloads its files by itself. Only a change to `.env` needs `docker compose up -d`.
 
 ## Commands
 
-Run each as `docker compose run --rm ctl <command>`. The [`ctl` reference](https://hearthgate.io/docs/reference/ctl/) covers every flag, exit status and environment variable.
+Run each as `docker compose run --rm ctl <command>`. (The image's default is the web UI, so the `ctl` service names `ctl` as its entrypoint.) The [`ctl` reference](https://hearthgate.io/docs/reference/ctl/) covers every flag, exit status and environment variable.
 
 | Command | What it does |
 |---|---|
-| `init` | Sets up a new project: asks for the VPS and a first hostname, writes `hearthgate.yml`, generates keys and renders both stacks |
+| `init` | Generates the keys and renders both stacks from `hearthgate.yml`. With no `hearthgate.yml` it points you at the web UI's setup wizard |
 | `deploy` | Checks the VPS, applies pending changes, pushes the edge, waits for the tunnel and runs `check` |
 | `push` | Copies the edge bundle over SSH and starts it |
 | `bundle` | Writes the edge bundle to standard output as a `tar.gz`, for installing with your own `ssh` |
@@ -236,9 +256,9 @@ Each side is started and stopped from your home server:
 
 | | Home gateway | Edge (on the VPS) |
 |---|---|---|
-| Start | `docker compose up -d` | `docker compose run --rm ctl edge up` |
-| Stop | `docker compose down` | `docker compose run --rm ctl edge down` |
-| Is it working? | `docker compose ps` | `docker compose run --rm ctl status` |
+| Start | `docker compose up -d` | `docker compose run --rm ctl edge up`, or the Edge page |
+| Stop | `docker compose down` | `docker compose run --rm ctl edge down`, or the Edge page |
+| Is it working? | The dashboard, or `docker compose ps` | The Edge page, or `docker compose run --rm ctl status` |
 
 `edge down` asks first, because every published hostname goes offline. It stops the containers and deletes nothing, and the edge stays stopped across VPS reboots until `edge up`. These commands need `edge.ssh`; without it, run `docker compose` in the bundle directory on the VPS.
 
@@ -246,13 +266,15 @@ Each side is started and stopped from your home server:
 
 ## Upgrading
 
-Releases are published as `ghcr.io/xrvo/hearthgate:<version>` for `amd64` and `arm64`, and each release's `docker-compose.yml` names that version. To upgrade, replace the compose file and re-apply:
+Releases are published as `ghcr.io/xrvo/hearthgate:<version>` for `amd64` and `arm64`, and each release's `docker-compose.yml` names that version. To upgrade, replace the whole compose file, not only the version line: the `ctl` service depends on its `entrypoint: [ctl]` now that the image runs the web UI by default, and the gateway's watcher and the web UI's mounts come from the file too. Then re-apply:
 
 ```sh
 wget -O docker-compose.yml https://github.com/xrvo/hearthgate/releases/latest/download/docker-compose.yml
-docker compose run --rm ctl apply   # shows what the new release changes, then updates the edge
 docker compose up -d
+docker compose run --rm ctl apply   # shows what the new release changes, then updates the edge
 ```
+
+With SSH access, the UI offers to update the edge after the home upgrade; without it, copy the edge files it lists. Your password, certificate and history survive the upgrade in the `web-data` volume.
 
 Between releases, rebuilds of the WireGuard, Caddy and nginx images (bug and security fixes) arrive when you pull. At home:
 
@@ -268,18 +290,18 @@ If `ctl apply` says a release changes the addresses of `hearthgate-dmz` or `hear
 
 ## How it works
 
-Each side runs a tunnel container, holding the WireGuard interface and the firewall, with proxies sharing its network namespace.
+Each side runs a tunnel container, holding the WireGuard interface and the firewall, with proxies sharing its network namespace. At home a web UI container, on a network of its own, sets it all up.
 
 - **Edge:** an nginx `stream` proxy passes public 443 to the home gateway with PROXY protocol, so home sees real client IPs. It also exposes each agent on the tunnel address only.
 - **Home:** Caddy terminates TLS and routes by hostname. A second nginx `stream` proxy carries hub-to-agent connections.
 - **Certificates:** Caddy uses the TLS-ALPN-01 challenge, which works through the passthrough.
 - **Firewall:** generated, default-deny, input rules only. IP forwarding is disabled in both tunnel namespaces, and neither side uses NAT.
 - **Keys:** both WireGuard key pairs are generated at home. The edge's key reaches it inside the pushed bundle.
-- **Separation:** every container gets a directory holding only its own files, mounted read-only. Only the tunnel container has the WireGuard keys and the `NET_ADMIN` capability. Caddy and nginx share its network, but can neither read the keys nor change the firewall, and the firewall is loaded before the tunnel interface comes up.
-- **Images:** the stacks run ready-made images only. The tunnel runs [linuxserver/wireguard](https://github.com/linuxserver/docker-wireguard), which brings up the generated `wg0.conf` with `wg-quick` and loads the firewall in its `PreUp` hook; the tunnel itself is the kernel's built-in WireGuard. Caddy and nginx run from their official images. Each is pinned by version tag, never by digest: the current wireguard-tools release, Caddy's current minor release and nginx's stable branch, so rebuilds with bug and security fixes arrive without breaking changes. [`docker-compose.yml`](docker-compose.yml) names them, and `ctl` gives the edge the same WireGuard and nginx images.
-- **Own code:** `ctl`, a Go program that runs one-shot and never listens on the network. This repository builds its image, `ghcr.io/xrvo/hearthgate`, on Alpine and publishes it with a build provenance attestation.
+- **Separation:** every container gets a directory holding only its own files, mounted read-only. Only the tunnel container has the WireGuard keys and the `NET_ADMIN` capability. Caddy and nginx share its network, but can neither read the keys nor change the firewall, and the firewall is loaded before the tunnel interface comes up. At home, the files under `generated/home/tunnel/` are data only: a watcher in the gateway container checks them against a whitelist, refuses the whole update if anything else is in them, then loads the firewall and brings the tunnel up or reloads it with `ip` and `wg`. It runs nothing from them, and it reloads by itself when they change.
+- **Images:** the stacks run ready-made images only. The tunnel runs [linuxserver/wireguard](https://github.com/linuxserver/docker-wireguard), whose own start-up brings up the edge's generated `wg0.conf` with `wg-quick` and loads the firewall in its `PreUp` hook. At home the gateway runs Hearthgate's watcher instead (see Separation) on the same image; the tunnel itself is the kernel's built-in WireGuard on both sides. Caddy and nginx run from their official images. Each is pinned by version tag, never by digest: the current wireguard-tools release, Caddy's current minor release and nginx's stable branch, so rebuilds with bug and security fixes arrive without breaking changes. [`docker-compose.yml`](docker-compose.yml) names them, and `ctl` gives the edge the same WireGuard and nginx images.
+- **Own code:** two Go programs in one image, `ghcr.io/xrvo/hearthgate`, which this repository builds on Alpine and publishes with a build provenance attestation. `ctl` runs one-shot and never listens on the network. `web`, the image's default, is the web UI: it listens on your home network (port 8484), as the `hearthgate` service.
 
-Everything `ctl` writes is in `generated/` and `.env`, plus the starting `hearthgate.yml`. Keep `generated/state.json` private and backed up: it holds the tunnel keys. That file and `hearthgate.yml` are enough to rebuild everything else: put them beside `docker-compose.yml` on a new home server and run `ctl apply`.
+Everything `ctl` and the UI write is in `generated/`, plus `.env`, which only `ctl` writes. Keep `generated/state.json` private and backed up: it holds the tunnel keys. That file and `generated/hearthgate.yml` are enough to rebuild everything else: put them beside `docker-compose.yml` on a new home server and run `ctl apply`. The UI's own state (password hash, certificate, SSH key, history) is in the `web-data` volume and is not needed for that.
 
 ## Security model
 
@@ -298,11 +320,26 @@ Everything `ctl` writes is in `generated/` and `.env`, plus the starting `hearth
 - Reach any other port, container or host on your home network
 - Change what is published or reachable
 
-**What you are trusting:** the images the stacks run, and their publishers: linuxserver.io for `linuxserver/wireguard`, and the official Caddy and nginx images; your kernel's WireGuard; and the Hearthgate image, which runs `ctl` at home and holds your SSH access to the edge. You can check that a Hearthgate image was built by this repository's release workflow from its source:
+**What you are trusting:** the images the stacks run, and their publishers: linuxserver.io for `linuxserver/wireguard`, and the official Caddy and nginx images; your kernel's WireGuard; and the Hearthgate image, which runs `ctl` and the web UI at home and holds your SSH access to the edge. You can check that a Hearthgate image was built by this repository's release workflow from its source:
 
 ```sh
 gh attestation verify oci://ghcr.io/xrvo/hearthgate:0.1.1 --owner xrvo
 ```
+
+### The web UI
+
+The UI is a second thing to trust at home. Sign-in is one password, chosen with a one-time code that only someone who can read the server's logs gets. Sessions last an hour idle and twelve hours at most, wrong passwords back off, every change needs a CSRF token and a same-origin request, and the page allows no inline script. The UI's certificate is its own, self-signed and fingerprinted in the log; HSTS is sent only if you put your own certificate in `web-data`, because a browser that remembered HSTS for a self-signed one could not get past its renewal.
+
+If the UI is compromised, the attacker gets what `generated/state.json` holds, both WireGuard keys, and control of what is published, as anyone who can write your config would. The gateway's watcher applies what the UI writes within seconds, but only after checking it against a whitelist of settings: it runs nothing from those files and refuses an update with anything else in it. The UI can't change the compose file or `.env`: the project is mounted read-only, and only `generated/` is writable, with the directories other containers mount pinned so the UI can't swap them for links. So it can't choose the images, capabilities or mounts of the gateway or `ctl`.
+
+- **With SSH on,** it also controls the VPS through its own key in `web-data`. The VPS is already untrusted, so that adds little, unless you uncommented the `~/.ssh` line in `docker-compose.yml`: then your personal keys are readable too. Leave it commented unless you need it.
+- **Without SSH,** it holds no credential for the VPS.
+- **On the manual path** the browser shows the edge's private key and preshared key, hidden until you ask, served only to a signed-in session and not cached. The home private key is never shown.
+- **The VPS is hostile to the UI too.** Edge logs, check results and `ssh` errors are shown as escaped text, stripped of control codes, cut to a length and never acted on.
+- **Its port is on the LAN.** Don't forward it. The UI's network is separate from `hearthgate-dmz`, but Docker publishes its port on the host, which apps on `hearthgate-dmz` can also reach through the host's address. The gateway logs a warning if it sees that; block it with `iptables -I DOCKER-USER -s <dmz subnet> -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP` (adjust the port if you changed it).
+- **To go without the UI,** stop it with `docker compose stop hearthgate`, or remove the service from `docker-compose.yml`. `ctl` does everything it does.
+- **Let's Encrypt publishes your hostnames.** Every certificate goes into public Certificate Transparency logs, so anyone can see which hostnames you publish. Self-signed (`internal`) publishes nothing but every browser warns until you install Caddy's root certificate, and many phone apps refuse it. Staging has the same trust problem as self-signed, with looser rate limits for testing.
+- **The traffic statistics keep counts, not visitors.** See [Monitoring](#monitoring): the access log drops addresses, paths and headers before writing, and is empty with `monitoring.traffic` off.
 
 **Out of scope:** vulnerabilities in the apps you publish. Hearthgate keeps them on an isolated network but does not add authentication in front of them.
 
@@ -321,7 +358,7 @@ Report security issues privately; see [SECURITY.md](SECURITY.md).
 | | TLS ends at | Policy lives at | Good fit when |
 |---|---|---|---|
 | **Hearthgate** | Home | Home | You want a public endpoint and don't trust the VPS |
-| Pangolin | VPS | VPS | You want a UI and built-in auth, and trust the VPS |
+| Pangolin | VPS | VPS | You want visitor-facing auth and user management, and trust the VPS |
 | Cloudflare Tunnel | Cloudflare | Cloudflare | You're fine with a third party seeing traffic |
 | Tailscale / Headscale / NetBird | n/a | Control plane | You need private access between many devices |
 | frp / rathole | Your choice | Split | You want to hand-wire individual ports |
