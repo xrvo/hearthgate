@@ -163,7 +163,10 @@ func TestHomeFirewall(t *testing.T) {
 # Hubs on hearthgate-mgmt -> agent "web" on the edge.
 -A INPUT ! -i wg0 -s 10.210.2.0/24 -d 10.210.2.2 -p tcp --dport 18080 -j ACCEPT
 -A OUTPUT -o wg0 -d 10.210.0.1 -p tcp --dport 18080 -j ACCEPT
-# Home -> edge: replies, plus the agent ports allowed above.
+# Home -> edge: one echo request at a time to the edge's tunnel address (the watcher's
+# nudge: real traffic into wg0 makes WireGuard hand-shake again after the edge was
+# recreated), replies, plus the agent ports allowed above.
+-A OUTPUT -o wg0 -d 10.210.0.1/32 -p icmp --icmp-type echo-request -j ACCEPT
 -A OUTPUT -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A OUTPUT -o wg0 -j DROP
 COMMIT
@@ -174,7 +177,7 @@ COMMIT
 
 	none, _ := mustRender(t, noAgents)
 	fw := content(t, none, HomeDir+"tunnel/firewall.rules")
-	if strings.Contains(fw, "--dport 45876") || strings.Contains(fw, "-A OUTPUT -o wg0 -d ") || strings.Contains(fw, "! -i wg0") {
+	if strings.Contains(fw, "--dport 45876") || strings.Contains(fw, "-p tcp --dport 18080") || strings.Contains(fw, "! -i wg0") {
 		t.Errorf("firewall.rules opens agent ports when none are configured:\n%s", fw)
 	}
 	// Exactly one rule may accept new connections arriving from the tunnel.

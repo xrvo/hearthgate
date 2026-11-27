@@ -18,7 +18,10 @@
 -A INPUT ! -i wg0 -s {{$.MgmtSubnet}} -d {{$.MgmtIP}} -p tcp --dport {{.Listen}} -j ACCEPT
 -A OUTPUT -o wg0 -d {{$.EdgeIP}} -p tcp --dport {{.Listen}} -j ACCEPT
 {{- end}}
-# Home -> edge: replies, plus the agent ports allowed above.
+# Home -> edge: one echo request at a time to the edge's tunnel address (the watcher's
+# nudge: real traffic into wg0 makes WireGuard hand-shake again after the edge was
+# recreated), replies, plus the agent ports allowed above.
+-A OUTPUT -o wg0 -d {{.EdgeIP}}/32 -p icmp --icmp-type echo-request -j ACCEPT
 -A OUTPUT -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A OUTPUT -o wg0 -j DROP
 COMMIT
