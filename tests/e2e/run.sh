@@ -712,6 +712,12 @@ edge_diag() {
 	{
 		echo "--- edge containers"; docker ps -a --filter label=com.docker.compose.project=hearthgate-e2e-edge --format '{{.Names}} {{.Status}} {{.CreatedAt}}' 2>&1 | head
 		echo "--- generated dir"; ls -la "$WORK/generated" "$WORK/generated/edge" 2>&1 | head -20
+		echo "--- edge services (state, restarts, started, exit)"; for c in $tn $px; do docker inspect -f '{{.Name}} {{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{end}} restarts={{.RestartCount}} started={{.State.StartedAt}} exit={{.State.ExitCode}}' "$c" 2>&1 | cut -c1-200; done
+		echo "--- proxy log"; docker logs --tail 15 "$px" 2>&1 | cut -c1-200
+		echo "--- tunnel log"; docker logs --tail 8 "$tn" 2>&1 | cut -c1-200
+		echo "--- edge wg show (handshake age)"; docker exec "$tn" wg show 2>&1 | grep -E "interface|peer|endpoint|handshake|transfer" | head -6
+		echo "--- date / proxy nginx processes"; date +%T; docker exec "$px" sh -c 'ps 2>/dev/null | grep -c "[n]ginx"' 2>&1 | head -2
+		echo "--- fetch from the edge's own netns, then from home"; docker exec "$tn" sh -c 'nc -zv -w 2 127.0.0.1 443; nc -zv -w 2 10.210.0.2 443' 2>&1 | head -3
 		echo "--- proxy state"; docker inspect -f 'RestartCount={{.RestartCount}} started={{.State.StartedAt}}' "$px" 2>&1 | cut -c1-200
 		echo "--- running proxy nginx.conf listen lines"; docker exec "$px" grep -n listen /etc/nginx/nginx.conf 2>&1 | head -8
 		echo "--- ss -ltn in the proxy"; docker exec "$px" sh -c 'ss -ltn 2>/dev/null || netstat -ltn' 2>&1 | head -10
@@ -720,6 +726,19 @@ edge_diag() {
 		echo "--- gateway -> 10.210.0.1:19191 / :19090"; docker exec "$gw" sh -c 'nc -zv -w 3 10.210.0.1 19191; nc -zv -w 3 10.210.0.1 19090' 2>&1 | head -4
 		echo "--- gateway log"; docker logs --tail 8 "$gw" 2>&1 | cut -c1-200
 	} >&2 || true
+}
+# Waits until the original hostname is served again after the edge was recreated. The new tunnel cannot start the
+# handshake (it has no endpoint for home), and WireGuard at home starts one only when home sends data into the tunnel
+# (the 25 s keepalive alone does not, until its key is 2 minutes old). So each round sends one real packet from home
+# to the edge, as an agent's traffic would: a request to the agent port the hub uses. Waits on the outcome, not a time.
+public_back() {
+	local _
+	for _ in $(seq 1 45); do
+		fetch | grep -q '^Hostname:' && return 0
+		on hearthgate-mgmt wget -qO- -T 2 "http://gateway:$AGENT_PORT/" >/dev/null 2>&1 || true
+		sleep 1
+	done
+	return 1
 }
 edge_sums() { (cd "$WORK/generated" && find edge -type f -exec md5sum {} + | sort -k2) > "$1"; }
 chash() { { uc "$UI${1:-/hostnames/new}" | tr '\n' ' ' | grep -o '<input[^>]*name="config-hash"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p'; } || true; }
@@ -749,12 +768,14 @@ edge_install
 hub_agent() { local _; for _ in $(seq 1 30); do on hearthgate-mgmt wget -qO- -T 3 "http://gateway:$NEW_AGENT_PORT/" 2>/dev/null | grep -q '^Hostname:' && return 0; sleep 2; done; return 1; }   # the recreated tunnel needs a moment to handshake
 if hub_agent; then pass "the hub reaches the new agent at gateway:$NEW_AGENT_PORT"; else fail "the hub reaches the new agent at gateway:$NEW_AGENT_PORT"; edge_diag; fi
 if fetch | grep -q '^Hostname:'; then pass "the original hostname still works after the change"; else fail "the original hostname still works after the change"; fi
+rm -rf "$WORK/edge-with"; cp -a "$WORK/generated/edge" "$WORK/edge-with"
 rc_h=$(ui_post /hostnames /hostnames/remove --data-urlencode hostname=new.e2e.test --data-urlencode "config-hash=$(chash)")
 rc_a=$(ui_post /agents /agents/remove --data-urlencode name=newagent --data-urlencode "config-hash=$(chash)")
 if is "$rc_h$rc_a" 303303; then pass "the UI removes the hostname and the agent"; else fail "the UI removes the hostname and the agent ($rc_h $rc_a)"; fi
 rev_hash=$(uc "$UI/review" | tr '\n' ' ' | grep -o '<input[^>]*name="hash"[^>]*>' | head -1 | sed -n 's/.*value="\([^"]*\)".*/\1/p' || true)
 ui_post /review /apply --data-urlencode "hash=$rev_hash" >/dev/null
 sleep "$(ew 10)"
+rm -rf "$WORK/edge-without"; cp -a "$WORK/generated/edge" "$WORK/edge-without"
 edge_install
 gone=0
 for _ in $(seq 1 100); do
@@ -762,8 +783,25 @@ for _ in $(seq 1 100); do
 	sleep 3
 done
 if [ "$gone" = 1 ]; then pass "after removing and applying, the hostname and the agent port are gone"; else fail "after removing and applying, the hostname and the agent port are gone"; fi
-back=0; for _ in $(seq 1 30); do if fetch | grep -q "^Hostname:"; then back=1; break; fi; sleep 2; done   # the edge was just recreated: the tunnel needs a moment to hand-shake with home
+back=0; public_back && back=1   # the edge was just recreated: it waits for home to hand-shake again
 if [ "$back" = 1 ]; then pass "the original hostname still works after the removal"; else fail "the original hostname still works after the removal"; edge_diag; fi
+# EDGE_LOOP=N: repeat the edge swap (with the hostname/agent port, then without) N times, timing how long until the
+# original hostname is served again (a stand-in for many Applies). Off by default.
+if [ -n "${EDGE_LOOP:-}" ]; then
+	swap() { docker run --rm -v "$WORK_MOUNT:/w" "$ALPINE" sh -c "cd /w/generated/edge && find . -mindepth 1 -maxdepth 1 ! -name .env -exec rm -rf {} + && cp -a /w/$1/. . && chown -R \$(stat -c %u:%g /w/$1/tunnel/wg0.conf) ."; }
+	loopbad=0
+	for i in $(seq 1 "$EDGE_LOOP"); do
+		for variant in edge-with edge-without; do
+			swap "$variant"
+			edge up -d --remove-orphans >/dev/null 2>&1 || true
+			t0=$(date +%s); ok=0
+			public_back && ok=1
+			echo "loop $i $variant: served=$ok after $(( $(date +%s) - t0 ))s"
+			if [ "$ok" = 0 ]; then loopbad=$((loopbad + 1)); edge_diag; fi
+		done
+	done
+	if [ "$loopbad" = 0 ]; then pass "the edge swap loop: the original hostname came back every time"; else fail "the edge swap loop: the original hostname came back every time ($loopbad failures)"; fi
+fi
 echo "skipped: the dmz warning (Docker Desktop: the UI's port does not answer on the dmz address)"
 
 rm -f "$JAR"
