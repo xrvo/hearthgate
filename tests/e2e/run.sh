@@ -727,15 +727,13 @@ edge_diag() {
 		echo "--- gateway log"; docker logs --tail 8 "$gw" 2>&1 | cut -c1-200
 	} >&2 || true
 }
-# Waits until the original hostname is served again after the edge was recreated. The new tunnel cannot start the
-# handshake (it has no endpoint for home), and WireGuard at home starts one only when home sends data into the tunnel
-# (the 25 s keepalive alone does not, until its key is 2 minutes old). So each round sends one real packet from home
-# to the edge, as an agent's traffic would: a request to the agent port the hub uses. Waits on the outcome, not a time.
+# Waits until the original hostname is served again after the edge was recreated. The product must recover by
+# itself (the gateway's watcher pings the edge through the tunnel every 10 s, which makes home hand-shake again), so
+# this only waits on the outcome, not a time.
 public_back() {
 	local _
 	for _ in $(seq 1 45); do
 		fetch | grep -q '^Hostname:' && return 0
-		on hearthgate-mgmt wget -qO- -T 2 "http://gateway:$AGENT_PORT/" >/dev/null 2>&1 || true
 		sleep 1
 	done
 	return 1

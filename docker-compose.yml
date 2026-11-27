@@ -326,7 +326,7 @@ configs:
       OUT=/run/hearthgate
       RUN=/run
       PATH=/command:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      POLL=2 STATUS_EVERY=10 AGENTS_EVERY=300 RETRY_EVERY=30 DMZ_RECHECK=120 MAX_BYTES=65536 MAX_PORTS=256
+      POLL=2 STATUS_EVERY=10 NUDGE_EVERY=10 AGENTS_EVERY=300 RETRY_EVERY=30 DMZ_RECHECK=120 MAX_BYTES=65536 MAX_PORTS=256
       DMZ_SUBNET=$${HEARTHGATE_DMZ_SUBNET:-10.210.1.0/24}
       DMZ_RANGE=$${HEARTHGATE_DMZ_RANGE:-10.210.1.128/25}
       WEB_PORT=$${HEARTHGATE_WEB_PORT:-8484}
@@ -342,10 +342,11 @@ configs:
       }
 
       # The only lines firewall.rules may hold: the filter table, DROP policies
-      # for INPUT and FORWARD, comments, and rules made of these words. Any other
+      # for INPUT and FORWARD, comments, the one echo-request rule to the edge (all
+      # of its words, in this order), and rules made of these words. Any other
       # line (another table, another target, -M or --modprobe, which iptables
       # would run) refuses the whole file.
-      RULE_LINE='(\*filter|:INPUT DROP \[0:0\]|:FORWARD DROP \[0:0\]|:OUTPUT ACCEPT \[0:0\]|COMMIT|#.*|-A (INPUT|OUTPUT)( ! -[io] wg0| -[io] (wg0|lo)| -[sd] [0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?| -p tcp| --dport [0-9]{1,5}| -m conntrack --ctstate ESTABLISHED,RELATED| -j (ACCEPT|DROP))+)?'
+      RULE_LINE='(\*filter|-A OUTPUT -o wg0 -d [0-9]{1,3}(\.[0-9]{1,3}){3}/32 -p icmp --icmp-type echo-request -j ACCEPT|:INPUT DROP \[0:0\]|:FORWARD DROP \[0:0\]|:OUTPUT ACCEPT \[0:0\]|COMMIT|#.*|-A (INPUT|OUTPUT)( ! -[io] wg0| -[io] (wg0|lo)| -[sd] [0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?| -p tcp| --dport [0-9]{1,5}| -m conntrack --ctstate ESTABLISHED,RELATED| -j (ACCEPT|DROP))+)?'
       rules_ok() {
       	if printf '%s\n' "$$rules" | grep -vxE "$$RULE_LINE" >/dev/null; then return 1; fi
       	for l in '*filter' ':INPUT DROP [0:0]' ':FORWARD DROP [0:0]' ':OUTPUT ACCEPT [0:0]' COMMIT; do
@@ -536,7 +537,7 @@ configs:
       restore_route
 
       seen="" applied="" attempted="" attempt_at=0 applied_iface="" iface="" setconf=""
-      next_status=0 next_agents=0 agents_pid="" edge_ip="" probe_ports="" dmz_at="" dmz_left=2
+      next_nudge=0 next_status=0 next_agents=0 agents_pid="" edge_ip="" probe_ports="" dmz_at="" dmz_left=2
 
       while :; do
       	now=$$(date +%s)
@@ -569,6 +570,13 @@ configs:
       		(check_agents "$$edge_ip" $$probe_ports >"$$RUN/hearthgate-agents.tmp" &&
       			mv -f "$$RUN/hearthgate-agents.tmp" "$$RUN/hearthgate-agents") &
       		agents_pid=$$! next_agents=$$((now + AGENTS_EVERY))
+      	fi
+      	# One ping into the tunnel every 10 s: a recreated edge has no endpoint for
+      	# home (it is behind NAT), and WireGuard hand-shakes again only when home
+      	# sends real data into wg0, which the keepalive alone does not do for ~2 min.
+      	if [ "$$now" -ge "$$next_nudge" ] && [ -n "$$edge_ip" ] && is_up; then
+      		ping -c1 -W1 "$$edge_ip" >/dev/null 2>&1 &
+      		next_nudge=$$((now + NUDGE_EVERY))
       	fi
       	# Probe the dmz path after the firewall first loads (its replies need
       	# the conntrack rule), and once more in case the web UI started later.
