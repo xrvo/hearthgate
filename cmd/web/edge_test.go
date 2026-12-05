@@ -352,26 +352,8 @@ func TestEdgeCopiedMarksExactlyTheChangedFiles(t *testing.T) {
 		t.Errorf("the page doesn't mark exactly one file:\n%s", body)
 	}
 
-	// Rotating without SSH changes some edge files; exactly those are marked.
-	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {e.bundleHash()}}), "/edge?msg=copied")
-	before, _ := e.s.readEdgeFiles()
-	r := e.postOp("/edge/rotate", url.Values{"confirm": {" rotate "}})
-	if !r.OK {
-		t.Fatalf("rotate: %+v", r.Result)
-	}
-	after, _ := e.s.readEdgeFiles()
-	var changed []string
-	for _, f := range edgeFiles {
-		if !bytes.Equal(before[f.Path].Content, after[f.Path].Content) {
-			changed = append(changed, f.Path)
-		}
-	}
-	if !slices.Contains(changed, "tunnel/wg0.conf") {
-		t.Fatalf("rotate didn't change wg0.conf: %v", changed)
-	}
-	wantStrings(t, "after rotating", e.stale(), changed)
-
 	// A push (generated/edge.pushed names the bundle) marks them all.
+	after, _ := e.s.readEdgeFiles()
 	e.s.ops.markPushed(withEdgePrefix(after))
 	wantStrings(t, "after a push", e.stale(), nil)
 
@@ -640,8 +622,6 @@ func TestEdgeWithoutSSH(t *testing.T) {
 		t.Errorf("ran %q", r.Kind)
 	}
 	wantStrings(t, "stale", e.stale(), nil)
-
-	wantRedirect(t, e.post("/edge/rotate", url.Values{"confirm": {"rotat"}}), "/edge?rotate=1&msg=rotate-typo")
 }
 
 // Decision 18: "Update the edge to match" when the edge runs older images.

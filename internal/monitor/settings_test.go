@@ -123,7 +123,6 @@ func TestSettingsStaleness(t *testing.T) {
 	}{
 		{monitor.SourceProbe, 3 * time.Minute},
 		{monitor.SourceGateway, 30 * time.Second},
-		{monitor.SourceAccessLog, 30 * time.Second},
 		{monitor.SourceEdge, 15 * time.Minute},
 	} {
 		if got := s.StaleAfter(c.src); got != c.want {

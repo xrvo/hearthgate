@@ -187,13 +187,9 @@ func (w *wizHarness) readConfigFile() string {
 }
 
 // generate posts Generate from the review step and waits for the operation.
-func (w *wizHarness) generate(traffic bool) *opRun {
+func (w *wizHarness) generate() *opRun {
 	w.t.Helper()
-	form := url.Values{"step": {"review"}}
-	if traffic {
-		form.Set("traffic", "1")
-	}
-	wantRedirect(w.t, w.post("/setup/generate", form), "/setup?step=install")
+	wantRedirect(w.t, w.post("/setup/generate", url.Values{"step": {"review"}}), "/setup?step=install")
 	return w.lastOp()
 }
 
@@ -218,7 +214,7 @@ func TestSetupNeededWhileThereIsNoConfig(t *testing.T) {
 		t.Fatal("setupNeeded is false with no config")
 	}
 	w.fillTo("")
-	w.generate(true)
+	w.generate()
 	if w.s.setupNeeded() {
 		t.Fatal("setupNeeded is true once the config exists")
 	}
@@ -340,7 +336,7 @@ func TestWizardHostileAnswersWriteNothing(t *testing.T) {
 		w.save("vps", url.Values{"addr": {v}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
 		w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
 		w.save("hostname", url.Values{"host": {v}, "target": {v}})
-		r := w.post("/setup/generate", url.Values{"step": {"review"}, "traffic": {"1"}})
+		r := w.post("/setup/generate", url.Values{"step": {"review"}})
 		if r.Code == http.StatusSeeOther {
 			t.Errorf("%q: Generate went ahead", v)
 		}
@@ -433,28 +429,23 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	w.fillTo("")
 	w.s.wizard().d.Email = ""
 	review := w.page("?step=review")
-	for _, want := range []string{"address: " + wizAddr, wizHost + ": immich-server:2283", "traffic: true", "monitoring:", "Managed by the Hearthgate web UI",
-		`name="traffic" value="1" checked`, "generated/state.json"} {
+	for _, want := range []string{"address: " + wizAddr, wizHost + ": immich-server:2283", "Managed by the Hearthgate web UI",
+		"generated/state.json"} {
 		if !strings.Contains(review, want) {
 			t.Errorf("review: no %q\n%s", want, review)
 		}
-	}
-	// Unticking the toggle and updating the preview leaves monitoring out.
-	wantRedirect(t, w.save("review", url.Values{"go": {"preview"}}), "/setup?step=review")
-	if p := w.page("?step=review"); strings.Contains(p, "monitoring:") || strings.Contains(p, `value="1" checked`) {
-		t.Errorf("the preview ignores the unticked toggle:\n%s", p)
 	}
 
 	// Nothing is written until Generate.
 	if _, err := os.Stat(w.configPath()); !os.IsNotExist(err) {
 		t.Fatalf("hearthgate.yml exists before Generate: %v", err)
 	}
-	run := w.generate(true)
+	run := w.generate()
 	if !run.OK {
 		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
 	}
 	cfg := parseOK(t, w.readConfigFile())
-	if !cfg.Traffic || cfg.EdgeAddress != wizAddr || cfg.SSH != "" || cfg.TLSCA != "letsencrypt" ||
+	if cfg.EdgeAddress != wizAddr || cfg.SSH != "" || cfg.TLSCA != "letsencrypt" ||
 		len(cfg.Publish) != 1 || cfg.Publish[0].Hostname != wizHost || cfg.Publish[0].Target.String() != "immich-server:2283" {
 		t.Errorf("config %+v", cfg)
 	}
@@ -512,26 +503,17 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	}
 }
 
-func TestWizardGenerateWithoutTraffic(t *testing.T) {
+// Traffic stats were removed (plan C decision 12): the review step has no
+// toggle, and the file the wizard writes has no monitoring section.
+func TestWizardWritesNoTraffic(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
-	w.generate(false)
-	if cfg := parseOK(t, w.readConfigFile()); cfg.Traffic {
-		t.Error("monitoring.traffic is on although it was unticked")
+	if p := w.page("?step=review"); strings.Contains(p, "raffic") || strings.Contains(p, "monitoring:") {
+		t.Errorf("the review step still offers traffic statistics:\n%s", p)
 	}
+	w.generate()
 	if strings.Contains(w.readConfigFile(), "monitoring") {
 		t.Errorf("the file mentions monitoring:\n%s", w.readConfigFile())
-	}
-}
-
-func TestWizardTrafficIsOnByDefault(t *testing.T) {
-	w := newWizHarness(t)
-	w.fillTo("")
-	// A Generate that doesn't say (no step field) keeps the draft's answer: on.
-	wantRedirect(t, w.post("/setup/generate", nil), "/setup?step=install")
-	w.lastOp()
-	if cfg := parseOK(t, w.readConfigFile()); !cfg.Traffic {
-		t.Error("B4: the wizard writes traffic on unless the user unticks it")
 	}
 }
 
@@ -539,7 +521,7 @@ func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "")
-	run := w.generate(true)
+	run := w.generate()
 	if run.OK {
 		t.Fatal("Generate succeeded without the images")
 	}
@@ -564,7 +546,7 @@ func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
 func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
-	w.generate(true)
+	w.generate()
 	first, err := os.ReadFile(filepath.Join(w.s.dir, "generated", "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -589,7 +571,7 @@ func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
 func TestWizardFinishClosesTheWizard(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
-	w.generate(true)
+	w.generate()
 	wantRedirect(t, w.post("/setup/finish", nil), "/")
 	if w.s.wizardMarked() {
 		t.Error("the marker stays")
@@ -619,7 +601,7 @@ func TestWizardMapBesideEveryStep(t *testing.T) {
 		}
 	}
 	// With the first samples in, it shows them.
-	w.generate(true)
+	w.generate()
 	now := w.s.now()
 	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: 5 * time.Second})
 	html = w.page("")
@@ -634,7 +616,7 @@ func TestWizardPagesRenderCleanly(t *testing.T) {
 		w.page("?step=" + step)
 		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
 	}
-	w.generate(true)
+	w.generate()
 	for _, how := range []string{"", "?step=install&how=ssh", "?step=install&how=manual"} {
 		w.page(how)
 	}

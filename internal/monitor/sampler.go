@@ -33,9 +33,8 @@ type SamplerOptions struct {
 	Config func() (*config.Config, error)
 
 	// The sources. A nil one is not run.
-	Probe     Probe
-	Gateway   GatewayStatus
-	AccessLog AccessLog
+	Probe   Probe
+	Gateway GatewayStatus
 	// Edge is the SSH poll. When it also has Close(context.Context) error
 	// (*EdgePoller does), it is closed, ending the shared SSH connection,
 	// when edge.ssh changes and when Run returns.
@@ -106,7 +105,7 @@ func NewSampler(o SamplerOptions) (*Sampler, error) {
 	if s.logf == nil {
 		s.logf = log.Printf
 	}
-	for _, src := range []Source{SourceProbe, SourceGateway, SourceAccessLog, SourceEdge} {
+	for _, src := range []Source{SourceProbe, SourceGateway, SourceEdge} {
 		s.kicks[src] = make(chan struct{}, 1)
 	}
 	s.settings = DefaultSettings()
@@ -238,16 +237,12 @@ func (s *Sampler) Run(ctx context.Context) {
 	}
 	start(SourceProbe, s.o.Probe != nil, s.runProbes)
 	start(SourceGateway, s.o.Gateway != nil, s.runGateway)
-	start(SourceAccessLog, s.o.AccessLog != nil, s.runAccessLog)
 	start(SourceEdge, s.o.Edge != nil, s.runEdge)
 	loops.Wait()
 	s.mu.Lock()
 	clear(s.armed)
 	s.mu.Unlock()
 
-	if c, ok := s.o.AccessLog.(interface{ Close() error }); ok {
-		c.Close()
-	}
 	s.closeEdge(context.WithoutCancel(ctx))
 	s.wg.Wait()
 }
@@ -328,8 +323,6 @@ func (s *Sampler) interval(src Source) time.Duration {
 		return Scaled(s.settings.ProbeInterval)
 	case SourceGateway:
 		return GatewayStatusInterval
-	case SourceAccessLog:
-		return AccessLogInterval
 	case SourceEdge:
 		return Scaled(s.settings.EdgePollInterval)
 	}
@@ -471,30 +464,6 @@ func (s *Sampler) runGateway(ctx context.Context) {
 	s.report(string(SourceGateway), nil)
 	s.o.Store.AddGateway(g)
 	s.events.Gateway(g)
-}
-
-// runAccessLog records what Caddy logged since the last read; on an error
-// it still records the samples counted before it (M4).
-func (s *Sampler) runAccessLog(ctx context.Context) {
-	cfg := s.config(ctx)
-	if cfg == nil {
-		return
-	}
-	// monitoring.traffic off: there is no log, and reading nothing would record
-	// minutes of "no requests". Record nothing, so they stay gaps (the config is
-	// read per run, so Apply's change takes effect at the next one).
-	if !cfg.Traffic {
-		s.report(string(SourceAccessLog), nil)
-		return
-	}
-	samples, err := s.o.AccessLog.Collect(ctx, cfg)
-	if ctx.Err() == nil {
-		s.report(string(SourceAccessLog), err)
-	}
-	if err != nil && len(samples) == 0 {
-		return // nothing was read: the minutes stay gaps
-	}
-	s.o.Store.AddTraffic(s.clock.Now(), samples)
 }
 
 // runEdge polls the edge over SSH; without edge.ssh nothing runs. A failed

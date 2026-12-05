@@ -510,7 +510,7 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 
 .hscroll { overflow-x: auto; }
 .hmin { min-width: 760px; }
-.hgrid { display: grid; grid-template-columns: minmax(180px, 1.4fr) 1.2fr 1fr 1fr 110px; gap: 16px; align-items: start; padding: 12px 20px; }
+.hgrid { display: grid; grid-template-columns: minmax(180px, 1.4fr) 1.2fr 1fr 110px; gap: 16px; align-items: start; padding: 12px 20px; }
 .hhead { font-size: 12.5px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); padding-top: 8px; padding-bottom: 8px; }
 .hrow + .hrow { border-top: 1px solid var(--line); }
 .hname { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
@@ -518,15 +518,8 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .hname .status { display: inline-flex; align-items: center; gap: 4px; }
 .mini { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .mini svg.chart { height: 24px; }
-.nodata { grid-column: span 3; }
+.nodata { grid-column: span 2; }
 .sechead.cardp { margin-bottom: 0; }
-
-.twocol { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
-.twocol > .traffic { flex: 999 1 560px; min-width: 0; }
-.twocol > section { flex: 1 1 300px; min-width: 0; }
-.traffic svg.chart { height: auto; }
-.rtable summary { cursor: pointer; font-size: 13px; color: var(--ink2); }
-.tablescroll { overflow: auto; max-height: 360px; }
 
 .ev { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
 .ev:first-of-type { border-top: 0; }
@@ -603,12 +596,10 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .wnav { display: flex; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--line); padding-top: 20px; }
 .wnav form { margin: 0; }
 .wnote { display: flex; flex-direction: column; gap: 2px; flex: 1 1 280px; min-width: 0; }
-.wdns, .wtraffic { align-items: center; flex-wrap: wrap; }
+.wdns { align-items: center; flex-wrap: wrap; }
 .wcol { flex-direction: column; align-items: stretch; gap: 10px; }
 .wsnip { display: flex; flex-direction: column; gap: 8px; }
 .wlist { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
-.wcheck { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; font-weight: 600; }
-.wcheck input { width: 20px; height: 20px; accent-color: var(--accent); }
 .wfield { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .wfield legend { font-size: 13.5px; font-weight: 600; padding: 0; margin-bottom: 8px; }
 .wchoose { display: flex; flex-direction: column; gap: 10px; }

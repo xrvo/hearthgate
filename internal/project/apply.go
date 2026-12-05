@@ -407,7 +407,7 @@ func wroteLine(changes Changes) string {
 }
 
 // ErrKeysChanged means the saved keys are not the ones a set of files was
-// rendered with: another command rotated them in between.
+// rendered with: another command replaced them in between.
 var ErrKeysChanged = errors.New("the tunnel keys changed while this was being prepared: run it again")
 
 func plural(n int, word string) string {

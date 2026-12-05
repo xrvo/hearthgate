@@ -20,7 +20,7 @@ func scenarioMap(t *testing.T, name string, at time.Time) monitor.MapState {
 			st := &fake.Store{}
 			sc.Fill(st, mapNow)
 			return monitor.NewMapState(st, monitor.MapInput{
-				Config: sc.Config, Settings: monitor.DefaultSettings(), Traffic: sc.Traffic, Now: at,
+				Config: sc.Config, Settings: monitor.DefaultSettings(), Now: at,
 				HostnameHref: func(h string) string { return "/hostnames/" + h },
 			})
 		}
@@ -57,7 +57,7 @@ func TestMapHealthy(t *testing.T) {
 		t.Fatalf("healthy: broken %+v warning %+v stalled %v waiting %v", m.Broken, m.Warning, m.Stalled, m.Waiting)
 	}
 	for name, s := range map[string]monitor.MapStatus{
-		"visitors": m.Visitors.State, "edge link": m.EdgeLink.State, "edge": m.Edge.State, "tunnel": m.Tunnel.State,
+		"edge link": m.EdgeLink.State, "edge": m.Edge.State, "tunnel": m.Tunnel.State,
 		"home": m.Home.State, "app link": m.AppLink.State, "agent link": m.AgentLink.State,
 	} {
 		if s != monitor.MapOK {
@@ -76,8 +76,8 @@ func TestMapHealthy(t *testing.T) {
 		// handshake 4 s + 5 s before now; stale 30 s after the file was written, 35 s after the handshake.
 		t.Errorf("tunnel value %+v (stale after %d)", v, v.StaleAfterAttr())
 	}
-	if m.Visitors.Value.Text != "≈ 9 requests/min" {
-		t.Errorf("visitors %q", m.Visitors.Value.Text)
+	if m.Visitors.State != monitor.MapOff || m.Visitors.Value.Text != "" {
+		t.Errorf("visitors %+v: nothing is measured there", m.Visitors)
 	}
 	if m.Edge.Line != "Running · up 6 d 4 h" || len(m.Edge.Chips) != 2 {
 		t.Errorf("edge %+v", m.Edge)

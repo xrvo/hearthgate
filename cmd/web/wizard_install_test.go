@@ -29,7 +29,7 @@ func newGeneratedHarness(t *testing.T) *wizHarness {
 	t.Helper()
 	w := newWizHarness(t)
 	w.fillTo("")
-	if run := w.generate(true); !run.OK {
+	if run := w.generate(); !run.OK {
 		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
 	}
 	return w

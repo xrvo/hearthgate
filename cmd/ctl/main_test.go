@@ -233,7 +233,7 @@ func TestNoTerminal(t *testing.T) {
 	dir := project(t, testConfig)
 	ctl(t, dir, "", "init")
 	os.WriteFile(filepath.Join(dir, "hearthgate.yml"), []byte(strings.Replace(testConfig, "2283", "3000", 1)), 0o644)
-	for _, cmd := range []string{"apply", "rotate"} {
+	for _, cmd := range []string{"apply"} { // CB1: no more rotate
 		code, out := ctl(t, dir, "", cmd)
 		if code == 0 || !strings.Contains(out, "no terminal to ask on") || !strings.Contains(out, "add -yes") {
 			t.Errorf("%s with no terminal: code %d\n%s", cmd, code, out)
@@ -320,10 +320,7 @@ func TestFailedPushIsNotForgotten(t *testing.T) {
 		t.Errorf("apply after a failed push: code %d\n%s", code, out)
 	}
 
-	code, out = ctl(t, dir, "", "rotate", "-yes")
-	if code == 0 || !strings.Contains(out, "the edge still has the old ones") || !strings.Contains(out, "the tunnel is down until the edge has the new") {
-		t.Errorf("failed rotate: code %d\n%s", code, out)
-	}
+	// CB1: the failed-rotate case went with ctl rotate.
 
 	// Without edge.ssh ctl never pushes, so it has nothing to remind about.
 	manual := project(t, testConfig)
@@ -345,35 +342,7 @@ func TestPermissionHelp(t *testing.T) {
 	}
 }
 
-func TestApplyNeverPrintsSecrets(t *testing.T) {
-	dir := project(t, testConfig)
-	ctl(t, dir, "", "init")
-	state := read(t, dir, "generated/state.json")
-
-	code, out := ctl(t, dir, "", "rotate", "-yes")
-	if code != 0 {
-		t.Fatalf("rotate failed:\n%s", out)
-	}
-	newState := read(t, dir, "generated/state.json")
-	if newState == state {
-		t.Error("rotate did not change the keys")
-	}
-	if !strings.Contains(out, "<redacted") {
-		t.Errorf("rotate diff does not show redacted key changes:\n%s", out)
-	}
-	for _, s := range []string{state, newState} {
-		for _, line := range strings.Split(s, "\n") {
-			parts := strings.Split(line, `"`)
-			if len(parts) >= 4 && strings.HasSuffix(parts[1], "_key") && strings.Contains(out, parts[3]) {
-				t.Errorf("output contains secret %s", parts[1])
-			}
-		}
-	}
-	// With no edge.ssh the user must be told to install the bundle by hand.
-	if !strings.Contains(out, "install the edge bundle on the VPS") || !strings.Contains(out, "ctl bundle | ssh") {
-		t.Errorf("rotate did not explain the manual edge install:\n%s", out)
-	}
-}
+// CB1: TestApplyNeverPrintsSecrets drove ctl rotate, which is gone.
 
 func TestErrors(t *testing.T) {
 	empty := t.TempDir()

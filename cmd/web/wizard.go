@@ -108,14 +108,13 @@ type wizDraft struct {
 	CA                    string
 	CATouched             bool // the user picked an authority: the DNS result no longer decides
 	Email                 string
-	Traffic               bool // B4: on unless the user unticks it
 	DNS                   *wizDNS
 }
 
 func newWizDraft() wizDraft {
 	return wizDraft{
 		WG: strconv.Itoa(config.DefaultWireGuardPort), HTTPS: strconv.Itoa(config.DefaultHTTPSPort),
-		HTTP: strconv.Itoa(config.DefaultHTTPPort), CA: config.CALetsEncrypt, Traffic: true,
+		HTTP: strconv.Itoa(config.DefaultHTTPPort), CA: config.CALetsEncrypt,
 	}
 }
 
@@ -147,7 +146,7 @@ func (d *wizDraft) portErrors() fieldErrors {
 func (d *wizDraft) doc() configDoc {
 	doc := configDoc{
 		EdgeAddress: d.Addr, WireGuardPort: wizPort(d.WG), HTTPSPort: wizPort(d.HTTPS), HTTPPort: wizPort(d.HTTP),
-		TLSCA: d.CA, TLSEmail: d.Email, Traffic: d.Traffic,
+		TLSCA: d.CA, TLSEmail: d.Email,
 	}
 	if d.Host != "" && d.Target != "" {
 		doc.Publish = []docHost{{strings.ToLower(d.Host), d.Target}}
@@ -419,7 +418,6 @@ type wizPage struct {
 	CAs                   []wizCAView
 	Email                 string
 	YAML                  string
-	Traffic               bool
 
 	File    *configFile // the form hash, for the install step's saves
 	Install *wizInstall
@@ -498,7 +496,7 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 	pg := &wizPage{
 		CSRF: csrf, Phase: "draft", Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
 		Addr: d.Addr, WG: d.WG, HTTPS: d.HTTPS, HTTP: d.HTTP, Host: d.Host, Target: d.Target,
-		Email: d.Email, Traffic: d.Traffic, Errs: errs,
+		Email: d.Email, Errs: errs,
 		MapFoot: "Nothing is written until you press Generate on the Review step.",
 	}
 	if c, _, ok := strings.Cut(d.Target, ":"); ok && strings.TrimSpace(c) != "" {
@@ -536,7 +534,7 @@ func (s *server) wizardMap(cfg *config.Config) monitor.MapState {
 	if s.control != nil {
 		set = s.control.Settings()
 	}
-	return monitor.NewMapState(r, monitor.MapInput{Config: cfg, Settings: set, Traffic: cfg.Traffic, Now: s.now()})
+	return monitor.NewMapState(r, monitor.MapInput{Config: cfg, Settings: set, Now: s.now()})
 }
 
 // nopReader is a store with nothing in it: before the first sample, and in
@@ -588,8 +586,6 @@ func (s *server) setupSave(w http.ResponseWriter, r *http.Request) {
 			d.CATouched = ca != d.DNS.recommends(d.Addr, d.Host)
 		}
 		d.Email = text("email")
-	case stepReview:
-		d.Traffic = r.PostFormValue("traffic") == "1"
 	}
 	goTo := func(i int) {
 		wz.mu.Unlock()
@@ -653,9 +649,6 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 	if ph == phaseDraft {
 		wz := s.wizard()
 		wz.mu.Lock()
-		if r.PostFormValue("step") == "review" {
-			wz.d.Traffic = r.PostFormValue("traffic") == "1"
-		}
 		if fe := wz.d.errors(stepReview); len(fe) > 0 {
 			bad := stepReview
 			for _, e := range fe {

@@ -3,7 +3,6 @@ package monitor
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 )
@@ -15,15 +14,15 @@ func TestNotifierCoalescesAndCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := n.Watch(ctx)
 	n.Notify(ChangeProbe)
-	n.Notify(ChangeTraffic)
+	n.Notify(ChangeEdge)
 	n.Notify(0)
 	var got Change
-	for got != ChangeProbe|ChangeTraffic {
+	for got != ChangeProbe|ChangeEdge {
 		select {
 		case c := <-ch:
 			got |= c
 		case <-time.After(5 * time.Second):
-			t.Fatalf("got %b, want probe|traffic", got)
+			t.Fatalf("got %b, want probe|edge", got)
 		}
 	}
 	select {
@@ -170,26 +169,6 @@ func TestEventJSONOmitsUnusedFields(t *testing.T) {
 	}
 	if got := string(b); got != `{"at":"1970-01-01T00:00:00Z","kind":"tunnel.down"}` {
 		t.Fatalf("JSON = %s", got)
-	}
-}
-
-// The access log spec matches the line Caddy 2.11 writes with H1's filter
-// (spikes/S2.md), and the fields the filter deletes are not in it.
-func TestAccessLogEntryDecodesCaddysLine(t *testing.T) {
-	line := `{"level":"info","ts":1795583148.2553353,"logger":"http.log.access.log0","msg":"handled request","request":{"proto":"HTTP/1.1","method":"POST","host":"app.test:18443"},"bytes_read":0,"user_id":"","duration":0.0000331,"size":2,"status":200}`
-	var e AccessLogEntry
-	if err := json.Unmarshal([]byte(line), &e); err != nil {
-		t.Fatal(err)
-	}
-	if e.TS != 1795583148.2553353 || e.Request.Host != "app.test:18443" || e.Request.Method != "POST" ||
-		e.Status != 200 || e.Size != 2 || e.Duration != 0.0000331 {
-		t.Fatalf("decoded %+v", e)
-	}
-	for _, f := range AccessLogDeletedFields() {
-		leaf := f[strings.LastIndex(f, ">")+1:]
-		if strings.Contains(line, `"`+leaf+`"`) {
-			t.Errorf("%s is in the filtered line", f)
-		}
 	}
 }
 

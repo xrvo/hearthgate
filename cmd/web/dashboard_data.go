@@ -12,7 +12,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/web/chart"
 )
@@ -22,7 +21,6 @@ type rangeSpec struct {
 	Key   string // the ?range= value
 	Short string // the button
 	Label string // in sentences: "24 hours"
-	Prev  string // "previous 24 hours"
 	Cell  string // what one strip cell covers
 	N     int    // points per series
 	Step  time.Duration
@@ -30,9 +28,9 @@ type rangeSpec struct {
 }
 
 var rangeSpecs = []rangeSpec{
-	{"24h", "24 h", "24 hours", "previous 24 hours", "30 minutes", 96, 15 * time.Minute, 2},
-	{"7d", "7 d", "7 days", "previous 7 days", "3 hours", 168, time.Hour, 3},
-	{"30d", "30 d", "30 days", "previous 30 days", "12 hours", 120, 6 * time.Hour, 2},
+	{"24h", "24 h", "24 hours", "30 minutes", 96, 15 * time.Minute, 2},
+	{"7d", "7 d", "7 days", "3 hours", 168, time.Hour, 3},
+	{"30d", "30 d", "30 days", "12 hours", 120, 6 * time.Hour, 2},
 }
 
 // parseRange returns the range named v; anything else is 24 hours, so a bad
@@ -93,11 +91,6 @@ func (s *server) monitorSettings() monitor.Settings {
 	return s.control.Settings()
 }
 
-// monitoringTraffic reports whether Caddy's access log is on
-// (monitoring.traffic): without it the request numbers are not zero, they
-// are unknown, and the pages say so.
-var monitoringTraffic = func(c *config.Config) bool { return c != nil && c.Traffic }
-
 // window is a range laid out on the store's grid, ending with the step that
 // holds now.
 type window struct {
@@ -116,11 +109,6 @@ func newWindow(r monitor.Reader, rg rangeSpec, now time.Time) window {
 // no data have N 0.
 func (w window) pts(m monitor.Metric, host string) []monitor.Point {
 	return w.grid(w.from, m, host)
-}
-
-// before is pts for the window of the same length just before this one.
-func (w window) before(m monitor.Metric, host string) []monitor.Point {
-	return w.grid(w.from.Add(-time.Duration(w.rg.N)*w.rg.Step), m, host)
 }
 
 func (w window) grid(from time.Time, m monitor.Metric, host string) []monitor.Point {
@@ -196,17 +184,6 @@ func values(p []monitor.Point) []float64 {
 	return out
 }
 
-// total is the sum of the points that have data; ok is false when none has.
-func total(p []monitor.Point) (sum float64, ok bool) {
-	for _, x := range p {
-		if x.N > 0 {
-			sum += x.V
-			ok = true
-		}
-	}
-	return sum, ok
-}
-
 // average is the mean of the points that have data.
 func average(p []monitor.Point) (float64, bool) {
 	vs := values(p)
@@ -271,27 +248,6 @@ func strip(title string, rg rangeSpec, avail []monitor.Point, size chart.Size) t
 	return chart.UptimeStrip(title, slots, size)
 }
 
-// outages are the bands for the stretches where availability was under half.
-func outages(avail []monitor.Point, step time.Duration, what string) []chart.Band {
-	var bands []chart.Band
-	for i := 0; i < len(avail); {
-		if avail[i].N == 0 || avail[i].V >= 0.5 {
-			i++
-			continue
-		}
-		j := i
-		for j < len(avail) && avail[j].N > 0 && avail[j].V < 0.5 {
-			j++
-		}
-		bands = append(bands, chart.Band{
-			From: avail[i].T, To: avail[j-1].T.Add(step), Status: chart.StatusCritical,
-			Label: what + " for " + spanWords(time.Duration(j-i)*step),
-		})
-		i = j
-	}
-	return bands
-}
-
 func spanWords(d time.Duration) string {
 	switch {
 	case d < time.Hour:
@@ -300,22 +256,6 @@ func spanWords(d time.Duration) string {
 		return plural(int(d/time.Hour), "hour")
 	}
 	return plural(int(d/(24*time.Hour)), "day")
-}
-
-// count writes a whole number with thousands separators.
-func count(v float64) string { return chart.Format(math.Round(v), chart.UnitCount) }
-
-// compact writes a count short: 12.3k, 4.5M.
-func compact(v float64) string {
-	switch {
-	case v >= 1e6:
-		return fmt.Sprintf("%.1fM", v/1e6)
-	case v >= 1e4:
-		return fmt.Sprintf("%.0fk", v/1e3)
-	case v >= 1e3:
-		return fmt.Sprintf("%.1fk", v/1e3)
-	}
-	return count(v)
 }
 
 // percent writes a 0–1 ratio as a percentage, never rounding up to 100.

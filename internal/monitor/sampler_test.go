@@ -36,21 +36,6 @@ func (g *testGateway) Read(ctx context.Context) (monitor.GatewaySample, error) {
 		HasHandshake: true, HandshakeAge: 30 * time.Second, RxBytes: uint64(g.reads.Load()) * 1000}, nil
 }
 
-// testLog counts one request for a.example.com in each Collect's minute.
-type testLog struct {
-	clk      monitor.Clock
-	collects atomic.Int64
-	closed   atomic.Bool
-}
-
-func (l *testLog) Collect(ctx context.Context, cfg *config.Config) ([]monitor.TrafficSample, error) {
-	l.collects.Add(1)
-	return []monitor.TrafficSample{{Hostname: "a.example.com", Minute: l.clk.Now().Truncate(time.Minute),
-		ByClass: [5]uint64{0, 1}}}, nil
-}
-
-func (l *testLog) Close() error { l.closed.Store(true); return nil }
-
 // testEdge is fake.EdgePoll stamped with the clock's time once it holds the
 // lock, with a Close like *EdgePoller's.
 type testEdge struct {
@@ -88,7 +73,6 @@ type rig struct {
 	cfg   atomic.Pointer[config.Config]
 	probe *fake.Probe
 	gw    *testGateway
-	log   *testLog
 	edge  *testEdge
 	lock  *monitor.OpLock
 	smp   *monitor.Sampler
@@ -98,7 +82,7 @@ type rig struct {
 }
 
 func testConfig(ssh string, hosts ...string) *config.Config {
-	cfg := &config.Config{Traffic: true, SSH: ssh, TLSCA: "letsencrypt", Agents: []config.Agent{{Name: "hub", Listen: 51821}}}
+	cfg := &config.Config{SSH: ssh, TLSCA: "letsencrypt", Agents: []config.Agent{{Name: "hub", Listen: 51821}}}
 	for _, h := range hosts {
 		cfg.Publish = append(cfg.Publish, config.Published{Hostname: h})
 	}
@@ -110,12 +94,11 @@ func newRig(t *testing.T, root bool) *rig {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 	clk := fake.NewClock(dayStart)
-	r := &rig{t: t, ctx: ctx, clk: clk, lock: new(monitor.OpLock), done: make(chan struct{}), loops: 4}
+	r := &rig{t: t, ctx: ctx, clk: clk, lock: new(monitor.OpLock), done: make(chan struct{}), loops: 3}
 	r.store = monitor.NewHistoryStore(monitor.StoreOptions{Clock: clk, Logf: t.Logf})
 	r.cfg.Store(testConfig("deploy@vps", "a.example.com", "b.example.com"))
 	r.probe = &fake.Probe{Clock: clk}
 	r.gw = &testGateway{clk: clk}
-	r.log = &testLog{clk: clk}
 	r.edge = &testEdge{clk: clk}
 	r.edge.Lock = r.lock
 	r.edge.Set(monitor.EdgeSample{Installed: true, Load1: 0.5}, nil)
@@ -127,7 +110,7 @@ func newRig(t *testing.T, root bool) *rig {
 			}
 			return nil, errors.New("not set up")
 		},
-		Probe: r.probe, Gateway: r.gw, AccessLog: r.log, Edge: r.edge,
+		Probe: r.probe, Gateway: r.gw, Edge: r.edge,
 		EdgePaths: func() []string { return []string{"docker-compose.yml"} },
 		Clock:     clk, Logf: t.Logf,
 	}
@@ -206,13 +189,13 @@ func TestSamplerDay(t *testing.T) {
 	at := func(h, m int) time.Time {
 		return dayStart.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute)
 	}
-	r.start(4)
+	r.start(3)
 
-	waiting := 4
+	waiting := 3
 	for r.clk.Now().Before(dayStart.Add(24 * time.Hour)) {
 		if r.clk.Now().Add(10 * time.Second).Equal(at(3, 5)) {
 			// The 03:05 poll will wait for the lock, not for the clock.
-			waiting = 3
+			waiting = 2
 		}
 		r.step(waiting)
 		switch now := r.clk.Now(); {
@@ -223,7 +206,7 @@ func TestSamplerDay(t *testing.T) {
 			}
 		case now.Equal(at(3, 10)):
 			r.lock.Unlock()
-			waiting = 4
+			waiting = 3
 			r.settle(waiting)
 		case now.Equal(at(6, 0)):
 			s := r.smp.Settings()
@@ -256,15 +239,9 @@ func TestSamplerDay(t *testing.T) {
 			t.Errorf("%s probed handshake-only %d times; want %d", h, ho, want)
 		}
 	}
-	// The status file and the access log: every 10 s, operation or not.
+	// The status file: every 10 s, operation or not.
 	if n := r.gw.reads.Load(); n != 8641 {
 		t.Errorf("status file read %d times; want 8641", n)
-	}
-	if n := r.log.collects.Load(); n != 8641 {
-		t.Errorf("access log read %d times; want 8641", n)
-	}
-	if !r.log.closed.Load() {
-		t.Error("the access log wasn't closed when Run returned")
 	}
 	// The edge: every 5 min; the 03:05 poll ran once the operation ended.
 	ats := r.edge.times()
@@ -302,9 +279,6 @@ func TestSamplerDay(t *testing.T) {
 	}
 	if v, n := sum(monitor.MetricAvailability, "b.example.com"); n == 0 || v/float64(n) >= 1 {
 		t.Errorf("b's availability over the day: %v of %d; want the outage in it", v, n)
-	}
-	if v, _ := sum(monitor.MetricRequests, "a.example.com"); v < 8000 {
-		t.Errorf("a's requests over the day: %v; want about 8640", v)
 	}
 	if _, ok := r.store.LatestEdge(); !ok {
 		t.Error("no edge sample in the store")
@@ -389,28 +363,28 @@ func TestSamplerKick(t *testing.T) {
 	if err := r.smp.SetSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	r.start(3) // the edge loop waits for a kick, not the clock
+	r.start(2) // the edge loop waits for a kick, not the clock
 	if n := len(r.edge.times()); n != 0 {
 		t.Fatalf("an edge poll set to 'only when asked' ran %d times at start", n)
 	}
 	r.smp.Kick(monitor.SourceEdge)
 	waitFor(t, func() bool { return len(r.edge.times()) == 1 })
-	r.settle(3)
+	r.settle(2)
 
 	// A second kick within KickMinGap waits for the gap.
 	r.smp.Kick(monitor.SourceEdge)
-	r.settle(4)
+	r.settle(3)
 	if n := len(r.edge.times()); n != 1 {
 		t.Fatalf("a kick right after a run ran at once (%d polls)", n)
 	}
 	r.clk.Advance(monitor.KickMinGap)
 	waitFor(t, func() bool { return len(r.edge.times()) == 2 })
-	r.settle(3)
+	r.settle(2)
 
 	// Kicking the probe runs it before its minute is up.
 	before, _ := probesOf(r.probe, "a.example.com")
 	r.clk.Advance(monitor.KickMinGap)
-	r.settle(3)
+	r.settle(2)
 	r.smp.Kick(monitor.SourceProbe)
 	waitFor(t, func() bool { n, _ := probesOf(r.probe, "a.example.com"); return n == before+1 })
 	r.smp.Kick("nonsense") // ignored
@@ -419,19 +393,24 @@ func TestSamplerKick(t *testing.T) {
 
 func TestSamplerSSHChangeEndsMaster(t *testing.T) {
 	r := newRig(t, false)
-	r.start(4)
+	r.start(3)
 	r.cfg.Store(testConfig("", "a.example.com", "b.example.com")) // SSH switched off
-	r.step(4)
+	// The probe, once a minute, is the first to read the new config.
+	for range 6 {
+		r.step(3)
+	}
 	waitFor(t, func() bool { return r.edge.closes.Load() == 1 })
 	polls := len(r.edge.times())
 	for range 31 { // past the next 5-minute poll
-		r.step(4)
+		r.step(3)
 	}
 	if n := len(r.edge.times()); n != polls {
 		t.Errorf("polled the edge without edge.ssh (%d → %d)", polls, n)
 	}
 	r.cfg.Store(testConfig("other@vps", "a.example.com")) // on again, and b no longer published
-	r.step(4)
+	for range 6 {
+		r.step(3)
+	}
 	waitFor(t, func() bool { return r.edge.closes.Load() == 2 })
 	r.finish()
 	if r.edge.closes.Load() != 3 {
@@ -444,12 +423,12 @@ func TestSamplerNotSetUp(t *testing.T) {
 	r.cfg.Store(nil)
 	bad := error(monitor.ErrInvalidStatusFile)
 	r.gw.err.Store(&bad)
-	r.start(4)
+	r.start(3)
 	for range 12 {
-		r.step(4)
+		r.step(3)
 	}
 	r.finish()
-	if len(r.probe.Calls()) != 0 || r.log.collects.Load() != 0 || len(r.edge.times()) != 0 {
+	if len(r.probe.Calls()) != 0 || len(r.edge.times()) != 0 {
 		t.Error("sampled without a configuration")
 	}
 	if _, ok := r.store.LatestGateway(); ok {
@@ -466,36 +445,4 @@ func waitFor(t *testing.T, ok func() bool) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-}
-
-// monitoring.traffic gates the access log: off, it is not read and nothing
-// is recorded (gaps, not "no requests"); on again, it is read and recorded.
-func TestSamplerTrafficOffRecordsNothing(t *testing.T) {
-	r := newRig(t, false)
-	off := testConfig("deploy@vps", "a.example.com")
-	off.Traffic = false
-	r.cfg.Store(off)
-	r.start(4)
-	for range 12 {
-		r.step(4)
-	}
-	if n := r.log.collects.Load(); n != 0 {
-		t.Errorf("read the access log %d times with traffic off", n)
-	}
-	on := testConfig("deploy@vps", "a.example.com")
-	r.cfg.Store(on)
-	for range 6 {
-		r.step(4)
-	}
-	waitFor(t, func() bool { return r.log.collects.Load() >= 5 })
-	r.cfg.Store(off)
-	r.step(4)
-	n := r.log.collects.Load()
-	for range 6 {
-		r.step(4)
-	}
-	if got := r.log.collects.Load(); got != n {
-		t.Errorf("read the access log after traffic went off (%d → %d)", n, got)
-	}
-	r.finish()
 }

@@ -4,16 +4,16 @@
 // This file is the contract the M tickets build against, and what the rest of
 // the UI reads (ticket C0). It defines:
 //
-//   - the sources (Probe, GatewayStatus, AccessLog, EdgePoll), the samples
+//   - the sources (Probe, GatewayStatus, EdgePoll), the samples
 //     they return, and the Clock they run on;
 //   - the Store: Recorder for writes (the sampler), Reader for everything
 //     else (MapState, the pages, the SSE hub), with a Change notification;
 //   - Events (B7), Settings and Control (the sampler, as the UI sees it);
 //   - OpLock, the one operation lock shared by the UI's operations and the
 //     edge poll;
-//   - the two file formats read from the home stack: the gateway's status
-//     file (B3) and Caddy's access log (B4). The prose spec is spikes/formats.md
-//     in the plan folder; the constants here are the same spec in Go.
+//   - the file format read from the home stack: the gateway's status file
+//     (B3). The prose spec is spikes/formats.md in the plan folder; the
+//     constants here are the same spec in Go.
 //
 // Every source has a fake in internal/monitor/fake for tests.
 //
@@ -222,52 +222,9 @@ type AgentPort struct {
 	Open bool
 }
 
-// ---------------------------------------------------------------------------
-// AccessLog (B4): implemented by M4, read by M7.
-
-// AccessLog tails Caddy's filtered access log (format: AccessLogEntry and
-// spikes/formats.md) and counts requests per hostname and minute. The log
-// comes from a container the edge can talk to, so the implementation treats
-// it as hostile. Not safe for concurrent use: one sampler goroutine calls it.
-type AccessLog interface {
-	// Collect reads what was appended since the previous call, following
-	// Caddy's roll (rename, then a new file), and returns the counts, at most
-	// one sample per hostname and minute. Requests for hostnames not in
-	// cfg.Publish are dropped. A minute can appear again in the next call
-	// when its lines arrive later; the store adds the two.
-	//
-	// A missing log file (monitoring.traffic off, or nothing logged yet)
-	// returns nil and no error.
-	Collect(ctx context.Context, cfg *config.Config) ([]TrafficSample, error)
-}
-
-// TrafficSample is the requests Caddy logged for one hostname in one minute.
-// Produced by M4; recorded by M7 with Recorder.AddTraffic. Only counts are
-// kept: no addresses, paths or headers ever reach this package.
-type TrafficSample struct {
-	Hostname string    // lower case, port removed, one of cfg.Publish
-	Minute   time.Time // the start of the minute, UTC, from the lines' `ts`
-	// ByClass counts requests by status class: [0] is 1xx ... [4] is 5xx.
-	// Lines with a status outside 100–599 are skipped, not counted.
-	ByClass     [5]uint64
-	Bytes       uint64                 // sum of `size`: response bytes sent to visitors
-	DurationSum time.Duration          // sum of `duration`
-	Latency     [LatencyBuckets]uint64 // `duration` histogram; see LatencyBucket
-}
-
-// Requests is the total over all status classes.
-func (t TrafficSample) Requests() uint64 {
-	var n uint64
-	for _, c := range t.ByClass {
-		n += c
-	}
-	return n
-}
-
 // LatencyBuckets is the number of buckets in a latency histogram: powers of
-// two from 1 ms to 16.384 s, plus one for anything slower. M4 fills them for
-// Caddy's durations, M1 keeps them (and may use them for probe TLS times) and
-// derives the P50 and P95 metrics from them.
+// two from 1 ms to 16.384 s, plus one for anything slower. M1 fills them with
+// probe TLS times and derives the P50 and P95 metrics from them.
 const LatencyBuckets = 16
 
 // LatencyBucket returns the histogram bucket for d: 0 for d < 1 ms, i for
@@ -360,19 +317,12 @@ type Metric string
 const (
 	// Per hostname, from the probe. Series.Hostname is required.
 
-	MetricAvailability Metric = "availability"  // ratio 0–1: probes up / probes, over the step
-	MetricConnect      Metric = "connect"       // seconds, mean of ProbeSample.Connect
-	MetricTLS          Metric = "tls"           // seconds, mean of ProbeSample.TLS: the dashboard's "round trip"
-	MetricTLSP50       Metric = "tls_p50"       // seconds, median TLS time over the step
-	MetricTLSP95       Metric = "tls_p95"       // seconds, 95th percentile TLS time over the step
-	MetricCertExpiry   Metric = "cert_expiry"   // Unix seconds of CertExpiry, the last value in the step
-	MetricRequests     Metric = "requests"      // count of requests in the step, all classes (traffic metrics below take Hostname "" for all hostnames together)
-	MetricRequests4xx  Metric = "requests_4xx"  // count, 4xx only
-	MetricRequests5xx  Metric = "requests_5xx"  // count, 5xx only: the dashboard's "server errors"
-	MetricBytesOut     Metric = "bytes_out"     // bytes sent to visitors in the step ("data out")
-	MetricDurationMean Metric = "duration_mean" // seconds, mean request duration
-	MetricDurationP50  Metric = "duration_p50"  // seconds, from the latency histogram
-	MetricDurationP95  Metric = "duration_p95"  // seconds, from the latency histogram
+	MetricAvailability Metric = "availability" // ratio 0–1: probes up / probes, over the step
+	MetricConnect      Metric = "connect"      // seconds, mean of ProbeSample.Connect
+	MetricTLS          Metric = "tls"          // seconds, mean of ProbeSample.TLS: the dashboard's "round trip"
+	MetricTLSP50       Metric = "tls_p50"      // seconds, median TLS time over the step
+	MetricTLSP95       Metric = "tls_p95"      // seconds, 95th percentile TLS time over the step
+	MetricCertExpiry   Metric = "cert_expiry"  // Unix seconds of CertExpiry, the last value in the step
 
 	// The tunnel, read at home. Series.Hostname must be "".
 
@@ -398,10 +348,8 @@ type Series struct {
 type Point struct {
 	T time.Time // the start of the step
 	V float64   // the value, in the Metric's unit; 0 when N is 0. Never NaN or Inf.
-	// N is how many samples (minute slots, for traffic) went into V; 0 means
-	// no data for the step, which charts draw as a gap, not as zero. A
-	// traffic minute the log was read for, but with no requests, counts
-	// (V 0, N > 0).
+	// N is how many samples went into V; 0 means no data for the step, which
+	// charts draw as a gap, not as zero.
 	N int
 }
 
@@ -451,10 +399,6 @@ type Reader interface {
 type Recorder interface {
 	AddProbe(ProbeSample)
 	AddGateway(GatewaySample)
-	// AddTraffic adds the samples to their minutes. readTo is how far the
-	// log has been read: minutes before it with no sample had no requests,
-	// and count as data (V 0) rather than gaps.
-	AddTraffic(readTo time.Time, samples []TrafficSample)
 	AddEdge(EdgeSample)
 	// AddEvent keeps e with the history; it is persisted in the same
 	// snapshot and dropped with it after the history length.
@@ -478,11 +422,10 @@ type Change uint32
 const (
 	ChangeProbe   Change = 1 << iota // AddProbe
 	ChangeGateway                    // AddGateway
-	ChangeTraffic                    // AddTraffic
 	ChangeEdge                       // AddEdge
 	ChangeEvents                     // AddEvent
 	// ChangeAll is what Reset sends: everything may be different.
-	ChangeAll = ChangeProbe | ChangeGateway | ChangeTraffic | ChangeEdge | ChangeEvents
+	ChangeAll = ChangeProbe | ChangeGateway | ChangeEdge | ChangeEvents
 )
 
 // Has reports whether c holds any bit of other.
@@ -621,7 +564,7 @@ func (k EventKind) Category() Category {
 // The JSON form is what the store persists; keep the tags stable.
 //
 // Message is written by the producer from trusted values (config, ctl's own
-// wording), never from edge output, the status file or the access log; pages
+// wording), never from edge output or the status file; pages
 // still escape it.
 type Event struct {
 	At        time.Time   `json:"at"`
@@ -648,8 +591,7 @@ const (
 )
 
 // Settings are the monitoring settings kept in web-data (not hearthgate.yml)
-// and applied without a restart. monitoring.traffic is not here: it is in
-// hearthgate.yml, because it changes Caddy's config.
+// and applied without a restart.
 type Settings struct {
 	ProbeInterval    time.Duration // 30 s, 1 min or 5 min
 	EdgePollInterval time.Duration // 1, 5 or 15 min; 0 polls only when asked (Control.Kick) and after operations
@@ -690,10 +632,9 @@ func (s Settings) Validate() error {
 type Source string
 
 const (
-	SourceProbe     Source = "probe"     // every published hostname
-	SourceGateway   Source = "gateway"   // the status file
-	SourceAccessLog Source = "accesslog" // Caddy's log
-	SourceEdge      Source = "edge"      // the SSH poll; does nothing without edge.ssh
+	SourceProbe   Source = "probe"   // every published hostname
+	SourceGateway Source = "gateway" // the status file
+	SourceEdge    Source = "edge"    // the SSH poll; does nothing without edge.ssh
 )
 
 // Control is the sampler as the pages see it. M7 implements it; P1 kicks the
@@ -807,56 +748,6 @@ const (
 	// is rejected.
 	StatusFileMaxSkew = 30 * time.Second
 )
-
-// ---------------------------------------------------------------------------
-// Caddy's access log (B4). Written by Caddy with H1's snippet (filter
-// encoder), tailed by M4. spikes/formats.md and spikes/S2.md are the prose
-// spec.
-
-// AccessLogPath is the log's path in both containers: the caddy-logs volume
-// is mounted at its directory itself (never a subdirectory: Caddy would
-// create it 0700), read-write in caddy and read-only in the UI (H4). Caddy
-// writes it 0644.
-const AccessLogPath = "/var/log/hearthgate/access.log"
-
-const (
-	// AccessLogMaxLine is the longest line M4 decodes, newline excluded;
-	// longer lines are skipped whole.
-	AccessLogMaxLine = 4 << 10
-	// AccessLogRollSize is where Caddy rolls the file (roll_size 10MiB,
-	// roll_keep 1, roll_uncompressed): it renames it to
-	// access-<UTC time>-size.log and starts a new access.log.
-	AccessLogRollSize = 10 << 20
-)
-
-// AccessLogEntry is the fixed struct M4 decodes each line into with
-// encoding/json; every other field is ignored. Field meanings and the
-// sanity checks M4 applies are in spikes/formats.md.
-type AccessLogEntry struct {
-	TS      float64 `json:"ts"` // Unix seconds, fractional
-	Request struct {
-		Host   string `json:"host"`   // the Host header: may carry ":port", any case
-		Method string `json:"method"` // not counted by; kept to match the spec
-	} `json:"request"`
-	Status   int     `json:"status"`   // HTTP status, 100–599 counted
-	Size     int64   `json:"size"`     // response body bytes, >= 0
-	Duration float64 `json:"duration"` // seconds, >= 0
-}
-
-// AccessLogDeletedFields returns the fields H1's filter encoder deletes, in
-// Caddy's `>` path syntax. H1's render test checks the Caddyfile deletes each
-// one; Z3's e2e test checks none of their values reach the file.
-func AccessLogDeletedFields() []string {
-	return []string{
-		"request>remote_ip",
-		"request>remote_port",
-		"request>client_ip",
-		"request>uri",
-		"request>headers",
-		"request>tls",
-		"resp_headers",
-	}
-}
 
 // ErrNoSSH is what EdgePoll.Poll returns, without running anything, when
 // edge.ssh is unset.

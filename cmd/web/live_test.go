@@ -507,7 +507,7 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 // shows the 24-hour default, and a name that isn't published renders as
 // unknown (not another host's data).
 func TestLiveParamsAreTheViewsOwn(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	ts := liveServer(t, d.harness, true, time.Second)
 	regions := func(path string, n int) map[string]string {
 		t.Helper()

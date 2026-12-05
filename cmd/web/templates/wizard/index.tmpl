@@ -116,10 +116,6 @@ networks:
 <p class="ink2">This is the <span class="kbd">hearthgate.yml</span> the UI will write. Generating also creates the tunnel keys and both stacks’ files.</p></div>
 {{template "wizard-top" .}}
 <pre class="term wrap">{{.YAML}}</pre>
-<div class="note wtraffic">
-<span class="wnote"><strong>Show traffic on the dashboard</strong><span class="hint">Caddy writes one line per request: hostname, status, size and duration. No visitor addresses, paths or headers. Hearthgate keeps only per-minute counts. You can turn it off later in Settings.</span></span>
-<label class="wcheck"><input type="checkbox" name="traffic" value="1"{{if .Traffic}} checked{{end}}> <span>Traffic statistics</span></label>
-</div>
 <ul class="wlist">
 <li><span class="kbd">generated/state.json</span> holds both WireGuard keys. Keep it private and backed up.</li>
 <li><span class="kbd">generated/home/</span>: the home gateway is already running and loads these by itself. It also starts reporting the tunnel’s state to the dashboard.</li>

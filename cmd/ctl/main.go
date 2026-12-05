@@ -42,7 +42,6 @@ Commands:
   status   Show whether both sides are in step and the tunnel is connected
   check    Verify the tunnel, certificates and firewall
   edge     Start, stop or inspect the edge: edge <up|down|restart|status|logs>
-  rotate   Replace the WireGuard keys on both sides
   version  Print the version
 
 Common flags:
@@ -113,10 +112,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, errw io.Writer) 
 		fs.BoolVar(&edge.follow, "f", false, "keep showing new log lines")
 		fs.IntVar(&edge.tail, "tail", 50, "how many log lines to show")
 		cmd = func(ctx context.Context) error { return a.cmdEdge(ctx, edge) }
-	case "rotate":
-		fs.BoolVar(&yes, "yes", false, "rotate without asking")
-		fs.BoolVar(&noPush, "no-push", false, "do not update the edge over SSH")
-		cmd = func(ctx context.Context) error { return a.cmdRotate(ctx, yes, noPush) }
+	// CB1: the rotate command went with project.Rotate (key rotation was removed).
 	case "version":
 		fmt.Fprintln(out, version)
 		return 0
@@ -426,7 +422,7 @@ func (a *app) initStatus(cfg *config.Config) error {
 	default:
 		a.next(step{cmdUp, "start the home gateway, if it is not running"}, step{cmdCheck, "verify the tunnel, certificates and firewall"})
 	}
-	fmt.Fprintln(a.out, "\nTo change the configuration, edit hearthgate.yml and run `ctl apply`. To replace the keys, run `ctl rotate`.")
+	fmt.Fprintln(a.out, "\nTo change the configuration, edit hearthgate.yml and run `ctl apply`.") // CB1: no more ctl rotate
 	return nil
 }
 
@@ -440,28 +436,6 @@ func (a *app) cmdApply(ctx context.Context, yes, noPush bool) error {
 		return err
 	}
 	return a.applyState(ctx, cfg, st, yes, noPush, false)
-}
-
-func (a *app) cmdRotate(ctx context.Context, yes, noPush bool) error {
-	cfg, err := a.loadConfig()
-	if err != nil {
-		return err
-	}
-	if _, err := a.project().LoadState(); err != nil {
-		return err
-	}
-	fmt.Fprintln(a.out, "This replaces the WireGuard keys on both sides. The tunnel is down from the")
-	fmt.Fprintln(a.out, "moment the edge restarts until it has received the new keys (ctl push does that).")
-	if !yes {
-		if ok, err := a.confirmOrYes("Rotate keys?"); err != nil {
-			return err
-		} else if !ok {
-			return errCancelled
-		}
-	}
-	return proj.Rotate(ctx, a.statePath(), func(ctx context.Context, st *state.State) error {
-		return a.applyState(ctx, cfg, st, true, noPush, true)
-	}, a.printLog)
 }
 
 func (a *app) applyState(ctx context.Context, cfg *config.Config, st *state.State, yes, noPush, saveState bool) error {

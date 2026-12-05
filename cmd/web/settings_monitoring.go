@@ -3,13 +3,11 @@
 //
 //	GET  /settings/monitoring          the page
 //	POST /settings/monitoring/save     probe, edge, history: the UI's own settings, applied at once
-//	POST /settings/monitoring/traffic  traffic (on|off), config-hash: a hearthgate.yml edit, queued in the tray
 //	GET  /settings/monitoring/reset    asks for confirmation
 //	POST /settings/monitoring/reset    confirm=yes: empties the history
 //
 // The first group is monitor.Control (M7: validated, saved in web-data and
-// applied from the next tick). Traffic statistics change Caddy's config, so
-// they go through P0's editor and Review and Apply like any other change.
+// applied from the next tick).
 // Reset history is two steps with no script: a page that says what goes, and
 // a form on it.
 package main
@@ -25,15 +23,13 @@ import (
 func init() {
 	addRoute("GET", "/settings/monitoring", (*server).monitoringPage)
 	addRoute("POST", "/settings/monitoring/save", (*server).monitoringSave)
-	addRoute("POST", "/settings/monitoring/traffic", (*server).monitoringTraffic)
 	addRoute("GET", "/settings/monitoring/reset", (*server).monitoringResetAsk)
 	addRoute("POST", "/settings/monitoring/reset", (*server).monitoringReset)
 }
 
 var monitoringMessages = map[string]string{
-	"saved":   "Saved. Hearthgate uses the new settings from its next sample.",
-	"traffic": "Saved. Apply it from Review when you're ready.",
-	"reset":   "The history was emptied. It fills in again from the next sample.",
+	"saved": "Saved. Hearthgate uses the new settings from its next sample.",
+	"reset": "The history was emptied. It fills in again from the next sample.",
 }
 
 // monitoringChoice is one radio button.
@@ -58,13 +54,11 @@ var (
 )
 
 type monitoringData struct {
-	File    *configFile
 	Running bool // the sampler is wired
 	Ignored bool // a saved settings file was refused at start
 	Probe   []monitoringChoice
 	Edge    []monitoringChoice
 	History []monitoringChoice
-	Traffic bool
 	Msg     string
 	Refusal string
 }
@@ -75,12 +69,7 @@ func (s *server) monitoringPage(w http.ResponseWriter, r *http.Request) {
 
 // renderMonitoring renders the page with the saved choices.
 func (s *server) renderMonitoring(w http.ResponseWriter, r *http.Request, status int, d *monitoringData) {
-	f, ok := s.loadConfig(w, r)
-	if !ok {
-		return
-	}
-	d.File, d.Running = f, s.control != nil
-	d.Traffic = f.Cfg != nil && f.Doc.Traffic
+	d.Running = s.control != nil
 	if s.control != nil {
 		set := s.control.Settings()
 		for _, c := range probeChoices {
@@ -147,27 +136,6 @@ func (s *server) monitoringSave(w http.ResponseWriter, r *http.Request) {
 		s.log.Printf("monitoring settings: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "The settings weren't saved", "Hearthgate couldn't write them to its data folder.")
 	}
-}
-
-func (s *server) monitoringTraffic(w http.ResponseWriter, r *http.Request) {
-	f := readConfigForm(r)
-	v := f.Text("traffic")
-	if v != "on" && v != "off" { // a missing field is not "off"
-		s.renderMonitoring(w, r, http.StatusUnprocessableEntity, &monitoringData{Refusal: "Choose on or off. Nothing was changed."})
-		return
-	}
-	on := v == "on"
-	title := "Turn traffic statistics off"
-	if on {
-		title = "Turn traffic statistics on"
-	}
-	err := s.configEdit().save(f, title, func(d *configDoc) error {
-		d.Traffic = on
-		return nil
-	})
-	s.finishSave(w, r, err, "/settings/monitoring?msg=traffic", func(status int, refusal string) {
-		s.renderMonitoring(w, r, status, &monitoringData{Refusal: refusal})
-	})
 }
 
 type monitoringResetData struct{ Running bool }

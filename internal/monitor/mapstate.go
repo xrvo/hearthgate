@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -29,7 +28,7 @@ const (
 	MapOK      MapStatus = "ok"      // working
 	MapWarn    MapStatus = "warn"    // working, but something will cause trouble
 	MapBad     MapStatus = "bad"     // broken now
-	MapOff     MapStatus = "off"     // not in use: no agents, traffic counts off, nothing published
+	MapOff     MapStatus = "off"     // not in use: no agents, nothing published, the visitors node
 	MapUnknown MapStatus = "unknown" // no sample yet, or the latest one is stale
 )
 
@@ -100,7 +99,7 @@ type MapState struct {
 	// sampler has stopped).
 	Waiting, Stalled bool
 
-	Visitors MapNode // Value: requests per minute, from Caddy's log (B4)
+	Visitors MapNode // where the public path starts: nothing measured, always off
 	EdgeLink MapLink // visitors → edge: the public HTTPS port
 	Edge     MapNode // the VPS: containers (SSH) or the probe's view of it
 	Tunnel   MapLink // edge ↔ home: WireGuard, from the gateway's status file
@@ -204,14 +203,10 @@ func (v MapValue) StaleAfterAttr() int64 {
 type MapInput struct {
 	Config   *config.Config
 	Settings Settings  // the cadences that decide staleness (Settings.Cadence); s.control.Settings() in cmd/web
-	Traffic  bool      // monitoring.traffic is on: Visitors shows requests/min
 	Now      time.Time // from the Clock
 	// HostnameHref returns the page for a hostname, or nil for no links.
 	HostnameHref func(hostname string) string
 }
-
-// trafficWindow is how many whole minutes Visitors averages over.
-const trafficWindow = 5
 
 // NewMapState builds the map from r's latest samples at in.Now.
 func NewMapState(r Reader, in MapInput) MapState {
@@ -339,47 +334,10 @@ func (b *mapBuilder) problem(state MapStatus, f project.Finding) {
 	b.problems = append(b.problems, p)
 }
 
-// visitors is the requests per minute over the last few whole minutes.
+// visitors is where the public path starts. Nothing is measured there: it
+// shows as not in use.
 func (b *mapBuilder) visitors() MapNode {
-	n := MapNode{Title: "Visitors"}
-	if !b.in.Traffic {
-		n.State, n.Value = MapOff, MapValue{Text: "traffic counts off"}
-		return n
-	}
-	to := b.now.Truncate(time.Minute)
-	from := to.Add(-trafficWindow * time.Minute)
-	var sum float64
-	var count int
-	var last time.Time
-	for _, p := range b.r.Range(Series{Metric: MetricRequests}, from, to, time.Minute) {
-		if p.N > 0 {
-			sum += p.V
-			count++
-			last = p.T
-		}
-	}
-	if count == 0 {
-		n.State, n.Value = MapUnknown, MapValue{Text: "no requests counted lately"}
-		return n
-	}
-	rate := sum / float64(count)
-	var text string
-	switch {
-	case rate == 0:
-		text = "no requests"
-	case rate < 1:
-		text = "under 1 request/min"
-	default:
-		text = "≈ " + compactCount(rate) + " requests/min"
-	}
-	// Counts land per minute, so the age is a minute's, not the 10 s the
-	// log is read at: stale three minutes after the last counted minute.
-	n.Value = b.value(text, last.Add(time.Minute), time.Minute)
-	n.State = MapOK
-	if n.Value.Stale {
-		n.State = MapUnknown
-	}
-	return n
+	return MapNode{Title: "Visitors", State: MapOff}
 }
 
 // edgeLink is the public HTTPS port, as the probes see it.
@@ -927,19 +885,6 @@ func spanText(d time.Duration) string {
 		return fmt.Sprintf("%d h %d min", d/time.Hour, d%time.Hour/time.Minute)
 	}
 	return fmt.Sprintf("%d d %d h", d/(24*time.Hour), d%(24*time.Hour)/time.Hour)
-}
-
-// compactCount is a rate: "9", "12", "1.5K", "23K".
-func compactCount(v float64) string {
-	switch {
-	case v >= 1e6:
-		return fmt.Sprintf("%.1fM", v/1e6)
-	case v >= 1e4:
-		return fmt.Sprintf("%.0fK", v/1e3)
-	case v >= 1e3:
-		return fmt.Sprintf("%.1fK", v/1e3)
-	}
-	return fmt.Sprintf("%.0f", math.Round(v))
 }
 
 func plural(n int, word string) string {

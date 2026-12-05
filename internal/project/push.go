@@ -1,7 +1,7 @@
 package project
 
 // This file holds installing the edge bundle over SSH and waiting for home to
-// connect afterwards (ticket R3): ctl's push, apply, rotate and deploy, and
+// connect afterwards (ticket R3): ctl's push, apply and deploy, and
 // the web UI's Apply (P1) and "Install the edge files" (P4).
 
 import (

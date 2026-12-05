@@ -1,7 +1,7 @@
 // Ticket P4: the Edge page (plan A § Steps 4 and Decisions 17, 18, 23; plan
 // B Decision 23). This file holds the page itself, the edge files with their
 // download, and edge-copied.json. SSH setup is in edge_ssh.go; the
-// operations (start, stop, restart, install, logs, checks, rotate) are in
+// operations (start, stop, restart, install, logs, checks) are in
 // edge_ops.go, each one a P1 operation.
 //
 // The page, top to bottom: P7's "What Hearthgate sees from home" tiles (a
@@ -344,7 +344,6 @@ var edgeMessages = map[string]struct{ Class, Text string }{
 	"test-first":   {"warn", "Test the connection first, and trust the VPS’s host key, then turn SSH access on."},
 	"stale-test":   {"warn", "The key you were shown is not the one from the latest test, so nothing was trusted. Compare the key shown now, then trust it or test again."},
 	"bad-user":     {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},
-	"rotate-typo":  {"warn", "Type rotate to confirm. Nothing was changed."},
 	"stop-first":   {"warn", "Confirm stopping the edge first. Nothing was changed."},
 	"follow-other": {"warn", "Another session is following the edge’s logs. It stops when that session stops it, signs out, or after 10 minutes."},
 	"no-service":   {"warn", "Pick the tunnel or the proxy container."},
@@ -376,9 +375,6 @@ type edgeView struct {
 	Stale    []string
 	Hash     string // of the files shown, for "I've copied them"
 	Commands edgeCommands
-
-	// Tunnel keys.
-	RotateOpen bool
 
 	// P7: what the monitoring slots show.
 	Mon *edgeMon
@@ -421,7 +417,6 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 		v.Hosts = append(v.Hosts, p.Hostname)
 	}
 	v.Commands = manualCommands(cfg)
-	v.RotateOpen = q.Get("rotate") == "1"
 
 	bundle, err := s.readEdgeFiles()
 	if err != nil {

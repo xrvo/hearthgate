@@ -209,18 +209,5 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 <form method="post" action="/edge/check">{{template "csrf" .}}<button class="btn2" type="submit"{{if .Busy}} disabled{{end}}>Run the checks</button></form>
 </section>
 {{- end}}
-
-<section class="card cardp" aria-labelledby="tk-t">
-<h2 id="tk-t" class="h2">Tunnel keys</h2>
-<p class="hint">{{if .SSHOn}}Rotating makes new WireGuard keys for both ends, installs them on the edge and waits for home to reconnect. Hostnames are offline for a few seconds while both ends switch.{{else}}Rotating makes new WireGuard keys for both ends. Home switches at once; you then copy the new tunnel/wg0.conf to the VPS. Hostnames are offline until you do.{{end}}</p>
-{{- if .RotateOpen}}
-<form method="post" action="/edge/rotate" class="note bad">{{template "csrf" .}}
-<div class="fld"><label for="rot">Type <span class="kbd">rotate</span> to confirm</label><input id="rot" class="inp mono" type="text" name="confirm" autocomplete="off" spellcheck="false"></div>
-<div class="actions"><button class="btnd" type="submit"{{if .Busy}} disabled{{end}}>Rotate the keys</button><a class="btn2" href="/edge">Cancel</a></div>
-</form>
-{{- else}}
-<div><a class="btn2" href="/edge?rotate=1">Rotate keys…</a></div>
-{{- end}}
-</section>
 {{- end}}
 </div>{{end}}{{end}}

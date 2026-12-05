@@ -93,7 +93,7 @@ const (
 )
 
 // Event is one progress report from an operation in this package: init,
-// apply, push, deploy, check, rotate, the edge operations (R1–R3).
+// apply, push, deploy, check, the edge operations (R1–R3).
 //
 // Consumed by ctl, which prints it, and by P1's runner, which turns it into
 // the progress strip (steps across the top, log lines "on demand" below).

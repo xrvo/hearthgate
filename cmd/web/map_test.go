@@ -32,7 +32,7 @@ func TestMapPartialScenarios(t *testing.T) {
 	want := map[string][]string{
 		"healthy": {
 			`class="link s-ok status-good"`, "41 ms round trip", "handshake", `data-stale-after="35"`,
-			"Running · up 6 d 4 h", "≈ 9 requests/min", `href="/hostnames/docs.example.com"`, "gateway:45876",
+			"Running · up 6 d 4 h", `href="/hostnames/docs.example.com"`, "gateway:45876",
 		},
 		"tunnel-down": {
 			"The tunnel is the first broken hop.", "Try this: if the home stack is not running",
@@ -55,7 +55,7 @@ func TestMapPartialScenarios(t *testing.T) {
 			st := &fake.Store{}
 			sc.Fill(st, now)
 			m := monitor.NewMapState(st, monitor.MapInput{
-				Config: sc.Config, Settings: monitor.DefaultSettings(), Traffic: sc.Traffic, Now: now,
+				Config: sc.Config, Settings: monitor.DefaultSettings(), Now: now,
 				HostnameHref: func(h string) string { return "/hostnames/" + h },
 			})
 			html := renderMap(t, m)
@@ -87,7 +87,7 @@ func TestMapPartialGreysStaleNumbers(t *testing.T) {
 	st := &fake.Store{}
 	sc := monitor.MapScenarios()[0]
 	sc.Fill(st, now)
-	m := monitor.NewMapState(st, monitor.MapInput{Config: sc.Config, Settings: monitor.DefaultSettings(), Traffic: true, Now: now.Add(20 * time.Minute)})
+	m := monitor.NewMapState(st, monitor.MapInput{Config: sc.Config, Settings: monitor.DefaultSettings(), Now: now.Add(20 * time.Minute)})
 	html := renderMap(t, m)
 	for _, w := range []string{
 		`<span class="val stale">38 ms round trip <span class="age stale"`,

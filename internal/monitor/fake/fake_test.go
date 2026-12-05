@@ -17,7 +17,6 @@ var (
 	_ monitor.Clock         = (*fake.Clock)(nil)
 	_ monitor.Probe         = (*fake.Probe)(nil)
 	_ monitor.GatewayStatus = (*fake.GatewayStatus)(nil)
-	_ monitor.AccessLog     = (*fake.AccessLog)(nil)
 	_ monitor.EdgePoll      = (*fake.EdgePoll)(nil)
 	_ monitor.Store         = (*fake.Store)(nil)
 	_ monitor.Reader        = (*fake.Store)(nil)
@@ -165,25 +164,6 @@ func TestGatewayStatus(t *testing.T) {
 	}
 }
 
-func TestAccessLog(t *testing.T) {
-	var a fake.AccessLog
-	if s, err := a.Collect(ctx(t), nil); s != nil || err != nil {
-		t.Fatalf("empty Collect = %v, %v", s, err)
-	}
-	a.Queue(monitor.TrafficSample{Hostname: "a.example.com"}, monitor.TrafficSample{Hostname: "b.example.com"})
-	if s, _ := a.Collect(ctx(t), nil); len(s) != 2 {
-		t.Fatalf("Collect = %d samples, want 2", len(s))
-	}
-	if s, _ := a.Collect(ctx(t), nil); len(s) != 0 {
-		t.Fatal("Collect returned samples twice")
-	}
-	boom := errors.New("boom")
-	a.Fail(boom)
-	if _, err := a.Collect(ctx(t), nil); err != boom {
-		t.Fatalf("Collect error = %v", err)
-	}
-}
-
 func TestEdgePoll(t *testing.T) {
 	lock := &monitor.OpLock{}
 	e := &fake.EdgePoll{Lock: lock}
@@ -278,19 +258,6 @@ func TestStoreRange(t *testing.T) {
 		if got := st.Range(s, bad.from, bad.to, bad.step); got != nil {
 			t.Errorf("Range(%v, %v, %v) = %d points, want nil", bad.from, bad.to, bad.step, len(got))
 		}
-	}
-
-	st.AddTraffic(t0.Add(time.Hour), []monitor.TrafficSample{
-		{Hostname: "a.example.com", Minute: t0, ByClass: [5]uint64{0, 3, 0, 1, 1}},
-		{Hostname: "b.example.com", Minute: t0.Add(time.Minute), ByClass: [5]uint64{0, 2}},
-	})
-	all := st.Range(monitor.Series{Metric: monitor.MetricRequests}, t0, t0.Add(time.Hour), time.Hour)
-	if len(all) != 1 || all[0].V != 7 {
-		t.Fatalf("requests for all hostnames = %+v", all)
-	}
-	one := st.Range(monitor.Series{Metric: monitor.MetricRequests, Hostname: "b.example.com"}, t0, t0.Add(time.Hour), time.Hour)
-	if one[0].V != 2 {
-		t.Fatalf("requests for one hostname = %+v", one)
 	}
 }
 

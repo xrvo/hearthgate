@@ -15,9 +15,8 @@ import (
 // template test and any page preview build from these, so all of them show
 // the same six setups.
 type MapScenario struct {
-	Name    string // healthy, tunnel-down, app-down, dns-elsewhere, cert-expiring, edge-stopped
-	Config  *config.Config
-	Traffic bool
+	Name   string // healthy, tunnel-down, app-down, dns-elsewhere, cert-expiring, edge-stopped
+	Config *config.Config
 	// Fill records the scenario's latest samples into r, each taken a few
 	// seconds before now, as a running sampler would have.
 	Fill func(r Recorder, now time.Time)
@@ -113,12 +112,6 @@ func MapScenarios() []MapScenario {
 			}
 			r.AddGateway(w.gateway)
 			r.AddEdge(w.edge)
-			minute := now.Truncate(time.Minute)
-			var traffic []TrafficSample
-			for m := 1; m <= 3; m++ {
-				traffic = append(traffic, TrafficSample{Hostname: scenarioPhotos, Minute: minute.Add(-time.Duration(m) * time.Minute), ByClass: [5]uint64{0, 9, 0, 0, 0}})
-			}
-			r.AddTraffic(now, traffic)
 		}
 	}
 	tunnelDown := func(w *world, now time.Time) {
@@ -166,11 +159,11 @@ func MapScenarios() []MapScenario {
 		w.gateway.Agents = []AgentPort{{Port: 45876, Open: false}}
 	}
 	return []MapScenario{
-		{Name: "healthy", Config: cfg, Traffic: true, Fill: record(nil)},
-		{Name: "tunnel-down", Config: cfg, Traffic: true, Fill: record(tunnelDown)},
-		{Name: "app-down", Config: cfg, Traffic: true, Fill: record(appDown)},
-		{Name: "dns-elsewhere", Config: cfg, Traffic: true, Fill: record(dnsElsewhere)},
-		{Name: "cert-expiring", Config: cfg, Traffic: true, Fill: record(certExpiring)},
-		{Name: "edge-stopped", Config: cfg, Traffic: true, Fill: record(edgeStopped)},
+		{Name: "healthy", Config: cfg, Fill: record(nil)},
+		{Name: "tunnel-down", Config: cfg, Fill: record(tunnelDown)},
+		{Name: "app-down", Config: cfg, Fill: record(appDown)},
+		{Name: "dns-elsewhere", Config: cfg, Fill: record(dnsElsewhere)},
+		{Name: "cert-expiring", Config: cfg, Fill: record(certExpiring)},
+		{Name: "edge-stopped", Config: cfg, Fill: record(edgeStopped)},
 	}
 }

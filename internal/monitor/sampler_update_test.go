@@ -50,7 +50,7 @@ func TestSamplerPrunesHandshakeOnlyForUnpublishedHostnames(t *testing.T) {
 	if err := r.smp.SetSettings(s); err != nil {
 		t.Fatal(err)
 	}
-	r.start(4)
+	r.start(3)
 	defer r.finish()
 	deadline := time.Now().Add(10 * time.Second)
 	for !slices.Equal(r.smp.Settings().HandshakeOnly, []string{"a.example.com"}) {

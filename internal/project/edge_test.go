@@ -14,7 +14,6 @@ import (
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/render"
-	"github.com/xrvo/hearthgate/internal/state"
 )
 
 func TestParseEdgeState(t *testing.T) {
@@ -210,38 +209,5 @@ func TestBundle(t *testing.T) {
 	}
 	if strings.Join(names, " ") != "docker-compose.yml tunnel/wg0.conf" {
 		t.Errorf("bundle holds %v, want only the edge files relative to %s", names, render.EdgeDir)
-	}
-}
-
-func TestRotate(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "state.json")
-	called := false
-	apply := func(context.Context, *state.State) error { called = true; return nil }
-
-	// No keys yet: nothing to rotate, and apply is not called.
-	if err := Rotate(context.Background(), path, apply, nil); err == nil || called {
-		t.Errorf("Rotate without keys = %v, applied %v", err, called)
-	}
-
-	old, err := state.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := old.Save(path); err != nil {
-		t.Fatal(err)
-	}
-	var events []Event
-	var got *state.State
-	err = Rotate(context.Background(), path, func(_ context.Context, st *state.State) error { got = st; return nil },
-		func(e Event) { events = append(events, e) })
-	if err != nil || got == nil {
-		t.Fatalf("Rotate = %v, applied %v", err, got)
-	}
-	if *got == *old {
-		t.Error("Rotate applied the old keys")
-	}
-	if len(events) != 1 || events[0].Kind != EventStep || events[0].Step != "rotate" {
-		t.Errorf("events = %+v", events)
 	}
 }

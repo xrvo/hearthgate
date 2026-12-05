@@ -17,7 +17,7 @@ import (
 
 // The monitoring settings file (Settings → Monitoring, P6): JSON in the
 // web-data volume, written through a temp file and a rename and read back as
-// untrusted input. hearthgate.yml's monitoring.traffic is not in it.
+// untrusted input.
 const (
 	// SettingsName is the settings file's name in the web-data volume.
 	SettingsName = "monitoring.json"
@@ -219,17 +219,13 @@ func SaveSettings(root *os.Root, s Settings) error {
 // Freshness (B11): every number turns grey once it is older than StaleAfter
 // of its source's cadence.
 
-// AccessLogInterval is how often the sampler reads Caddy's access log.
-const AccessLogInterval = 10 * time.Second
-
 // EdgeAskedCadence is the cadence staleness assumes for the edge poll when
 // it runs only when asked (EdgePollInterval 0): the longest interval offered.
 const EdgeAskedCadence = 15 * time.Minute
 
 // Cadence returns how often src runs under s: the probe and the edge poll
-// as set, the status file every GatewayStatusInterval, the access log every
-// AccessLogInterval. An edge poll that runs only when asked counts as
-// EdgeAskedCadence. An unknown src is 0.
+// as set, the status file every GatewayStatusInterval. An edge poll that runs
+// only when asked counts as EdgeAskedCadence. An unknown src is 0.
 func (s Settings) Cadence(src Source) time.Duration {
 	switch src {
 	case SourceProbe:
@@ -239,8 +235,6 @@ func (s Settings) Cadence(src Source) time.Duration {
 		return Scaled(DefaultProbeInterval)
 	case SourceGateway:
 		return GatewayStatusInterval
-	case SourceAccessLog:
-		return AccessLogInterval
 	case SourceEdge:
 		if s.EdgePollInterval > 0 {
 			return Scaled(s.EdgePollInterval)

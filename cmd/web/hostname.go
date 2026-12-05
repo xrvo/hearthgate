@@ -85,14 +85,12 @@ type hostHop struct {
 }
 
 type hostBodyData struct {
-	Known     bool
-	Range     rangeSpec
-	Avail     string
-	Strip     template.HTML
-	Tiles     []hostTile
-	TrafficOn bool
-	Requests  template.HTML
-	RTT       template.HTML
+	Known bool
+	Range rangeSpec
+	Avail string
+	Strip template.HTML
+	Tiles []hostTile
+	RTT   template.HTML
 }
 
 type hostTile struct {
@@ -331,7 +329,6 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBod
 	}
 	name = cfg.Publish[i].Hostname
 	d.Known = true
-	d.TrafficOn = monitoringTraffic(cfg)
 	now := s.now()
 	r := s.reader()
 	w := newWindow(r, rg, now)
@@ -339,7 +336,6 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBod
 
 	avail := w.pts(monitor.MetricAvailability, name)
 	p50, p95 := w.pts(monitor.MetricTLSP50, name), w.pts(monitor.MetricTLSP95, name)
-	req, errs := w.pts(monitor.MetricRequests, name), w.pts(monitor.MetricRequests5xx, name)
 
 	d.Avail = "–"
 	if v, ok := average(avail); ok {
@@ -354,18 +350,6 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBod
 			rt.Sub += " · 95% under " + ms(maxOf(p)) // the worst step's own 95th percentile
 		}
 	}
-	reqT := hostTile{Label: "Requests", Value: "Off", Sub: "traffic statistics are off"}
-	errT := hostTile{Label: "Server errors (5xx)", Value: "Off", Sub: "traffic statistics are off"}
-	if d.TrafficOn {
-		reqSum, ok := total(req)
-		errSum, _ := total(errs)
-		reqT.Value, reqT.Sub = compact(reqSum), "in the last "+rg.Label
-		errT.Value, errT.Sub = errShare(errSum, reqSum), count(errSum)+" requests"
-		if !ok {
-			reqT.Value, reqT.Sub = "–", "no requests counted yet"
-			errT.Value, errT.Sub = "–", "no requests counted yet"
-		}
-	}
 	cert := hostTile{Label: "Certificate", Value: "–", Sub: "not seen yet"}
 	if p, ok := r.LatestProbe(name); ok && !p.CertExpiry.IsZero() {
 		days := certDays(p.CertExpiry, now)
@@ -378,15 +362,8 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBod
 			cert.Sub = "left, and not renewed: docker compose logs caddy"
 		}
 	}
-	d.Tiles = []hostTile{rt, reqT, errT, cert}
+	d.Tiles = []hostTile{rt, cert}
 
-	bands := outages(avail, step, "Not answering")
-	if d.TrafficOn {
-		d.Requests = chart.Line(chartSeries("Requests", chart.UnitCount, step, req), chart.LineOptions{
-			Size: chart.Size{Width: 1000, Height: 200}, Title: "Requests to " + name + ", last " + rg.Label, Area: true,
-			Errors: ptr(chartSeries("Server errors (5xx)", chart.UnitCount, step, errs)), Bands: bands,
-		})
-	}
 	d.RTT = chart.Line(chartSeries("Round trip", chart.UnitSeconds, step, p50), chart.LineOptions{
 		Size: chart.Size{Width: 1000, Height: 200}, Title: "Round trip through the edge to " + name + ", last " + rg.Label,
 	})

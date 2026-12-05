@@ -218,7 +218,6 @@ Home has not connected. The edge is installed and running, so this is about the 
         - if the home stack is not running, start it: docker compose up -d (` + "`docker compose ps`" + ` shows whether the gateway is healthy)
         - open 51820/udp in the VPS firewall and in the provider's security group: home dials out to that port
         - check edge.address (198.51.100.7) in hearthgate.yml: it is the address home connects to
-        - after ` + "`ctl rotate`" + ` the tunnel is down until the edge has the new keys: docker compose run --rm ctl push (home reloads its own keys by itself)
 
 Next:
   docker compose up -d               # start the home gateway, if it is not running

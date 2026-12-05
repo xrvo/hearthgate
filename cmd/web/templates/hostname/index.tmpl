@@ -84,11 +84,6 @@ the probe method posts to /hostname/method. */}}
 </div>
 </div>
 
-<section class="card cardp" aria-labelledby="hr-t">
-<div><h2 id="hr-t" class="h2">Requests</h2><p class="small muted">Counted by Caddy at home. Red bars are server errors (5xx).</p></div>
-{{- if .TrafficOn}}{{.Requests}}{{else}}<p class="muted">Traffic statistics are off. Turn them on in Settings.</p>{{end}}
-</section>
-
 <section class="card cardp" aria-labelledby="ht-t">
 <div><h2 id="ht-t" class="h2">Round trip through the edge</h2><p class="small muted">Measured from home to the edge’s HTTPS port, through the tunnel and back: what the VPS adds for every visitor. The median of each probe interval.</p></div>
 {{.RTT}}

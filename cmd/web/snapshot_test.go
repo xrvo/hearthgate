@@ -37,7 +37,7 @@ func TestWriteSnapshots(t *testing.T) {
 
 	var healthy *dashHarness
 	for _, sc := range monitor.MapScenarios() {
-		d := newDashHarness(t, sc, sc.Traffic, true)
+		d := newDashHarness(t, sc, true)
 		if healthy == nil {
 			healthy = d
 		}
@@ -85,7 +85,7 @@ func TestWriteSnapshots(t *testing.T) {
 
 	// The install step, which needs a generated config, over SSH and by hand.
 	wz.fillTo("")
-	if run := wz.generate(true); !run.OK {
+	if run := wz.generate(); !run.OK {
 		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
 	}
 	write("setup-install-ssh.html", wz.page("?step=install&how=ssh"))
