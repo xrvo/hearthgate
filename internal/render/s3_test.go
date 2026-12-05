@@ -1,0 +1,41 @@
+package render
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"testing"
+)
+
+// TestEdgeHashSpec pins 45899's hash to the definition in spikes/formats.md.
+func TestEdgeHashSpec(t *testing.T) {
+	files := Files{
+		EdgeCompose:       {Content: []byte("a")},
+		EdgeNginxConf:     {Content: []byte("bc")},
+		HomeCaddyJSON:     {Content: []byte("not covered")},
+		EdgeWireGuardConf: {Content: []byte("")},
+	}
+	sum := sha256.Sum256([]byte("compose.yml\x001\x00a" + "nginx/nginx.conf\x002\x00bc" + "wireguard/wg0.conf\x000\x00"))
+	if got, want := EdgeHash(files), hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("EdgeHash = %s, want %s", got, want)
+	}
+	if got := EdgeAnswer("ab"); got != "hearthgate-edge files=sha256:ab" {
+		t.Fatalf("EdgeAnswer = %q", got)
+	}
+}
+
+func TestS3Contract(t *testing.T) {
+	if len(FileAction) != 7 {
+		t.Fatalf("FileAction has %d files, want the 7 S3 files", len(FileAction))
+	}
+	for path, a := range FileAction {
+		if a != ActionNone && len(a.Commands()) == 0 {
+			t.Errorf("%s: %d has no command", path, a)
+		}
+	}
+	for _, f := range []func(Input) (Files, error){RenderHomeTunnel, RenderCaddy, RenderEdgeTunnel, RenderEdgeCompose, RenderAll} {
+		if _, err := f(Input{}); !errors.Is(err, ErrNotImplemented) {
+			t.Fatalf("a stub returned %v", err)
+		}
+	}
+}
