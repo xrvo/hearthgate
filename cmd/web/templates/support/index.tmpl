@@ -1,0 +1,28 @@
+{{/* Ticket CX3: the support bundle. Data: *supportView. Lists every file of
+the bundle, as support.go gathered it, before the download. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">Support bundle</h1>
+<p class="ink2">One archive to attach to a bug report, in place of a shell in the container. Secrets are left out: each one, and every value that holds one, reads <code>&lt;redacted&gt;</code>.</p></div>
+<p class="notice warn" role="note">Read it before you share it: it holds your hostnames, the VPS's address and recent activity.</p>
+
+<section class="card cardp" aria-labelledby="sb-contents">
+<h2 id="sb-contents" class="h2">What it holds</h2>
+<p class="ink2">{{len .Entries}} files and a README, {{.Total}} before compression.</p>
+<dl class="kv">
+{{- range .Entries}}
+<dt class="mono small">{{.Path}}</dt><dd>{{.What}} <span class="ink2 small">({{if .Marker}}a marker{{else}}{{.Size}}{{end}})</span></dd>
+{{- end}}
+</dl>
+</section>
+
+<section class="card cardp" aria-labelledby="sb-secrets">
+<h2 id="sb-secrets" class="h2">Left out</h2>
+<dl class="kv">
+{{- range .Secrets}}
+<dt class="mono small">{{.Name}}</dt><dd>{{.What}}</dd>
+{{- end}}
+</dl>
+</section>
+
+<div class="actions"><a class="btn" href="/settings/support/bundle" download>Download the support bundle</a> <a class="btn2" href="/settings">Back to Settings</a></div>
+</div>{{end}}{{end}}
