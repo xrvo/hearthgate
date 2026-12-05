@@ -96,7 +96,7 @@ func TestInitThenApply(t *testing.T) {
 		t.Fatalf("init failed:\n%s", out)
 	}
 	for _, f := range []string{
-		"generated/state.json", ".env",
+		"generated/state.json",
 		"generated/home/caddy/Caddyfile", "generated/home/stream/nginx.conf",
 		"generated/home/tunnel/wg0.conf", "generated/home/tunnel/firewall.rules", "generated/home/tunnel/agent-ports",
 		"generated/edge/docker-compose.yml", "generated/edge/proxy/nginx.conf",
@@ -241,59 +241,6 @@ func TestNoTerminal(t *testing.T) {
 	}
 	if strings.Contains(read(t, dir, "generated/home/caddy/Caddyfile"), "3000") {
 		t.Error("apply wrote files without an answer")
-	}
-}
-
-func TestSubnetChangeIsFlagged(t *testing.T) {
-	dir := project(t, testConfig)
-	ctl(t, dir, "", "init")
-
-	os.WriteFile(filepath.Join(dir, "hearthgate.yml"), []byte(testConfig+"networks: {dmz: 10.99.1.0/24}\n"), 0o644)
-	_, out := ctl(t, dir, "n\n", "apply")
-	if !strings.Contains(out, "changes the addresses of hearthgate-dmz at home") || !strings.Contains(out, "docker compose down") {
-		t.Errorf("dmz subnet change not flagged:\n%s", out)
-	}
-	if strings.Contains(out, "hearthgate-mgmt") || strings.Contains(out, "hearthgate-agents on the edge") {
-		t.Errorf("unchanged networks flagged:\n%s", out)
-	}
-
-	os.WriteFile(filepath.Join(dir, "hearthgate.yml"), []byte(testConfig+"networks: {agents: 10.99.3.0/24}\n"), 0o644)
-	_, out = ctl(t, dir, "n\n", "apply")
-	if !strings.Contains(out, "changes the subnet of hearthgate-agents on the edge") || strings.Contains(out, "at home") {
-		t.Errorf("agents subnet change not flagged on its own:\n%s", out)
-	}
-
-	// An ordinary change carries no such note.
-	os.WriteFile(filepath.Join(dir, "hearthgate.yml"), []byte(strings.Replace(testConfig, "2283", "3000", 1)), 0o644)
-	if _, out := ctl(t, dir, "n\n", "apply"); strings.Contains(out, "subnet") || strings.Contains(out, "addresses of") {
-		t.Errorf("ordinary change flagged:\n%s", out)
-	}
-}
-
-// Installs from before the address ranges existed have networks without one.
-// Adding it means recreating both networks, so the upgrade must say so.
-func TestAddedRangeIsFlagged(t *testing.T) {
-	dir := project(t, testConfig)
-	if _, out := ctl(t, dir, "", "init"); strings.Contains(out, "addresses of") {
-		t.Errorf("first run flagged a network change:\n%s", out)
-	}
-
-	env := filepath.Join(dir, ".env")
-	data, err := os.ReadFile(env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var old []string
-	for _, l := range strings.Split(string(data), "\n") {
-		if !strings.Contains(l, "_RANGE=") {
-			old = append(old, l)
-		}
-	}
-	os.WriteFile(env, []byte(strings.Join(old, "\n")), 0o644)
-
-	_, out := ctl(t, dir, "n\n", "apply")
-	if !strings.Contains(out, "changes the addresses of hearthgate-dmz and hearthgate-mgmt at home") {
-		t.Errorf("added ranges not flagged:\n%s", out)
 	}
 }
 
@@ -615,19 +562,6 @@ func TestConfigLinkAndFlag(t *testing.T) {
 			t.Errorf("init -config generated no keys: %v", err)
 		}
 	})
-}
-
-// The .env file is counted on its own: it needs docker compose up -d, and
-// home does not reload it by itself.
-func TestSummarizeCountsEnvSeparately(t *testing.T) {
-	var out bytes.Buffer
-	(&app{out: &out}).summarize([]change{{path: ".env"}, {path: "generated/home/caddy/Caddyfile"}})
-	got := out.String()
-	for _, want := range []string{"This changes 1 generated file:", "home  1 file. Home reloads", ".env  changed, and compose reads it only on docker compose up -d"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("summary lacks %q:\n%s", want, got)
-		}
-	}
 }
 
 // An apply that failed partway leaves the edge files written and the edge

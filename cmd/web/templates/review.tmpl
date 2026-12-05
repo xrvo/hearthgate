@@ -20,12 +20,6 @@ reviewData. The diffs come redacted from internal/project (no keys). */}}
 {{template "configedit-undo" (configUndo .Edits .CSRF "/review")}}
 </section>
 {{- end}}
-{{- if .EnvDiffers}}
-<section class="card cardp notice warn">
-<h2 class="h2">The project's .env</h2>
-<p>The settings in .env change too, and only <code>ctl</code> writes that file. Run <code>docker compose run --rm ctl apply</code>, then <code>docker compose up -d</code>.</p>
-</section>
-{{- end}}
 {{- if .Nothing}}
 <div class="card cardp"><p>Nothing to apply: the generated files match hearthgate.yml.</p></div>
 {{- else}}

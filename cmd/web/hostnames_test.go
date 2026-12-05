@@ -206,11 +206,19 @@ func TestAgentFormsShowTheProblems(t *testing.T) {
 	wantContains(t, "edit", c.body("/agents/edit?name=beszel"), `value="beszel-agent:45876"`)
 }
 
-func TestSettingsHoldsCertificatesSubnetsAndAccount(t *testing.T) {
+func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 	c := p3(t)
 	wantContains(t, "/settings", c.body("/settings"), `aria-current="page">Settings`, "Let&#39;s Encrypt staging", "Needs:", "Trade-off:",
-		`name="email"`, `name="tunnel"`, `name="dmz"`, `name="mgmt"`, `name="agents"`, `href="/password"`,
-		`href="/settings/monitoring"`, "Other sessions")
+		`name="email"`, `href="/password"`, `href="/settings/monitoring"`, "Other sessions")
+	// The subnets are fixed (plan C decision 8): no form, and no route.
+	for _, not := range []string{`name="tunnel"`, `name="dmz"`, `name="mgmt"`, "/settings/subnets", "Subnets"} {
+		if strings.Contains(c.body("/settings"), not) {
+			t.Errorf("/settings still has %s", not)
+		}
+	}
+	if w := c.send("/settings/subnets", "tunnel", "10.99.0.0/30"); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /settings/subnets: %d", w.Code)
+	}
 	wantRedirect(t, c.send("/settings/tls", "ca", config.CAInternal, "email", "me@example.net"), "/settings?msg=saved")
 	if cfg := c.cfg(); cfg.TLSCA != config.CAInternal || cfg.TLSEmail != "me@example.net" {
 		t.Errorf("tls = %q %q", cfg.TLSCA, cfg.TLSEmail)
@@ -221,15 +229,7 @@ func TestSettingsHoldsCertificatesSubnetsAndAccount(t *testing.T) {
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("bad tls: %d", w.Code)
 	}
-	wantRedirect(t, c.send("/settings/subnets", "tunnel", "10.99.0.0/30", "dmz", "", "mgmt", "", "agents", ""), "/settings?msg=saved")
-	if got := c.cfg().TunnelSubnet.String(); got != "10.99.0.0/30" {
-		t.Errorf("tunnel = %s", got)
-	}
-	w = c.send("/settings/subnets", "tunnel", "nonsense")
-	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "tunnel.subnet") {
-		t.Errorf("bad subnet: %d\n%s", w.Code, w.Body)
-	}
-	wantContains(t, "titles", strings.Join(c.editTitles(), "|"), "Change the certificate settings", "Change the subnets")
+	wantContains(t, "titles", strings.Join(c.editTitles(), "|"), "Change the certificate settings")
 }
 
 func TestSettingsEndsOtherSessions(t *testing.T) {

@@ -19,14 +19,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +32,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
-	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
@@ -739,8 +735,8 @@ func (e *configEditor) dropEdits() {
 }
 
 // generateSpec is init's core as an operation: the tunnel keys (kept when
-// they exist: Generate again after a failed run changes no key), both
-// stacks' files, and nothing for .env, which only ctl writes (S3).
+// they exist: Generate again after a failed run changes no key) and both
+// stacks' files.
 func (s *server) generateSpec() opSpec {
 	return opSpec{
 		Kind: "generate", Title: "Setting up Hearthgate", Done: "Hearthgate is set up",
@@ -757,8 +753,7 @@ func (s *server) generateSpec() opSpec {
 				wz.genEnd, wz.settled, wz.completed = s.now(), false, false
 				wz.mu.Unlock()
 			}()
-			envDiffers, err := generateProject(ctx, s.ops.project(), cfg, p)
-			if err != nil {
+			if err := generateProject(ctx, s.ops.project(), cfg, p); err != nil {
 				return opResult{Link: "/setup?step=install"}, err
 			}
 			if s.control != nil {
@@ -766,11 +761,7 @@ func (s *server) generateSpec() opSpec {
 				s.control.Kick(monitor.SourceProbe)
 			}
 			topics.Notify(monitorChanges)
-			res := opResult{Text: "The tunnel keys and both stacks’ files are written. The home gateway loads its files by itself.", Link: "/setup?step=install"}
-			if envDiffers {
-				res.Next = []string{"docker compose run --rm ctl apply", "docker compose up -d"}
-			}
-			return res, nil
+			return opResult{Text: "The tunnel keys and both stacks’ files are written. The home gateway loads its files by itself.", Link: "/setup?step=install"}, nil
 		},
 	}
 }
@@ -779,56 +770,42 @@ func (s *server) generateSpec() opSpec {
 // render again after the project changed on disk.
 const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge
 
-// generateProject is project.Init without .env, which the UI never writes
-// (S3): it makes the keys unless generated/state.json has them, renders both
-// stacks and writes the files. It reports whether the rendered .env differs
-// from the project's, which only ctl can fix.
-func generateProject(ctx context.Context, p *project.Project, cfg *config.Config, progress project.Progress) (envDiffers bool, err error) {
+// generateProject is project.Init for the UI (CB2: no .env any more): it
+// makes the keys unless generated/state.json has them, renders both stacks
+// and writes the files.
+func generateProject(ctx context.Context, p *project.Project, cfg *config.Config, progress project.Progress) error {
 	// The project lock keeps ctl init (or another request) from saving other
 	// keys between the HasState check and the write.
 	unlock, err := p.Lock(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer unlock()
 	var st *state.State
 	if p.HasState() {
 		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Use the tunnel keys already made"})
 		if st, err = p.LoadState(); err != nil {
-			return false, err
+			return err
 		}
 	} else {
 		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Generate the tunnel keys"})
 		if st, err = state.New(); err != nil {
-			return false, err
+			return err
 		}
 	}
 	progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepRender, Title: "Render both stacks"})
-	all, err := p.Render(cfg, st)
+	files, err := p.Render(cfg, st)
 	if err != nil {
-		return false, err
-	}
-	files := render.Files{}
-	for path, f := range all {
-		if path != render.EnvFile {
-			files[path] = f
-		}
+		return err
 	}
 	if !p.HasState() {
 		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepSave, Title: "Save the keys"})
 		if err := p.SaveState(st); err != nil {
-			return false, err
+			return err
 		}
 	}
 	progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepWrite, Title: "Write the generated files"})
-	if err := p.Write(files); err != nil {
-		return false, err
-	}
-	env, err := os.ReadFile(filepath.Join(p.Dir, render.EnvFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-	return !bytes.Equal(env, all[render.EnvFile].Content), nil
+	return p.Write(files)
 }
 
 // ---------------------------------------------------------------------------

@@ -134,9 +134,9 @@ func TestPendingRedactsKeys(t *testing.T) {
 }
 
 func TestChangesTouches(t *testing.T) {
-	cs := Changes{{Path: render.EnvFile}}
-	if cs.Edge() || !cs.Home() || !cs.Touches(".env") || cs.Touches(render.HomeDir) {
-		t.Errorf("only .env: Edge %v, Home %v", cs.Edge(), cs.Home())
+	cs := Changes{{Path: render.HomeDir + "caddy/Caddyfile"}}
+	if cs.Edge() || !cs.Home() {
+		t.Errorf("only home: Edge %v, Home %v", cs.Edge(), cs.Home())
 	}
 	cs = Changes{{Path: render.EdgeDir + "proxy/nginx.conf"}}
 	if !cs.Edge() || cs.Home() {
@@ -147,17 +147,14 @@ func TestChangesTouches(t *testing.T) {
 	}
 }
 
-func TestWroteLineCountsEnvApart(t *testing.T) {
+func TestWroteLine(t *testing.T) {
 	g := Change{Path: "generated/home/caddy/Caddyfile"}
-	e := Change{Path: render.EnvFile}
 	for _, c := range []struct {
 		in   Changes
 		want string
 	}{
 		{Changes{g}, "Wrote 1 file under generated/."},
-		{Changes{g, e}, "Wrote 1 file under generated/ and .env."},
-		{Changes{g, g, e}, "Wrote 2 files under generated/ and .env."},
-		{Changes{e}, "Wrote .env."},
+		{Changes{g, g}, "Wrote 2 files under generated/."},
 	} {
 		if got := wroteLine(c.in); got != c.want {
 			t.Errorf("wroteLine(%v) = %q, want %q", c.in, got, c.want)

@@ -46,7 +46,6 @@ func testOptions(t *testing.T) (options, *syncBuffer, *syncBuffer) {
 	return options{
 		dir: dir, state: state, addr: "127.0.0.1:0",
 		out: out, errw: errw,
-		owner: func(string, string, io.Writer) error { return nil },
 	}, out, errw
 }
 
@@ -58,9 +57,9 @@ func TestUnknownArgumentsExitWithHint(t *testing.T) {
 		{"reset-password", "now"}, {"--help"}, {""},
 	} {
 		o, out, errw := testOptions(t)
-		o.owner = func(string, string, io.Writer) error {
-			t.Errorf("%q: became the owner, so it went on to start", args)
-			return nil
+		o.newUI = func(Startup) (UI, error) {
+			t.Errorf("%q: went on to start", args)
+			return nil, errors.New("no")
 		}
 		if code := run(context.Background(), args, o); code == 0 {
 			t.Errorf("%q: exit code 0, want non-zero", args)
@@ -79,23 +78,12 @@ var fpLine = regexp.MustCompile(`(?m)^Certificate SHA-256 fingerprint: ([0-9A-F:
 
 func TestResetPassword(t *testing.T) {
 	o, out, errw := testOptions(t)
-	owned := false
-	o.owner = func(dir, state string, _ io.Writer) error {
-		if dir != o.dir || state != o.state {
-			t.Errorf("owner(%q, %q)", dir, state)
-		}
-		owned = true
-		return nil
-	}
 	pw := filepath.Join(o.state, filePassword)
 	if err := os.WriteFile(pw, []byte("hash\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := run(context.Background(), []string{"reset-password"}, o); code != 0 {
 		t.Fatalf("exit %d: %s", code, errw.String())
-	}
-	if !owned {
-		t.Error("reset-password didn't become the project owner first")
 	}
 	if _, err := os.Lstat(pw); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("password still there: %v", err)
@@ -118,20 +106,6 @@ func TestResetPassword(t *testing.T) {
 	}
 }
 
-func TestResetPasswordFailsWhenOwnerFails(t *testing.T) {
-	o, _, errw := testOptions(t)
-	o.owner = func(string, string, io.Writer) error { return errors.New("no owner") }
-	if code := run(context.Background(), []string{"reset-password"}, o); code == 0 {
-		t.Fatal("exit 0")
-	}
-	if !strings.Contains(errw.String(), "no owner") {
-		t.Errorf("stderr %q", errw.String())
-	}
-	if _, err := os.Lstat(filepath.Join(o.state, fileSetupCode)); err == nil {
-		t.Error("wrote a setup code without becoming the owner")
-	}
-}
-
 type fakeUI struct {
 	got    Startup
 	closed chan struct{}
@@ -140,19 +114,11 @@ type fakeUI struct {
 func (f *fakeUI) ServeHTTP(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "fake ui") }
 func (f *fakeUI) Close() error                                     { close(f.closed); return nil }
 
-// serve becomes the owner before touching web-data, then prints the
-// fingerprint of the certificate it serves and a code that claims, serves
+// serve prints the fingerprint of the certificate it serves and a code that claims, serves
 // the handler, and stops cleanly on cancel.
 func TestServe(t *testing.T) {
 	o, out, errw := testOptions(t)
 	var order []string
-	o.owner = func(string, string, io.Writer) error {
-		if entries, _ := os.ReadDir(o.state); len(entries) != 0 {
-			t.Errorf("web-data written before becoming the owner: %v", entries)
-		}
-		order = append(order, "owner")
-		return nil
-	}
 	ui := &fakeUI{closed: make(chan struct{})}
 	o.newUI = func(s Startup) (UI, error) {
 		order = append(order, "ui")
@@ -173,7 +139,7 @@ func TestServe(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("not listening after 30s")
 	}
-	if strings.Join(order, ",") != "owner,ui" {
+	if strings.Join(order, ",") != "ui" {
 		t.Errorf("order %v", order)
 	}
 	fp := fpLine.FindStringSubmatch(out.String())
@@ -296,24 +262,6 @@ func TestServeWithoutUIServesNotice(t *testing.T) {
 	}
 	cancel()
 	<-done
-}
-
-func TestServeStopsWhenOwnerFails(t *testing.T) {
-	o, _, errw := testOptions(t)
-	o.owner = func(string, string, io.Writer) error { return errors.New("project belongs to root") }
-	o.newUI = func(Startup) (UI, error) {
-		t.Error("built the UI")
-		return nil, errors.New("no")
-	}
-	if c := run(context.Background(), nil, o); c == 0 {
-		t.Fatal("exit 0")
-	}
-	if !strings.Contains(errw.String(), "project belongs to root") {
-		t.Errorf("stderr %q", errw.String())
-	}
-	if entries, _ := os.ReadDir(o.state); len(entries) != 0 {
-		t.Errorf("wrote web-data: %v", entries)
-	}
 }
 
 func TestErrorLogDropsHandshakeNoise(t *testing.T) {

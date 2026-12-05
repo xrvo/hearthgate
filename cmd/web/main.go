@@ -2,9 +2,9 @@
 // up and running a project, installed beside ctl in the same image and
 // started by default (the hearthgate service in docker-compose.yml).
 //
-// It starts as root, hands generated/ (which Docker may have created as root)
-// to the owner of the project, drops to that user and never runs as root
-// afterwards. Then it makes or loads its own certificate, prints the
+// It runs as the user compose starts it as: it changes no file's owner and
+// reads no PUID or PGID (plan C decision 12). It makes or loads its own
+// certificate, prints the
 // certificate's fingerprint and, while nobody has chosen a password, a
 // single-use setup code, and serves the UI on port 8484.
 //
@@ -40,8 +40,8 @@ const (
 	listenAddr = ":8484"
 )
 
-// Startup is what the process hands the server core (server.go) once it runs
-// as the project owner and holds its certificate.
+// Startup is what the process hands the server core (server.go) once it
+// holds its certificate.
 type Startup struct {
 	// Context ends when the process starts shutting down (SIGTERM). Background
 	// work and long-lived responses (/live) stop when it does.
@@ -92,15 +92,11 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], defaultOptions()))
 }
 
-// options holds what tests replace: the paths, the address and the steps
-// that need root.
+// options holds what tests replace: the paths and the address.
 type options struct {
 	dir, state, addr string
 	out, errw        io.Writer
-	// owner makes the process the project owner (becomeOwner): the first-
-	// start chown and the privilege drop.
-	owner func(dir, state string, log io.Writer) error
-	newUI func(Startup) (UI, error)
+	newUI            func(Startup) (UI, error)
 	// ready, when set, is told the address the server listens on.
 	ready func(net.Addr)
 }
@@ -109,7 +105,6 @@ func defaultOptions() options {
 	return options{
 		dir: projectDir, state: stateDir, addr: listenAddr,
 		out: os.Stdout, errw: os.Stderr,
-		owner: becomeOwner,
 		newUI: newUI,
 	}
 }
@@ -125,11 +120,8 @@ func run(ctx context.Context, args []string, o options) int {
 	return 2
 }
 
-// openState becomes the project owner and opens web-data.
+// openState opens web-data.
 func openState(o options) (*os.Root, error) {
-	if err := o.owner(o.dir, o.state, o.errw); err != nil {
-		return nil, err
-	}
 	state, err := os.OpenRoot(o.state)
 	if err != nil {
 		return nil, fmt.Errorf("the web-data volume: %w", err)

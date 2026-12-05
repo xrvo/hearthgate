@@ -393,7 +393,6 @@ type edgeFileView struct {
 type edgeCommands struct {
 	Mkdir   string
 	Chmod   string
-	Env     string
 	Up      string
 	Extract string
 }
@@ -481,7 +480,6 @@ func manualCommands(cfg *config.Config) edgeCommands {
 	return edgeCommands{
 		Mkdir:   "mkdir -p " + dir + "/tunnel " + dir + "/proxy",
 		Chmod:   "cd " + dir + " && chmod 600 tunnel/wg0.conf",
-		Env:     "{ echo HEARTHGATE_PUID=$(id -u); echo HEARTHGATE_PGID=$(id -g); } > .env",
 		Up:      "docker compose up -d --remove-orphans",
 		Extract: "mkdir -p " + dir + " && tar -xzf hearthgate-edge.tar.gz -C " + dir,
 	}

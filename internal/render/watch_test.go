@@ -135,7 +135,7 @@ func newRig(t *testing.T, cfgYAML string) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := render.Render(cfg, st, render.Images{WireGuard: "w", Nginx: "n"}, nil)
+	files, err := render.Render(cfg, st, render.Images{WireGuard: "w", Nginx: "n"})
 	if err != nil {
 		t.Fatal(err)
 	}

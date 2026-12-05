@@ -35,7 +35,7 @@ func mustRender(t *testing.T, yaml string) (Files, *state.State) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := Render(cfg, st, testImages, nil)
+	files, err := Render(cfg, st, testImages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,11 +63,11 @@ func wantAll(t *testing.T, name, got string, wants ...string) {
 func TestRenderIsDeterministic(t *testing.T) {
 	cfg, _ := config.Parse([]byte(sample))
 	st, _ := state.New()
-	a, err := Render(cfg, st, testImages, nil)
+	a, err := Render(cfg, st, testImages)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := Render(cfg, st, testImages, nil)
+	b, _ := Render(cfg, st, testImages)
 	for _, p := range a.Paths() {
 		if !bytes.Equal(a[p].Content, b[p].Content) {
 			t.Errorf("%s differs between two renders", p)
@@ -316,24 +316,16 @@ func TestCustomPorts(t *testing.T) {
 	wantAll(t, "home wg0.conf", content(t, files, HomeDir+"tunnel/wg0.conf"), "Endpoint = vps.example.net:51900")
 }
 
-// A home-only change must leave .env alone: the web UI can't write .env, and
-// tells the user to run ctl whenever it would change (spike S3). The home
-// containers reload by themselves, so nothing in .env tracks their files.
-// A home-only change must not restart the edge either.
-func TestHomeChangeLeavesEnvAndEdge(t *testing.T) {
+// The home containers reload by themselves, so a home-only change must not
+// restart the edge.
+func TestHomeChangeLeavesEdge(t *testing.T) {
 	cfgA, _ := config.Parse([]byte(sample))
 	cfgB, _ := config.Parse([]byte(strings.Replace(sample, "paperless:8000", "paperless:8001", 1)))
 	st, _ := state.New()
-	a, _ := Render(cfgA, st, testImages, nil)
-	b, _ := Render(cfgB, st, testImages, nil)
+	a, _ := Render(cfgA, st, testImages)
+	b, _ := Render(cfgB, st, testImages)
 	if bytes.Equal(a[HomeDir+"caddy/Caddyfile"].Content, b[HomeDir+"caddy/Caddyfile"].Content) {
 		t.Fatal("the change did not reach the home files; the test checks nothing")
-	}
-	if !bytes.Equal(a[EnvFile].Content, b[EnvFile].Content) {
-		t.Errorf(".env changed for a home-only change:\n%s\n---\n%s", a[EnvFile].Content, b[EnvFile].Content)
-	}
-	if strings.Contains(string(a[EnvFile].Content), "CONFIG_HASH") {
-		t.Error(".env still carries a config hash")
 	}
 	if !bytes.Equal(a[EdgeDir+"docker-compose.yml"].Content, b[EdgeDir+"docker-compose.yml"].Content) {
 		t.Error("edge compose changed for a home-only change")
@@ -431,41 +423,19 @@ func TestUpstreamImagesPinnedByVersionTag(t *testing.T) {
 	}
 }
 
-// The WireGuard containers run as the owner of their read-only files, so
-// linuxserver's start-up has nothing to chown: home from .env, which ctl
-// writes, and the edge from the .env its install script writes.
-func TestWireGuardRunsAsFileOwner(t *testing.T) {
-	cfg, err := config.Parse([]byte(sample))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := state.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := Render(cfg, st, testImages, &Owner{UID: 1001, GID: 1002})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantAll(t, ".env", content(t, files, EnvFile), "\nHEARTHGATE_PUID=1001\n", "\nHEARTHGATE_PGID=1002\n")
-	unknown, err := Render(cfg, st, testImages, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(content(t, unknown, EnvFile), "PUID") {
-		t.Error(".env names an owner although none is known")
-	}
-	if files.WithPrefix(HomeDir).Hash() != unknown.WithPrefix(HomeDir).Hash() {
-		t.Error("the owner changed a mounted file; it belongs in .env only")
-	}
-
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	edge := content(t, files, EdgeDir+"docker-compose.yml")
-	for name, compose := range map[string]string{"home compose": string(data), "edge compose": edge} {
-		wantAll(t, name, compose, `PUID: "${HEARTHGATE_PUID:-1000}"`, `PGID: "${HEARTHGATE_PGID:-1000}"`)
+// Plan C decision 12: nothing renders a .env, and the edge bundle names no
+// PUID or PGID (the home compose file is CB9's).
+func TestNoEnvNoOwner(t *testing.T) {
+	files, _ := mustRender(t, sample)
+	for _, p := range files.Paths() {
+		if p == ".env" || strings.HasSuffix(p, "/.env") {
+			t.Errorf("rendered %s", p)
+		}
+		for _, bad := range []string{"PUID", "PGID", ".env"} {
+			if strings.Contains(string(files[p].Content), bad) {
+				t.Errorf("%s mentions %s", p, bad)
+			}
+		}
 	}
 }
 

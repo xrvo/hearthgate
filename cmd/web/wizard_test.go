@@ -469,12 +469,12 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if matches, _ := filepath.Glob(filepath.Join(w.s.dir, "generated", "home", "*")); len(matches) == 0 {
 		t.Error("no home files")
 	}
-	// The UI never writes .env.
+	// CB2: there is no .env, and nothing advises about one.
 	if _, err := os.Stat(filepath.Join(w.s.dir, ".env")); !os.IsNotExist(err) {
 		t.Errorf(".env: %v", err)
 	}
-	if !slices.ContainsFunc(run.Result.Next, func(s string) bool { return strings.Contains(s, "ctl apply") }) {
-		t.Errorf("no .env advice: %+v", run.Result)
+	if len(run.Result.Next) != 0 {
+		t.Errorf("advice after generating: %+v", run.Result)
 	}
 	if st, err := state.Load(filepath.Join(w.s.dir, "generated", "state.json")); err != nil || st == nil {
 		t.Errorf("state: %v", err)

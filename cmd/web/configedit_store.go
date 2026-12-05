@@ -280,11 +280,6 @@ func (e *configEditor) write(out []byte, create bool) error {
 		if err != nil {
 			return err
 		}
-		// web runs as the project's owner (W1's becomeOwner); still root
-		// only in a user namespace, where this keeps the host user's.
-		if uid, gid, ok := project.DirOwner(e.s.dir); ok && uid != 0 && os.Geteuid() == 0 {
-			f.Chown(uid, gid)
-		}
 	} else {
 		info, err := root.Lstat(name)
 		if err != nil {

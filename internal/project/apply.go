@@ -30,7 +30,7 @@ const (
 // Change is one generated file that differs from what is on disk.
 type Change struct {
 	// Path is the file's path in the project, with forward slashes, as
-	// render.Files names it ("generated/edge/proxy/nginx.conf", ".env").
+	// render.Files names it ("generated/edge/proxy/nginx.conf").
 	Path string
 	// Lines is a line diff from diff.Lines ("+ added", "- removed", "  same"),
 	// made after diff.Redact, so it holds no keys and is safe to show.
@@ -56,23 +56,17 @@ func (cs Changes) Touches(prefix string) bool {
 // installed by hand.
 func (cs Changes) Edge() bool { return cs.Touches(render.EdgeDir) }
 
-// Home reports whether the home gateway's files or .env changed: it runs the
-// new files after `docker compose up -d`.
-func (cs Changes) Home() bool { return cs.Touches(render.HomeDir) || cs.Touches(render.EnvFile) }
+// Home reports whether the home gateway's files changed.
+func (cs Changes) Home() bool { return cs.Touches(render.HomeDir) }
 
 // Render renders both stacks from cfg and the keys in st, for the edge images
-// from EdgeImages and with the files owned as Write leaves them. It writes
-// nothing.
+// from EdgeImages. It writes nothing.
 func (p *Project) Render(cfg *config.Config, st *state.State) (render.Files, error) {
 	images, err := EdgeImages()
 	if err != nil {
 		return nil, err
 	}
-	var owner *render.Owner
-	if uid, gid, ok := FileOwner(p.Dir); ok {
-		owner = &render.Owner{UID: uid, GID: gid}
-	}
-	return render.Render(cfg, st, images, owner)
+	return render.Render(cfg, st, images)
 }
 
 // keyFile reports whether a rendered file is private to its owner (the
@@ -184,12 +178,6 @@ func writeOrder(paths []string) []string {
 func (p *Project) preflight(root *os.Root, paths []string) error {
 	probed := map[string]bool{}
 	for _, rel := range paths {
-		if rel == render.EnvFile {
-			if err := p.preflightEnv(); err != nil {
-				return err
-			}
-			continue
-		}
 		name, ok := generatedName(rel)
 		if !ok {
 			return errOutside(rel)
@@ -238,30 +226,6 @@ func (p *Project) preflight(root *os.Root, paths []string) error {
 	return nil
 }
 
-// preflightEnv is preflight for the top-level .env.
-func (p *Project) preflightEnv() error {
-	full := filepath.Join(p.Dir, render.EnvFile)
-	info, err := os.Lstat(full)
-	switch {
-	case err == nil && !info.Mode().IsRegular():
-		return fmt.Errorf("%s is not a regular file: remove it and run ctl again", full)
-	case err == nil:
-		f, err := os.OpenFile(full, os.O_WRONLY, 0)
-		if err != nil {
-			return err
-		}
-		return f.Close()
-	case errors.Is(err, fs.ErrNotExist):
-		f, err := os.CreateTemp(p.Dir, ".hearthgate-probe-*")
-		if err != nil {
-			return err
-		}
-		f.Close()
-		return os.Remove(f.Name())
-	}
-	return err
-}
-
 // changedPaths lists the paths of files that differ from disk, in write
 // order. A file that can't be read counts as different: writing it says why.
 func (p *Project) changedPaths(root *os.Root, files render.Files) []string {
@@ -291,10 +255,9 @@ func (p *Project) check(files render.Files, withState bool) error {
 
 // Write stores changed files only: by rename for key files and where caddy
 // and stream watch their directories, in place for the rest (writeIn). Every
-// file goes under generated/, through an os.Root, except .env at the top
-// level (confine.go). Before it writes anything it checks that every target
-// can be written (preflight), and it writes the home gateway's wg0.conf last.
-// Run as root, it hands them to the owner of the project directory.
+// file goes under generated/, through an os.Root (confine.go). Before it
+// writes anything it checks that every target can be written (preflight), and
+// it writes the home gateway's wg0.conf last.
 func (p *Project) Write(files render.Files) error {
 	root, err := p.openGenerated(true)
 	if err != nil {
@@ -312,12 +275,6 @@ func (p *Project) Write(files render.Files) error {
 				return err
 			}
 		}
-		if path == render.EnvFile {
-			if err := p.writeEnv(f.Content, f.Mode); err != nil {
-				return err
-			}
-			continue
-		}
 		name, ok := generatedName(path)
 		if !ok {
 			return errOutside(path)
@@ -325,10 +282,6 @@ func (p *Project) Write(files render.Files) error {
 		if err := writeIn(root, name, f.Content, f.Mode); err != nil {
 			return err
 		}
-	}
-	if uid, gid, owned := DirOwner(p.Dir); owned && uid != 0 && os.Geteuid() == 0 {
-		ChownTree(filepath.Join(p.Dir, GeneratedDir), uid, gid)
-		os.Lchown(filepath.Join(p.Dir, render.EnvFile), uid, gid)
 	}
 	return nil
 }
@@ -351,7 +304,7 @@ func (p *Project) Write(files render.Files) error {
 // confirmation first (ctl's diff, the web UI's Review) get them from Pending.
 //
 // Apply reports StepSave (with saveKeys) and StepWrite, then a log line
-// "Wrote N files under generated/." that ctl prints (.env is counted apart).
+// "Wrote N files under generated/." that ctl prints.
 func (p *Project) Apply(st *state.State, files render.Files, saveKeys bool, progress Progress) (Changes, error) {
 	unlock, err := p.Lock(context.Background())
 	if err != nil {
@@ -386,24 +339,9 @@ func (p *Project) Apply(st *state.State, files render.Files, saveKeys bool, prog
 	return changes, nil
 }
 
-// wroteLine counts the files under generated/ and mentions .env, which lives
-// at the project root, separately.
+// wroteLine counts the files written under generated/.
 func wroteLine(changes Changes) string {
-	gen, env := 0, false
-	for _, c := range changes {
-		if c.Path == render.EnvFile {
-			env = true
-		} else {
-			gen++
-		}
-	}
-	switch {
-	case gen == 0:
-		return "Wrote .env."
-	case env:
-		return fmt.Sprintf("Wrote %s under generated/ and .env.", plural(gen, "file"))
-	}
-	return fmt.Sprintf("Wrote %s under generated/.", plural(gen, "file"))
+	return fmt.Sprintf("Wrote %s under generated/.", plural(len(changes), "file"))
 }
 
 // ErrKeysChanged means the saved keys are not the ones a set of files was

@@ -39,9 +39,6 @@ func (p *Project) Lock(ctx context.Context) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
-		root.Lchown(lockName, uid, gid)
-	}
 	timeout := time.NewTimer(lockWait)
 	defer timeout.Stop()
 	tick := time.NewTicker(lockPoll)

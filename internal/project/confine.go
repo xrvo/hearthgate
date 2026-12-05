@@ -6,7 +6,7 @@ package project
 // ../../compose.override.yaml) must not let a root write land outside it:
 // compose would merge that file. So everything under generated/ is opened
 // through an os.Root, which refuses any path or link that leaves it, and the
-// only top-level files ever written are .env and the hearthgate.yml link.
+// only top-level file ever written is the hearthgate.yml link.
 
 import (
 	"errors"
@@ -80,20 +80,14 @@ func (p *Project) statGenerated(name string) (fs.FileInfo, error) {
 }
 
 // WriteGenerated writes name, relative to generated/, with mode, making its
-// directories. Run as root, it hands the file to the project's owner.
+// directories.
 func (p *Project) WriteGenerated(name string, data []byte, mode fs.FileMode) error {
 	root, err := p.openGenerated(true)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if err := writeIn(root, name, data, mode); err != nil {
-		return err
-	}
-	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
-		root.Lchown(name, uid, gid)
-	}
-	return nil
+	return writeIn(root, name, data, mode)
 }
 
 // writeIn writes name inside root. Most files are written in place, so a
@@ -156,13 +150,10 @@ func replaceIn(root *os.Root, name string, data []byte, mode fs.FileMode) error 
 	return err
 }
 
-// readProjectFile reads a rendered file by its path relative to the project:
-// .env at the top level, anything else only under generated/. A nil root
-// stands for a generated/ that doesn't exist yet.
+// readProjectFile reads a rendered file by its path relative to the project,
+// only under generated/. A nil root stands for a generated/ that doesn't
+// exist yet.
 func (p *Project) readProjectFile(root *os.Root, rel string) ([]byte, error) {
-	if rel == render.EnvFile {
-		return os.ReadFile(filepath.Join(p.Dir, render.EnvFile))
-	}
 	name, ok := generatedName(rel)
 	if !ok {
 		return nil, errOutside(rel)
@@ -173,21 +164,8 @@ func (p *Project) readProjectFile(root *os.Root, rel string) ([]byte, error) {
 	return root.ReadFile(name)
 }
 
-// writeEnv writes the top-level .env, refusing anything there that is not a
-// regular file: a link would carry the write elsewhere.
-func (p *Project) writeEnv(data []byte, mode fs.FileMode) error {
-	full := filepath.Join(p.Dir, render.EnvFile)
-	if info, err := os.Lstat(full); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file: remove it and run ctl again", full)
-	}
-	if err := os.WriteFile(full, data, mode); err != nil {
-		return err
-	}
-	return os.Chmod(full, mode)
-}
-
 func errOutside(rel string) error {
-	return fmt.Errorf("refusing to write %s: ctl writes only .env and files under %s/", rel, GeneratedDir)
+	return fmt.Errorf("refusing to write %s: ctl writes only files under %s/", rel, GeneratedDir)
 }
 
 // CheckKnownHosts refuses a generated/known_hosts that is not a regular file.
