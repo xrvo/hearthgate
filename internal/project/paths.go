@@ -23,6 +23,31 @@ const (
 	stateName  = "state.json"
 )
 
+// CC1: where things are inside the S3 hearthgate container (plan C decision
+// 4; spikes/formats.md, "/data" and "Rendered files"). CB6 moves the code
+// above from /work to these; until then nothing uses them.
+const (
+	// DataDir is the hearthgate volume: Hearthgate's own files, never
+	// mounted by another container. The image owns it 65532:0 0750.
+	DataDir = "/data"
+	// OutWireGuardDir and OutCaddyDir are the volumes home WireGuard and
+	// Caddy mount read-only (at /config/wg_confs and /etc/hearthgate). The
+	// image owns them 65532:0 0750; files in them are 0640.
+	OutWireGuardDir = "/out/wireguard"
+	OutCaddyDir     = "/out/caddy"
+
+	// Files in DataDir. Plan B's web data keeps its own names there too.
+	SettingsFile     = "hearthgate.yml" // config.Settings
+	StateFile        = "state.json"     // state.State: both WireGuard key pairs and the preshared key
+	ResolvedEdgeFile = "vps-ip.json"    // config.ResolvedEdge: the IP in home's Endpoint
+	SSHKeyFile       = "id_ed25519"     // Hearthgate's SSH key (OpenSSH PEM)
+	SSHPublicKeyFile = "id_ed25519.pub" // its authorized_keys line
+	KnownHostsFile   = "known_hosts"    // the pinned VPS host key
+	// DataFileMode is the mode of every file in DataDir except the two
+	// public ones (SSHPublicKeyFile and the UI's tls.crt), which are 0644.
+	DataFileMode fs.FileMode = 0o600
+)
+
 // Config returns the path of hearthgate.yml as messages name it: the -config
 // path, or the top-level link.
 func (p *Project) Config() string {
