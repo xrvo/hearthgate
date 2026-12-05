@@ -1,0 +1,258 @@
+// CB4: caddy.json tests. testdata/caddy.json is the golden file; check it
+// with Caddy itself (see the comment on TestCaddyGolden).
+
+package render
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/xrvo/hearthgate/internal/config"
+)
+
+var updateCaddyGolden = flag.Bool("update-caddy", false, "rewrite testdata/caddy.json")
+
+const caddySample = `edge:
+  address: vps.example.com
+publish:
+  Docs.example.com: paperless:8000
+  photos.example.com: immich-server:2283
+tls:
+  email: you@example.com
+`
+
+func caddySettings(t *testing.T, yaml string) *config.Settings {
+	t.Helper()
+	s, err := config.ParseSettings([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func caddyRender(t *testing.T, s *config.Settings) (string, map[string]any) {
+	t.Helper()
+	files, err := RenderCaddy(Input{Settings: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("%d files, want caddy.json alone", len(files))
+	}
+	f, ok := files[HomeCaddyJSON]
+	if !ok || f.Mode != HomeFileMode {
+		t.Fatalf("caddy.json missing or mode %v", f.Mode)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(f.Content, &v); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	return string(f.Content), v
+}
+
+// TestCaddyGolden pins caddy.json for a typical config. After a change, run
+// with -update-caddy and check the file with Caddy's own parser:
+//
+//	docker run --rm -v "$PWD/internal/render/testdata:/x:ro" caddy:2.11-alpine \
+//	  caddy validate --config /x/caddy.json
+func TestCaddyGolden(t *testing.T) {
+	got, _ := caddyRender(t, caddySettings(t, caddySample))
+	path := filepath.Join("testdata", "caddy.json")
+	if *updateCaddyGolden {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("caddy.json differs from %s:\n%s", path, got)
+	}
+	again, _ := caddyRender(t, caddySettings(t, caddySample))
+	if again != got {
+		t.Error("render is not deterministic")
+	}
+}
+
+// Each of today's Caddyfile features has its JSON form; the access log,
+// disable_redirects and disable_http_challenge are gone (CB1, CS5).
+func TestCaddyFeatures(t *testing.T) {
+	got, v := caddyRender(t, caddySettings(t, caddySample))
+	wantAll(t, "caddy.json", got,
+		`"admin": {`+"\n"+`    "disabled": true`,
+		`"listen": [`+"\n"+`            ":443"`,
+		`"listen": [`+"\n"+`            ":80"`,
+		`"host": [`+"\n"+`                    "docs.example.com"`, // lowercased by the settings
+		`"dial": "paperless:8000"`, `"dial": "immich-server:2283"`,
+		`"module": "acme"`, `"email": "you@example.com"`)
+	for _, bad := range []string{"log", "disable_redirects", "http-01", "challenges", "Docs", "\"ca\"", "internal", "{env", "{file"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("caddy.json holds %q", bad)
+		}
+	}
+	if !strings.HasSuffix(got, "}\n") {
+		t.Error("caddy.json doesn't end with a newline")
+	}
+
+	// Both listeners take the PROXY header from home WireGuard's dmz address
+	// only, reject everyone else, and only srv0 ends TLS and has routes.
+	servers := v["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)
+	if len(servers) != 2 {
+		t.Fatalf("%d servers, want srv0 and srv1", len(servers))
+	}
+	for name, wantWrappers := range map[string][]string{"srv0": {"proxy_protocol", "tls"}, "srv1": {"proxy_protocol"}} {
+		srv := servers[name].(map[string]any)
+		ws := srv["listener_wrappers"].([]any)
+		if len(ws) != len(wantWrappers) {
+			t.Fatalf("%s: %d wrappers, want %v", name, len(ws), wantWrappers)
+		}
+		for i, w := range ws {
+			if got := w.(map[string]any)["wrapper"]; got != wantWrappers[i] {
+				t.Errorf("%s wrapper %d = %v, want %s", name, i, got, wantWrappers[i])
+			}
+		}
+		pp := ws[0].(map[string]any)
+		allow := pp["allow"].([]any)
+		if len(allow) != 1 || allow[0] != config.DMZHomeIP+"/32" || pp["fallback_policy"] != "REJECT" || pp["timeout"] != float64(5e9) {
+			t.Errorf("%s PROXY wrapper = %v, want allow [%s/32], REJECT, 5 s", name, pp, config.DMZHomeIP)
+		}
+		if _, has := srv["routes"]; has != (name == "srv0") {
+			t.Errorf("%s routes present = %v", name, has)
+		}
+	}
+
+	issuer := func(yaml string) map[string]any {
+		_, v := caddyRender(t, caddySettings(t, yaml))
+		pols := v["apps"].(map[string]any)["tls"].(map[string]any)["automation"].(map[string]any)["policies"].([]any)
+		if len(pols) != 1 {
+			t.Fatalf("%d policies, want 1", len(pols))
+		}
+		p := pols[0].(map[string]any)
+		if _, has := p["subjects"]; has {
+			t.Error("the policy must cover every site")
+		}
+		is := p["issuers"].([]any)
+		if len(is) != 1 {
+			t.Fatalf("%d issuers, want 1", len(is))
+		}
+		return is[0].(map[string]any)
+	}
+	base := "edge: {address: 203.0.113.7}\npublish: {a.example.com: app:80}\n"
+	for _, c := range []struct {
+		yaml string
+		want map[string]any
+	}{
+		{base, map[string]any{"module": "acme"}},
+		{base + "tls: {email: me@example.org}\n", map[string]any{"module": "acme", "email": "me@example.org"}},
+		{base + "tls: {ca: letsencrypt-staging}\n", map[string]any{"module": "acme", "ca": LetsEncryptStagingDir}},
+		{base + "tls: {ca: internal, email: me@example.org}\n", map[string]any{"module": "internal"}},
+	} {
+		got := issuer(c.yaml)
+		if len(got) != len(c.want) {
+			t.Errorf("%q: issuer %v, want %v", c.yaml, got, c.want)
+			continue
+		}
+		for k, w := range c.want {
+			if got[k] != w {
+				t.Errorf("%q: issuer %v, want %v", c.yaml, got, c.want)
+			}
+		}
+	}
+
+	// Nothing published yet: the servers stay, srv0 without routes.
+	empty, ev := caddyRender(t, caddySettings(t, "edge: {address: 203.0.113.7}\n"))
+	if strings.Contains(empty, "routes") || len(ev["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)) != 2 {
+		t.Errorf("empty publish:\n%s", empty)
+	}
+}
+
+// Values that bypass ParseSettings are refused before anything renders.
+func TestCaddyRefusesHostile(t *testing.T) {
+	ok := func() *config.Settings { return caddySettings(t, caddySample) }
+	host := func(h string) *config.Settings {
+		s := ok()
+		s.Publish[0].Hostname = h
+		return s
+	}
+	target := func(h string, port int) *config.Settings {
+		s := ok()
+		s.Publish[0].Target = config.Target{Host: h, Port: port}
+		return s
+	}
+	tooMany := ok()
+	for i := 0; len(tooMany.Publish) <= config.MaxPublish; i++ {
+		tooMany.Publish = append(tooMany.Publish, config.Published{
+			Hostname: "h" + strings.Repeat("x", i%50) + string(rune('a'+i%26)) + ".example.com", Target: config.Target{Host: "a", Port: 1}})
+	}
+	dup := ok()
+	dup.Publish[1].Hostname = dup.Publish[0].Hostname
+	for name, s := range map[string]*config.Settings{
+		"nil settings":       nil,
+		"upper case":         host("Docs.example.com"),
+		"wildcard":           host("*.example.com"),
+		"quote":              host(`a".example.com`),
+		"newline":            host("a.example.com\nb.example.com"),
+		"placeholder host":   host("{env.HOME}.example.com"),
+		"no dot":             host("localhost"),
+		"empty host":         host(""),
+		"long label":         host(strings.Repeat("a", 64) + ".example.com"),
+		"long name":          host(strings.Repeat("abcdefgh.", 28) + "com"),
+		"duplicate":          dup,
+		"too many":           tooMany,
+		"placeholder target": target("{env.SECRET}", 80),
+		"file placeholder":   target("{file./data/password}", 80),
+		"slash target":       target("a/b", 80),
+		"colon target":       target("a:1", 80),
+		"space target":       target("a b", 80),
+		"dash target":        target("-a", 80),
+		"empty target":       target("", 80),
+		"long target":        target(strings.Repeat("a", 64), 80),
+		"port 0":             target("a", 0),
+		"port 65536":         target("a", 65536),
+		"unknown ca":         func() *config.Settings { s := ok(); s.TLS.CA = "https://evil.example/dir"; return s }(),
+		"empty ca":           func() *config.Settings { s := ok(); s.TLS.CA = ""; return s }(),
+		"email newline":      func() *config.Settings { s := ok(); s.TLS.Email = "a@b.co\n\"x"; return s }(),
+		"email brace":        func() *config.Settings { s := ok(); s.TLS.Email = "{env.X}@b.co"; return s }(),
+		"email long": func() *config.Settings {
+			s := ok()
+			s.TLS.Email = strings.Repeat("a", 250) + "@b.co"
+			return s
+		}(),
+	} {
+		files, err := RenderCaddy(Input{Settings: s})
+		if err == nil || files != nil {
+			t.Errorf("%s: rendered (err %v)", name, err)
+		}
+	}
+	if len(tooMany.Publish) != config.MaxPublish+1 {
+		t.Fatalf("too many: %d entries", len(tooMany.Publish))
+	}
+	// The limits themselves still render.
+	edge := ok()
+	edge.Publish[0].Hostname = strings.Repeat("a", 63) + ".example.com"
+	edge.Publish[0].Target = config.Target{Host: strings.Repeat("b", 63), Port: 65535}
+	if _, err := RenderCaddy(Input{Settings: edge}); err != nil {
+		t.Errorf("limits refused: %v", err)
+	}
+}
+
+// The first-start file is JSON Caddy starts from with nothing served.
+func TestCaddyFirstStart(t *testing.T) {
+	var v map[string]any
+	if err := json.Unmarshal([]byte(CaddyFirstStart), &v); err != nil || len(v) != 0 {
+		t.Fatalf("CaddyFirstStart %q: %v %v", CaddyFirstStart, v, err)
+	}
+	if !bytes.HasSuffix([]byte(CaddyFirstStart), []byte("\n")) {
+		t.Error("no trailing newline")
+	}
+}
