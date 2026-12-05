@@ -676,3 +676,7 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
   .note > form { max-width: 100%; }
 }
 .term { scrollbar-width: thin; }
+
+/* ---- CX1 ---- */
+.uireach > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.uireach p { margin: 0; }

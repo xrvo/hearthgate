@@ -1,0 +1,11 @@
+{{/* Ticket CX1: the UI-reachable-from-apps notice. "uireach-notice" (data:
+*uiReachView, may be nil) shows on the Dashboard when Hearthgate's last
+check, from its own address on hearthgate-mgmt, reached the host's published
+UI port. Every value is a fixed constant; html/template escapes them anyway. */}}
+{{define "uireach-notice"}}{{with .}}
+<div class="notice warn uireach" role="status"><div>
+<p><strong>Apps can reach this UI through the Docker host.</strong> Hearthgate opened the host's port {{.Port}} from its own address on {{.Mgmt}}, so apps on {{.Mgmt}}, and in practice on {{.DMZ}} too, can open the sign-in page and try passwords. On the Docker host, run:</p>
+<pre class="term wrap">{{.Rule}}</pre>
+<p class="small ink2">It drops connections from both networks to port {{.Port}}; the LAN and the host itself still reach the UI. Save it with your system's iptables persistence, or a reboot drops it. With Docker's nftables firewall backend, add the matching nftables rule instead. Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks, and this notice stays. Once the rule is in place, the notice goes at the next check, within {{.Every}}.</p>
+</div></div>
+{{- end}}{{end}}
