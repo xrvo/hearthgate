@@ -47,7 +47,7 @@ func TestInitWritesKeysAndFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files.WithPrefix(render.HomeDir)) == 0 || len(files.WithPrefix(render.EdgeDir)) == 0 || files[render.EnvFile].Content == nil {
+	if len(files.WithPrefix(render.HomeDir)) == 0 || len(files.WithPrefix(render.EdgeDir)) == 0 {
 		t.Errorf("Init returned %v", files.Paths())
 	}
 	for _, path := range files.Paths() {

@@ -386,7 +386,6 @@ func (a *app) cmdInit(ctx context.Context) error {
 	fmt.Fprintf(a.out, "  generated/state.json  the keys; keep this file private and backed up\n")
 	fmt.Fprintf(a.out, "  generated/home/       what the home gateway runs from\n")
 	fmt.Fprintf(a.out, "  generated/edge/       the bundle for the VPS\n")
-	fmt.Fprintf(a.out, "  .env                  settings `docker compose` reads for the home stack\n")
 	if cfg.SSH == "" {
 		a.next(manualStep(cfg), step{cmdUp, "start the home gateway"}, step{cmdCheck, "verify the certificates"})
 		return nil
@@ -472,9 +471,6 @@ func (a *app) applyState(ctx context.Context, cfg *config.Config, st *state.Stat
 		}
 	}
 	switch {
-	case touches(changes, render.EnvFile):
-		// Compose reads .env only on up -d; the generated files reload by themselves.
-		steps = append(steps, step{cmdUp, "restart the home gateway with the new .env"})
 	case touches(changes, render.HomeDir):
 		fmt.Fprintln(a.out, "Home reloads its new files by itself within a few seconds.")
 	default:

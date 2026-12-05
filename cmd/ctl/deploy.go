@@ -62,13 +62,7 @@ func (a *app) cmdDeploy(ctx context.Context, yes bool, wait time.Duration) error
 	}
 
 	// Home reloads its generated files by itself (the tunnel wait below covers
-	// that); only a new .env needs up -d, because compose reads it only then.
-	if touches(changes, render.EnvFile) {
-		fmt.Fprintln(a.out, "\nThe edge is updated. The home gateway still runs with the previous .env, so the result")
-		fmt.Fprintln(a.out, "cannot be verified until it restarts.")
-		a.next(step{cmdUp, "restart the home gateway with the new .env"}, step{cmdCheck, "verify the result"})
-		return nil
-	}
+	// that). CB2: there is no .env.
 
 	fmt.Fprintf(a.out, "\nWaiting for home to connect to the edge (up to %s) ...\n", wait.Round(time.Second))
 	if !a.waitForTunnel(ctx, cfg, wait) {

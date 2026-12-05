@@ -2,15 +2,14 @@
 // list; plan B Decision "Navigation": Account lives here). It holds
 //
 //   - the certificate options, with the email (Decisions 20 and 21),
-//   - the subnets,
 //   - a slot for P6's Monitoring section (see templates/settings/index.tmpl),
 //   - the account: change password (W2's /password page) and the sessions.
 //
-// The two config forms go through P0's core like the Hostnames page.
+// The config form goes through P0's core like the Hostnames page. The
+// subnets are fixed (plan C decision 8), so there is no form for them.
 //
 //	GET  /settings
 //	POST /settings/tls        ca, email, config-hash
-//	POST /settings/subnets    tunnel, dmz, mgmt, agents, config-hash
 //	POST /settings/sessions   ends every session but this one
 package main
 
@@ -23,7 +22,6 @@ import (
 func init() {
 	addRoute("GET", "/settings", (*server).settingsPage)
 	addRoute("POST", "/settings/tls", (*server).settingsTLS)
-	addRoute("POST", "/settings/subnets", (*server).settingsSubnets)
 	addRoute("POST", "/settings/sessions", (*server).settingsSessions)
 }
 
@@ -50,21 +48,13 @@ var certOptions = []certOption{
 		"Every browser warns until Caddy's root certificate is installed on each device, and many phone apps and API clients refuse the connection."},
 }
 
-// subnetForm is the subnets form's values and problems.
-type subnetForm struct {
-	Tunnel, DMZ, Mgmt, Agents string
-	Errs                      fieldErrors
-}
-
 type settingsData struct {
-	File     *configFile
-	CAs      []certOption
-	TLS      tlsForm // P0's type
-	Subnets  subnetForm
-	Defaults subnetForm // the defaults, for the labels
-	Account  accountView
-	Msg      string
-	Refusal  string
+	File    *configFile
+	CAs     []certOption
+	TLS     tlsForm // P0's type
+	Account accountView
+	Msg     string
+	Refusal string
 }
 
 func (s *server) settingsPage(w http.ResponseWriter, r *http.Request) {
@@ -79,12 +69,8 @@ func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 		return
 	}
 	d.File, d.CAs = f, certOptions
-	d.Defaults = subnetForm{Tunnel: config.DefaultTunnelSubnet, DMZ: config.DefaultDMZSubnet, Mgmt: config.DefaultMgmtSubnet, Agents: config.DefaultAgentsSubnet}
 	if d.TLS.Errs == nil && f.Cfg != nil {
 		d.TLS.CA, d.TLS.Email = f.Doc.TLSCA, f.Doc.TLSEmail
-	}
-	if d.Subnets.Errs == nil && f.Cfg != nil {
-		d.Subnets.Tunnel, d.Subnets.DMZ, d.Subnets.Mgmt, d.Subnets.Agents = f.Doc.TunnelSubnet, f.Doc.DMZSubnet, f.Doc.MgmtSubnet, f.Doc.AgentsSubnet
 	}
 	d.Account = s.accountOf(mustSession(r))
 	s.render(w, r, status, "settings/index", page{Title: "Settings", Nav: "settings", Data: d})
@@ -99,19 +85,6 @@ func (s *server) settingsTLS(w http.ResponseWriter, r *http.Request) {
 	})
 	s.finishSave(w, r, err, "/settings?msg=saved", func(status int, refusal string) {
 		s.renderSettings(w, r, status, &settingsData{TLS: tlsForm{CA: ca, Email: email, Errs: errsOrEmpty(f.Errs)}, Refusal: refusal})
-	})
-}
-
-func (s *server) settingsSubnets(w http.ResponseWriter, r *http.Request) {
-	f := readConfigForm(r)
-	sub := subnetForm{Tunnel: f.Text("tunnel"), DMZ: f.Text("dmz"), Mgmt: f.Text("mgmt"), Agents: f.Text("agents")}
-	err := s.configEdit().save(f, "Change the subnets", func(d *configDoc) error {
-		d.TunnelSubnet, d.DMZSubnet, d.MgmtSubnet, d.AgentsSubnet = sub.Tunnel, sub.DMZ, sub.Mgmt, sub.Agents
-		return nil
-	})
-	s.finishSave(w, r, err, "/settings?msg=saved", func(status int, refusal string) {
-		sub.Errs = errsOrEmpty(f.Errs)
-		s.renderSettings(w, r, status, &settingsData{Subnets: sub, Refusal: refusal})
 	})
 }
 

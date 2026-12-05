@@ -7,7 +7,6 @@ package config
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -20,12 +19,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// legacyAgentsSubnet is the old edge compose file's hearthgate-agents network,
+// until CB7 renders the S3 edge (EdgeNetwork, EdgeSubnet).
+const legacyAgentsSubnet = "10.210.3.0/24"
+
 // Defaults for optional settings.
 const (
-	DefaultTunnelSubnet  = "10.210.0.0/30"
-	DefaultDMZSubnet     = "10.210.1.0/24"
-	DefaultMgmtSubnet    = "10.210.2.0/24"
-	DefaultAgentsSubnet  = "10.210.3.0/24"
 	DefaultWireGuardPort = 51820
 	DefaultHTTPSPort     = 443
 	DefaultHTTPPort      = 80
@@ -75,9 +74,8 @@ type Config struct {
 	TLSCA    string
 	TLSEmail string
 
-	// Traffic turns on Caddy's filtered access log (monitoring.traffic).
-	Traffic bool
-
+	// The networks are fixed (plan C decision 8): these are the constants in
+	// settings.go, not settings.
 	TunnelSubnet netip.Prefix
 	EdgeIP       netip.Addr // edge end of the tunnel
 	HomeIP       netip.Addr // home end of the tunnel
@@ -112,17 +110,13 @@ type rawConfig struct {
 		CA    string `yaml:"ca"`
 		Email string `yaml:"email"`
 	} `yaml:"tls"`
-	Monitoring struct {
-		Traffic bool `yaml:"traffic"`
-	} `yaml:"monitoring"`
-	Tunnel struct {
-		Subnet string `yaml:"subnet"`
-	} `yaml:"tunnel"`
-	Networks struct {
-		DMZ    string `yaml:"dmz"`
-		Mgmt   string `yaml:"mgmt"`
-		Agents string `yaml:"agents"`
-	} `yaml:"networks"`
+	// Traffic stats are gone (CB1): an old file's monitoring section still
+	// loads, is ignored, and the config editor drops it on the next save.
+	Monitoring any `yaml:"monitoring"`
+
+	// Removed in S3, kept only to refuse them with the reason.
+	Tunnel   any `yaml:"tunnel"`
+	Networks any `yaml:"networks"`
 }
 
 // rawAgent accepts either "container:port" or {target: ..., listen: ...}.
@@ -178,6 +172,13 @@ func Parse(data []byte) (*Config, error) {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
+	if raw.Networks != nil {
+		fail("networks: the subnets are fixed (dmz %s, mgmt %s); remove the networks section", DMZSubnet, MgmtSubnet)
+	}
+	if raw.Tunnel != nil {
+		fail("tunnel: the tunnel subnet is fixed (%s); remove the tunnel section", TunnelSubnet)
+	}
+
 	c := &Config{
 		EdgeAddress:   raw.Edge.Address,
 		SSH:           raw.Edge.SSH,
@@ -188,7 +189,6 @@ func Parse(data []byte) (*Config, error) {
 		HTTPPort:      orDefault(raw.Edge.HTTPPort, DefaultHTTPPort),
 		TLSCA:         raw.TLS.CA,
 		TLSEmail:      raw.TLS.Email,
-		Traffic:       raw.Monitoring.Traffic,
 	}
 	if c.EdgeDir == "" {
 		c.EdgeDir = DefaultEdgeDir
@@ -292,66 +292,21 @@ func Parse(data []byte) (*Config, error) {
 	}
 	sort.Slice(c.Agents, func(i, j int) bool { return c.Agents[i].Name < c.Agents[j].Name })
 
-	// subnets
-	subnet := func(key, val, def string, maxBits int) netip.Prefix {
-		if val == "" {
-			val = def
-		}
-		p, err := netip.ParsePrefix(val)
-		if err != nil || !p.Addr().Is4() {
-			fail("%s %q is not an IPv4 subnet in CIDR form", key, val)
-			return netip.Prefix{}
-		}
-		if p.Bits() > maxBits {
-			fail("%s %q is too small; use /%d or larger", key, val, maxBits)
-			return netip.Prefix{}
-		}
-		return p.Masked()
-	}
-	c.TunnelSubnet = subnet("tunnel.subnet", raw.Tunnel.Subnet, DefaultTunnelSubnet, 30)
-	c.DMZSubnet = subnet("networks.dmz", raw.Networks.DMZ, DefaultDMZSubnet, 29)
-	c.MgmtSubnet = subnet("networks.mgmt", raw.Networks.Mgmt, DefaultMgmtSubnet, 29)
-	c.AgentsSubnet = subnet("networks.agents", raw.Networks.Agents, DefaultAgentsSubnet, 29)
-
-	named := []struct {
-		name string
-		p    netip.Prefix
-	}{
-		{"tunnel.subnet", c.TunnelSubnet}, {"networks.dmz", c.DMZSubnet},
-		{"networks.mgmt", c.MgmtSubnet}, {"networks.agents", c.AgentsSubnet},
-	}
-	for i := range named {
-		for j := i + 1; j < len(named); j++ {
-			if named[i].p.IsValid() && named[j].p.IsValid() && named[i].p.Overlaps(named[j].p) {
-				fail("%s (%s) overlaps %s (%s)", named[i].name, named[i].p, named[j].name, named[j].p)
-			}
-		}
-	}
-
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 
-	// Tunnel: first two host addresses. Docker networks: .1 is Docker's own
-	// bridge gateway, so the Hearthgate gateway takes .2.
-	c.EdgeIP = c.TunnelSubnet.Addr().Next()
-	c.HomeIP = c.EdgeIP.Next()
-	c.DMZIP = c.DMZSubnet.Addr().Next().Next()
-	c.MgmtIP = c.MgmtSubnet.Addr().Next().Next()
-	// Other containers get addresses only from the upper half, so one that
-	// starts first, as after a reboot, cannot take the gateway's .2.
-	c.DMZRange = upperHalf(c.DMZSubnet)
-	c.MgmtRange = upperHalf(c.MgmtSubnet)
+	c.TunnelSubnet = netip.MustParsePrefix(TunnelSubnet)
+	c.EdgeIP = netip.MustParseAddr(TunnelEdgeIP)
+	c.HomeIP = netip.MustParseAddr(TunnelHomeIP)
+	c.DMZSubnet = netip.MustParsePrefix(DMZSubnet)
+	c.DMZIP = netip.MustParseAddr(DMZHomeIP)
+	c.DMZRange = netip.MustParsePrefix(DMZRange)
+	c.MgmtSubnet = netip.MustParsePrefix(MgmtSubnet)
+	c.MgmtIP = netip.MustParseAddr(MgmtHomeIP)
+	c.MgmtRange = netip.MustParsePrefix(MgmtRange)
+	c.AgentsSubnet = netip.MustParsePrefix(legacyAgentsSubnet)
 	return c, nil
-}
-
-// upperHalf returns the second half of an IPv4 subnet: 10.0.0.0/24 gives
-// 10.0.0.128/25.
-func upperHalf(p netip.Prefix) netip.Prefix {
-	a := p.Addr().As4()
-	n := binary.BigEndian.Uint32(a[:]) | 1<<(31-p.Bits())
-	binary.BigEndian.PutUint32(a[:], n)
-	return netip.PrefixFrom(netip.AddrFrom4(a), p.Bits()+1)
 }
 
 func orDefault(v, def int) int {

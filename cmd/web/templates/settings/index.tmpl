@@ -1,8 +1,8 @@
 {{/* Ticket P3: Settings (plan A Decisions 20 and 21, the account). Data:
-*settingsData. Certificates and subnets are P0 edits queued in P1's tray. */}}
+*settingsData. Certificates are P0 edits queued in P1's tray. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Settings</h1>
-<p class="ink2">Certificates, subnets and your account. Changes to certificates and subnets wait in the tray until you apply them.</p></div>
+<p class="ink2">Certificates and your account. Changes to certificates wait in the tray until you apply them.</p></div>
 {{- with .Msg}}
 <p class="notice ok" role="status">{{.}}</p>
 {{- end}}
@@ -29,27 +29,6 @@
 <p class="ink2 small">Rarely needed: Let's Encrypt stopped sending expiry emails in 2025, and Caddy renews by itself.</p>
 {{- template "configedit-errors" (.TLS.Errs.For "tls.email")}}
 <div class="actions"><button class="btn" type="submit">Save the certificate settings</button></div>
-</form>
-</section>
-
-<section class="card cardp" aria-labelledby="set-subnets">
-<h2 id="set-subnets" class="h2">Subnets</h2>
-<p class="ink2">Private address ranges Hearthgate uses for the tunnel and its Docker networks. Change one only if it collides with a network you already have; leave a box empty for its default.</p>
-<form method="post" action="/settings/subnets" class="fld">{{template "csrf" $}}{{template "configedit-hash" .File}}
-{{- template "configedit-errors" (.Subnets.Errs.Except "tunnel.subnet" "networks.dmz" "networks.mgmt" "networks.agents")}}
-<label for="sn-tunnel">WireGuard tunnel (default {{.Defaults.Tunnel}})</label>
-<input id="sn-tunnel" class="inp mono" type="text" name="tunnel" spellcheck="false" autocomplete="off" value="{{.Subnets.Tunnel}}">
-{{- template "configedit-errors" (.Subnets.Errs.For "tunnel.subnet")}}
-<label for="sn-dmz">DMZ network (default {{.Defaults.DMZ}})</label>
-<input id="sn-dmz" class="inp mono" type="text" name="dmz" spellcheck="false" autocomplete="off" value="{{.Subnets.DMZ}}">
-{{- template "configedit-errors" (.Subnets.Errs.For "networks.dmz")}}
-<label for="sn-mgmt">Management network (default {{.Defaults.Mgmt}})</label>
-<input id="sn-mgmt" class="inp mono" type="text" name="mgmt" spellcheck="false" autocomplete="off" value="{{.Subnets.Mgmt}}">
-{{- template "configedit-errors" (.Subnets.Errs.For "networks.mgmt")}}
-<label for="sn-agents">Agents network (default {{.Defaults.Agents}})</label>
-<input id="sn-agents" class="inp mono" type="text" name="agents" spellcheck="false" autocomplete="off" value="{{.Subnets.Agents}}">
-{{- template "configedit-errors" (.Subnets.Errs.For "networks.agents")}}
-<div class="actions"><button class="btn" type="submit">Save the subnets</button></div>
 </form>
 </section>
 {{- else if .File.Missing}}

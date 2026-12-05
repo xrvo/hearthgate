@@ -123,7 +123,7 @@ var hostileValues = []string{
 func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
 	for _, v := range hostileValues {
 		d := configDoc{
-			EdgeAddress: v, EdgeDir: v, TLSEmail: v, TLSCA: v, DMZSubnet: v,
+			EdgeAddress: v, EdgeDir: v, TLSEmail: v, TLSCA: v,
 			Publish: []docHost{{Hostname: v, Target: v}},
 			Agents:  []docAgent{{Name: v, Target: v, Listen: 9}},
 		}
@@ -138,11 +138,10 @@ func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
 			continue
 		}
 		want := map[string]any{
-			"edge":     map[string]any{"address": v, "dir": v},
-			"publish":  map[string]any{v: v},
-			"agents":   map[string]any{v: map[string]any{"target": v, "listen": 9}},
-			"tls":      map[string]any{"ca": v, "email": v},
-			"networks": map[string]any{"dmz": v},
+			"edge":    map[string]any{"address": v, "dir": v},
+			"publish": map[string]any{v: v},
+			"agents":  map[string]any{v: map[string]any{"target": v, "listen": 9}},
+			"tls":     map[string]any{"ca": v, "email": v},
 		}
 		if !reflect.DeepEqual(m, want) {
 			t.Errorf("%q came back as %#v\n%s", v, m, out)
@@ -177,10 +176,6 @@ agents:
   same: {target: x:9200, listen: 9200}
 tls:
   ca: letsencrypt
-tunnel:
-  subnet: 10.210.0.0/30
-networks:
-  dmz: 10.99.1.0/24
 `)
 	out, back, fe, err := checkDoc(docOf(cfg))
 	if err != nil || fe != nil {
@@ -198,8 +193,6 @@ agents:
     listen: 18080
   same: x:9200
   short: s:9100
-networks:
-  dmz: 10.99.1.0/24
 `
 	if string(out) != want {
 		t.Errorf("got\n%s\nwant\n%s", out, want)
@@ -212,7 +205,6 @@ networks:
 func TestConfigParseErrorsByField(t *testing.T) {
 	d := configDoc{
 		EdgeAddress: "not an address", HTTPSPort: 8080, HTTPPort: 8080, TLSEmail: "nope", TLSCA: "acme",
-		TunnelSubnet: "10.0.0.0/30", DMZSubnet: "10.0.0.0/24",
 		Publish: []docHost{{"good.example.net", "app"}, {"bad_host", "app:80"}, {"Dup.example.net", "a:1"}, {"dup.example.net", "a:1"}},
 		Agents:  []docAgent{{Name: "Bad", Target: "x:1"}, {Name: "web", Target: "x:80"}},
 	}
@@ -226,7 +218,7 @@ func TestConfigParseErrorsByField(t *testing.T) {
 	}
 	d.Publish = d.Publish[:2]
 	_, _, fe, _ = checkDoc(d)
-	for _, key := range []string{"edge.address", "edge.https_port", "tls.email", "tls.ca", "tunnel.subnet",
+	for _, key := range []string{"edge.address", "edge.https_port", "tls.email", "tls.ca",
 		"publish.good.example.net", "publish.bad_host", "agents.Bad", "agents.web"} {
 		if !fe.Has(key) {
 			t.Errorf("no problem for %s in %v", key, fe)
@@ -575,5 +567,25 @@ publish:
 `
 	if string(out) != want {
 		t.Errorf("got\n%s\nwant\n%s", out, want)
+	}
+}
+
+// Plan C decision 8: the subnets are fixed. A file with networks: can't be
+// adopted and the page says why; the editor never writes or shows them.
+func TestConfigRefusesNetworks(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	c.adopt()
+	bad := c.readConfig() + "networks:\n  dmz: 10.99.1.0/24\n"
+	c.writeConfig(bad)
+	body := c.page()
+	if !strings.Contains(body, "the subnets are fixed") || strings.Contains(body, `action="/config/adopt"`) {
+		t.Errorf("a file with networks:\n%s", body)
+	}
+	wantStatus(t, c.post("/config/adopt", url.Values{configHashField: {hashOf([]byte(bad))}}), http.StatusUnprocessableEntity)
+	out, _, _, _ := checkDoc(docOf(parseOK(t, configTestDoc)))
+	for _, key := range []string{"networks", "tunnel", "subnet"} {
+		if strings.Contains(string(out), key) {
+			t.Errorf("the editor writes %s:\n%s", key, out)
+		}
 	}
 }

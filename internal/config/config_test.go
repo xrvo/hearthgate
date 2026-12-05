@@ -94,11 +94,11 @@ func TestParseRejects(t *testing.T) {
 		"reserved port":      {minimal + "agents: {web: agent:80}\n", "reserved for HTTP"},
 		"duplicate port":     {minimal + "agents: {a: one:7000, b: two:7000}\n", "already used by agent"},
 		"bad agent field":    {minimal + "agents: {a: {target: one:7000, port: 1}}\n", "unknown agent field"},
-		"traffic not a bool": {minimal + "monitoring: {traffic: maybe}\n", `expected true or false here, found "maybe"`},
 		"bad ca":             {minimal + "tls: {ca: zerossl}\n", "tls.ca"},
-		"overlap":            {minimal + "networks: {dmz: 10.210.0.0/24}\n", "overlaps"},
-		"tunnel too small":   {minimal + "tunnel: {subnet: 10.9.9.0/31}\n", "too small"},
-		"ipv6 subnet":        {minimal + "tunnel: {subnet: 'fd00::/64'}\n", "not an IPv4 subnet"},
+		"networks":           {minimal + "networks: {dmz: 10.99.1.0/24}\n", "networks: the subnets are fixed (dmz 10.210.1.0/24, mgmt 10.210.2.0/24)"},
+		"empty networks":     {minimal + "networks: {}\n", "the subnets are fixed"},
+		"tunnel":             {minimal + "tunnel: {subnet: 10.9.9.0/30}\n", "tunnel: the tunnel subnet is fixed (10.210.0.0/30)"},
+		"misspelled network": {minimal + "network: {dmz: 10.99.1.0/24}\n", `unknown setting "network"`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -125,23 +125,24 @@ func TestParseReportsAllErrors(t *testing.T) {
 	}
 }
 
-// Docker hands out addresses to other containers only from the range, so the
-// gateway's own address must always sit outside it, for any allowed subnet.
-func TestRangeLeavesGatewayFree(t *testing.T) {
-	for _, tc := range []struct{ subnet, want string }{
-		{"10.99.1.0/24", "10.99.1.128/25"},
-		{"10.99.1.8/29", "10.99.1.12/30"},
-		{"172.20.0.0/16", "172.20.128.0/17"},
+// Plan C decision 8: the networks are fixed, and Config carries the fixed
+// addresses (networks: and tunnel: are refused).
+func TestParseFixedNetworks(t *testing.T) {
+	c, err := Parse([]byte(minimal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []struct{ got, want string }{
+		{c.TunnelSubnet.String(), TunnelSubnet}, {c.EdgeIP.String(), TunnelEdgeIP}, {c.HomeIP.String(), TunnelHomeIP},
+		{c.DMZSubnet.String(), DMZSubnet}, {c.DMZRange.String(), DMZRange}, {c.DMZIP.String(), DMZHomeIP},
+		{c.MgmtSubnet.String(), MgmtSubnet}, {c.MgmtRange.String(), MgmtRange}, {c.MgmtIP.String(), MgmtHomeIP},
 	} {
-		c, err := Parse([]byte(minimal + "networks: {dmz: " + tc.subnet + "}\n"))
-		if err != nil {
-			t.Fatal(err)
+		if f.got != f.want {
+			t.Errorf("got %s, want %s", f.got, f.want)
 		}
-		if got := c.DMZRange.String(); got != tc.want {
-			t.Errorf("%s: range = %s, want %s", tc.subnet, got, tc.want)
-		}
-		if !c.DMZSubnet.Contains(c.DMZRange.Addr()) || c.DMZRange.Contains(c.DMZIP) {
-			t.Errorf("%s: range %s must be inside the subnet and leave %s free", tc.subnet, c.DMZRange, c.DMZIP)
-		}
+	}
+	// An old file's monitoring section still loads (traffic stats are gone).
+	if _, err := Parse([]byte(minimal + "monitoring: {traffic: true}\n")); err != nil {
+		t.Errorf("monitoring.traffic: %v", err)
 	}
 }

@@ -84,13 +84,7 @@ func (p *Project) WriteConfig(content []byte) error {
 	if p.ConfigPath == "" {
 		return p.WriteGenerated(ConfigName, content, 0o644)
 	}
-	if err := os.WriteFile(p.ConfigPath, content, 0o644); err != nil {
-		return err
-	}
-	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
-		os.Lchown(p.ConfigPath, uid, gid)
-	}
-	return nil
+	return os.WriteFile(p.ConfigPath, content, 0o644)
 }
 
 // SettleConfig puts hearthgate.yml in its place before ctl runs a command.
@@ -212,9 +206,6 @@ func (p *Project) linkConfig() error {
 	if err := os.Rename(tmp, top); err != nil {
 		os.Remove(tmp)
 		return err
-	}
-	if uid, gid, ok := DirOwner(p.Dir); ok && uid != 0 && os.Geteuid() == 0 {
-		os.Lchown(top, uid, gid)
 	}
 	return nil
 }

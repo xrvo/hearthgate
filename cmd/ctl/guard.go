@@ -56,35 +56,14 @@ func networkNotes(changes []change) []string {
 		}
 		return false
 	}
-	// A range line added next to an unchanged subnet comes from an upgrade
-	// to a release that sets the range; on a first run both are added.
-	changed := func(c change, name string) bool {
-		subnet, rng := "HEARTHGATE_"+name+"_SUBNET=", "HEARTHGATE_"+name+"_RANGE="
-		return has(c, "-", subnet) || has(c, "-", rng) || (has(c, "+", rng) && !has(c, "+", subnet))
-	}
-	var home []string
+	// CB2: the home networks are fixed (no .env); only the edge's can change.
 	edge := false
 	for _, c := range changes {
-		switch c.path {
-		case render.EnvFile:
-			if changed(c, "DMZ") {
-				home = append(home, "hearthgate-dmz")
-			}
-			if changed(c, "MGMT") {
-				home = append(home, "hearthgate-mgmt")
-			}
-		case render.EdgeDir + "docker-compose.yml":
+		if c.path == render.EdgeDir+"docker-compose.yml" {
 			edge = has(c, "-", "subnet:")
 		}
 	}
 	var out []string
-	if len(home) > 0 {
-		out = append(out, fmt.Sprintf(`Note: this changes the addresses of %s at home. Docker cannot replace a network
-while containers are attached to it, so `+"`docker compose up -d`"+` alone will fail. After applying:
-  1. stop the apps and hubs that joined the network
-  2. docker compose down && docker compose up -d
-  3. start the apps and hubs again`, strings.Join(home, " and ")))
-	}
 	if edge {
 		out = append(out, `Note: this changes the subnet of hearthgate-agents on the edge. Docker cannot replace
 a network while containers are attached to it. Stop the agent containers on the VPS first,

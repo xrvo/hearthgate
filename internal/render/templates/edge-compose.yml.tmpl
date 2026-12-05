@@ -15,11 +15,6 @@ services:
     cap_add: [NET_ADMIN]
     sysctls:
       net.ipv4.ip_forward: "0"
-    environment:
-      # Run as the owner of these files, which the install writes to .env, so
-      # the image finds nothing to take ownership of on its read-only mount.
-      PUID: "${HEARTHGATE_PUID:-1000}"
-      PGID: "${HEARTHGATE_PGID:-1000}"
     labels:
       io.hearthgate.config-hash: "{{.EdgeHash}}"
     volumes:

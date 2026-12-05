@@ -228,7 +228,7 @@ func TestWizardManualPath(t *testing.T) {
 	p := w.page("?step=install&how=manual")
 	for _, want := range []string{
 		"mkdir -p ~/hearthgate", "tar -xzf hearthgate-edge.tar.gz -C ~/hearthgate", "chmod 600 tunnel/wg0.conf",
-		"HEARTHGATE_PUID=$(id -u)", "docker compose up -d --remove-orphans", `href="/edge/bundle"`, "tunnel/wg0.conf",
+		"docker compose up -d --remove-orphans", `href="/edge/bundle"`, "tunnel/wg0.conf",
 		"Hearthgate never connects to the VPS", "Watching for the edge", "waiting for the first probe from home",
 	} {
 		if !strings.Contains(p, want) {
@@ -236,7 +236,7 @@ func TestWizardManualPath(t *testing.T) {
 		}
 	}
 	// There is no "I've installed it" button, and no SSH form.
-	for _, not := range []string{"I’ve installed it", "I've installed it", "I’ve copied", "Test connection", "ssh/test"} {
+	for _, not := range []string{"I’ve installed it", "I've installed it", "I’ve copied", "Test connection", "ssh/test", "PUID", ".env"} {
 		if strings.Contains(p, not) {
 			t.Errorf("the manual path shows %q", not)
 		}

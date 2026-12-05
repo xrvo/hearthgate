@@ -57,11 +57,6 @@ type configDoc struct {
 
 	TLSCA    string
 	TLSEmail string
-
-	TunnelSubnet string
-	DMZSubnet    string
-	MgmtSubnet   string
-	AgentsSubnet string
 }
 
 // docHost is one published hostname: publish.<Hostname>: <Target>.
@@ -80,8 +75,6 @@ func docOf(c *config.Config) configDoc {
 		EdgeAddress: c.EdgeAddress, SSH: c.SSH, SSHPort: c.SSHPort, EdgeDir: c.EdgeDir,
 		WireGuardPort: c.WireGuardPort, HTTPSPort: c.HTTPSPort, HTTPPort: c.HTTPPort,
 		TLSCA: c.TLSCA, TLSEmail: c.TLSEmail,
-		TunnelSubnet: c.TunnelSubnet.String(), DMZSubnet: c.DMZSubnet.String(),
-		MgmtSubnet: c.MgmtSubnet.String(), AgentsSubnet: c.AgentsSubnet.String(),
 	}
 	for _, p := range c.Publish {
 		d.Publish = append(d.Publish, docHost{p.Hostname, p.Target.String()})
@@ -184,7 +177,6 @@ func parseErrors(err error) fieldErrors {
 var configKeys = []string{
 	"edge.address", "edge.ssh", "edge.ssh_port", "edge.dir", "edge.wireguard_port",
 	"edge.https_port", "edge.http_port", "tls.ca", "tls.email",
-	"tunnel.subnet", "networks.dmz", "networks.mgmt", "networks.agents",
 	"publish", "agents",
 }
 
@@ -284,10 +276,6 @@ func checkDoc(d configDoc) (out []byte, cfg *config.Config, fe fieldErrors, err 
 	text("edge.dir", d.EdgeDir)
 	text("tls.ca", d.TLSCA)
 	text("tls.email", d.TLSEmail)
-	text("tunnel.subnet", d.TunnelSubnet)
-	text("networks.dmz", d.DMZSubnet)
-	text("networks.mgmt", d.MgmtSubnet)
-	text("networks.agents", d.AgentsSubnet)
 	seen := map[string]bool{}
 	for _, p := range d.Publish {
 		key := "publish." + p.Hostname
@@ -405,23 +393,6 @@ func docTree(d configDoc) *yaml.Node {
 	}
 	if len(tls.Content) > 0 {
 		yadd(top, "tls", tls)
-	}
-	subnet := func(m *yaml.Node, key, v, def string) {
-		if v != "" && v != def {
-			yadd(m, key, ystr(v))
-		}
-	}
-	tunnel := ymap()
-	subnet(tunnel, "subnet", d.TunnelSubnet, config.DefaultTunnelSubnet)
-	if len(tunnel.Content) > 0 {
-		yadd(top, "tunnel", tunnel)
-	}
-	nets := ymap()
-	subnet(nets, "dmz", d.DMZSubnet, config.DefaultDMZSubnet)
-	subnet(nets, "mgmt", d.MgmtSubnet, config.DefaultMgmtSubnet)
-	subnet(nets, "agents", d.AgentsSubnet, config.DefaultAgentsSubnet)
-	if len(nets.Content) > 0 {
-		yadd(top, "networks", nets)
 	}
 	return top
 }

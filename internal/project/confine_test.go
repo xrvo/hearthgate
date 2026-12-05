@@ -79,10 +79,10 @@ func TestWriteStaysInGenerated(t *testing.T) {
 		p, files := renderTestFiles(t)
 		target := filepath.Join(t.TempDir(), "env")
 		symlink(t, target, filepath.Join(p.Dir, ".env"))
-		if err := p.Write(files); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Errorf("Write with .env a link: %v", err)
+		if err := p.Write(files); err != nil {
+			t.Fatal(err)
 		}
-		mustNotExist(t, target, "ctl wrote .env through a link")
+		mustNotExist(t, target, "a .env was written (CB2: there is none)")
 	})
 	t.Run("generated itself a link", func(t *testing.T) {
 		p, files := renderTestFiles(t)
@@ -101,7 +101,7 @@ func TestWriteStaysInGenerated(t *testing.T) {
 		p, _ := renderTestFiles(t)
 		files := render.Files{"compose.override.yaml": {Content: []byte("x"), Mode: 0o644}}
 		if err := p.Write(files); err == nil {
-			t.Error("Write wrote a top-level file other than .env")
+			t.Error("Write wrote a top-level file")
 		}
 		mustNotExist(t, filepath.Join(p.Dir, "compose.override.yaml"), "a write left generated/")
 	})

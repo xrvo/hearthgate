@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -365,7 +364,7 @@ func TestProgressStripOnEveryPage(t *testing.T) {
 			p(project.Event{Kind: project.EventLog, Step: "one", Text: `<script>alert(1)</script>`, Edge: true})
 			close(logged)
 			<-release
-			return opResult{Text: "All good.", Next: envCommands}, nil
+			return opResult{Text: "All good.", Next: []string{"docker compose pull", "docker compose up -d"}}, nil
 		}})
 	<-logged
 
@@ -401,7 +400,7 @@ func TestProgressStripOnEveryPage(t *testing.T) {
 		t.Error("a page still refreshes itself after the operation ended")
 	}
 	for _, want := range []string{`<h2 id="op-title">Tested things</h2>`, `<p class="op-result">All good.</p>`,
-		`<p class="op-next">Run <code>docker compose run --rm ctl apply</code>, then <code>docker compose up -d</code>.</p>`,
+		`<p class="op-next">Run <code>docker compose pull</code>, then <code>docker compose up -d</code>.</p>`,
 		`<input type="hidden" name="back" value="/password">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("after: no %s in\n%s", want, body)
@@ -505,9 +504,6 @@ func TestTrayAndReview(t *testing.T) {
 	// Without P0's list, the tray counts files.
 	o.pending.set(opsTestConfig + "  exporter: node-exporter:9100\n")
 	n := len(pd.changes)
-	if pd.envDiffers {
-		n++
-	}
 	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, plural(n, "file")+" not applied") {
 		t.Errorf("tray without edits, want %d files:\n%s", n, body)
 	}
@@ -631,45 +627,36 @@ func TestApplyPushFailure(t *testing.T) {
 	}
 }
 
-// spikes/S3.md: the UI never writes .env; when the .env it renders differs,
-// Apply says to run ctl apply, then docker compose up -d.
-func TestApplyNeverWritesEnv(t *testing.T) {
+// Plan C decision 12: there is no .env. A leftover one in the project is
+// neither read nor written, and Review and Apply never mention it.
+func TestApplyIgnoresEnv(t *testing.T) {
 	o := newOpsHarness(t)
-	for i, env := range []string{"HEARTHGATE_PUID=4242\n", ""} {
-		path := filepath.Join(o.dir, ".env")
-		if env == "" {
-			os.Remove(path)
-		} else if err := os.WriteFile(path, []byte(env), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		o.pending.set(addHost(opsTestConfig, fmt.Sprintf("wiki%d.example.net: bookstack:80", i)))
-		if body := o.get("/review", o.token).Body.String(); !strings.Contains(body,
-			"Run <code>docker compose run --rm ctl apply</code>, then <code>docker compose up -d</code>.") {
-			t.Errorf("review doesn't send the user to ctl:\n%s", body)
-		}
-		o.apply()
-		if got := o.read(".env"); got != env {
-			t.Errorf(".env became %q, was %q", got, env)
-		}
-		r := o.run()
-		wantStrings(t, "next", r.Result.Next, envCommands)
-		if body := o.get("/password", o.token).Body.String(); !strings.Contains(body,
-			"Run <code>docker compose run --rm ctl apply</code>, then <code>docker compose up -d</code>.") {
-			t.Errorf("Apply's result doesn't send the user to ctl:\n%s", body)
-		}
+	const env = "HEARTHGATE_PUID=4242\n"
+	if err := os.WriteFile(filepath.Join(o.dir, ".env"), []byte(env), 0o644); err != nil {
+		t.Fatal(err)
 	}
-
-	// Only .env differs: nothing for the UI to write, and it says so.
+	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80"))
+	if body := o.get("/review", o.token).Body.String(); strings.Contains(body, ".env") || strings.Contains(body, "ctl apply") {
+		t.Errorf("review mentions .env:\n%s", body)
+	}
+	o.apply()
+	r := o.run()
+	if len(r.Result.Next) != 0 || strings.Contains(r.Result.Text, ".env") {
+		t.Errorf("Apply advises about .env: %+v", r.Result)
+	}
+	if got := o.read(".env"); got != env {
+		t.Errorf(".env became %q", got)
+	}
 	pd, _ := o.s.ops.compute()
-	if len(pd.changes) != 0 || !pd.envDiffers {
-		t.Fatalf("pending: %v %v", pd.changes, pd.envDiffers)
+	if len(pd.changes) != 0 {
+		t.Fatalf("pending after Apply: %v", pd.changes)
+	}
+	if _, ok := pd.files[".env"]; ok {
+		t.Error("a .env is rendered")
 	}
 	w := o.request("POST", "/apply", o.token, url.Values{csrfField: {o.csrf(o.token)}, "hash": {pd.hash}})
-	if !strings.Contains(w.Body.String(), "Run `docker compose run --rm ctl apply`, then `docker compose up -d`.") {
-		t.Errorf("only .env differs:\n%s", w.Body)
-	}
-	if o.read(".env") != "" {
-		t.Error(".env written")
+	if strings.Contains(w.Body.String(), ".env") || strings.Contains(w.Body.String(), "ctl apply") {
+		t.Errorf("nothing to apply mentions .env:\n%s", w.Body)
 	}
 }
 

@@ -43,7 +43,6 @@ type KeySource struct {
 // web UI share. stderr receives ssh's own messages; with nil, the operations
 // below report them as edge log events. Callers Close it.
 func (p *Project) Client(cfg *config.Config, keys KeySource, stderr io.Writer) *remote.Client {
-	owner, _, _ := DirOwner(p.Dir)
 	return &remote.Client{
 		Target:     cfg.SSH,
 		Port:       cfg.SSHPort,
@@ -52,7 +51,6 @@ func (p *Project) Client(cfg *config.Config, keys KeySource, stderr io.Writer) *
 		KeyDir:     keys.KeyDir,
 		KeyDirName: keys.KeyDirName,
 		AgentSock:  keys.AgentSock,
-		Owner:      owner,
 		Stderr:     stderr,
 	}
 }

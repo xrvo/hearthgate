@@ -6,8 +6,6 @@ import (
 	"io"
 	"os"
 	"strings"
-
-	"github.com/xrvo/hearthgate/internal/render"
 )
 
 // This file holds how ctl talks: colour, the summary before a diff, and the
@@ -81,28 +79,22 @@ func plural(n int, word string) string {
 // summarize says, before the diff, which side each change lands on and what
 // applying it interrupts.
 func (a *app) summarize(changes []change) {
-	edge, home, env := 0, 0, 0
+	edge, home := 0, 0 // CB2: no .env
 	for _, c := range changes {
-		switch {
-		case strings.HasPrefix(c.path, "generated/edge/"):
+		if strings.HasPrefix(c.path, "generated/edge/") {
 			edge++
-		case c.path == render.EnvFile || strings.HasSuffix(c.path, "/"+render.EnvFile):
-			env++
-		default:
+		} else {
 			home++
 		}
 	}
-	if gen := len(changes) - env; gen > 0 {
-		fmt.Fprintf(a.out, "This changes %s:\n", plural(gen, "generated file"))
+	if len(changes) > 0 {
+		fmt.Fprintf(a.out, "This changes %s:\n", plural(len(changes), "generated file"))
 	}
 	if edge > 0 {
 		fmt.Fprintf(a.out, "  edge  %s. The edge restarts when it receives them, and open connections drop for a moment.\n", plural(edge, "file"))
 	}
 	if home > 0 {
 		fmt.Fprintf(a.out, "  home  %s. Home reloads them by itself within a few seconds.\n", plural(home, "file"))
-	}
-	if env > 0 {
-		fmt.Fprintf(a.out, "  .env  changed, and compose reads it only on %s. Home does not reload it by itself.\n", cmdUp)
 	}
 }
 

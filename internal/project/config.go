@@ -18,7 +18,7 @@ import (
 // from its mounted project directory. Its file access is in paths.go and
 // confine.go.
 type Project struct {
-	// Dir is the project directory, holding generated/ and .env.
+	// Dir is the project directory, holding generated/.
 	Dir string
 	// ConfigPath is a hearthgate.yml named with ctl's -config, read and
 	// written as given. Empty means generated/hearthgate.yml, behind the

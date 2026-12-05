@@ -8,15 +8,9 @@
 // installs the edge files when they changed, waits for the tunnel and runs
 // the checks; without SSH it runs the checks when only home changed, and
 // otherwise marks the edge files and points to them.
-//
-// The UI never writes .env: its project mount is read-only, and a
-// UI-written .env could merge a UI-written compose file (spikes/S3.md). When
-// the .env hearthgate.yml renders differs from /work/.env, Review and Apply
-// say to run `ctl apply`, then `docker compose up -d`.
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,13 +36,6 @@ func init() {
 	addRoute("GET", "/review", (*server).reviewPage)
 	addRoute("POST", "/apply", (*server).applyChanges)
 }
-
-// envAdvice is what Review and Apply say when the rendered .env differs
-// from the project's: only ctl writes .env (spikes/S3.md).
-const envAdvice = "Run `docker compose run --rm ctl apply`, then `docker compose up -d`"
-
-// The commands in envAdvice, as Apply lists them.
-var envCommands = []string{"docker compose run --rm ctl apply", "docker compose up -d"}
 
 // PendingSource is how operations learn what is pending. P0 (config editing)
 // provides one by setting newPendingSource from its init(); until then the
@@ -110,11 +97,8 @@ type pending struct {
 	cfg     *config.Config
 	st      *state.State
 	edits   []PendingEdit
-	files   render.Files    // the generated files, without .env
+	files   render.Files    // the generated files
 	changes project.Changes // of files, against the disk
-	// envDiffers: the .env cfg renders differs from the project's .env (or
-	// there is none). Only ctl can write it.
-	envDiffers bool
 	// hash names everything Apply would write, so Apply writes what Review
 	// showed and nothing newer.
 	hash string
@@ -138,27 +122,16 @@ func (o *opsState) compute() (*pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	all, err := p.Render(cfg, st)
+	files, err := p.Render(cfg, st)
 	if err != nil {
 		return nil, err
-	}
-	files := render.Files{}
-	for path, f := range all {
-		if path != render.EnvFile {
-			files[path] = f
-		}
 	}
 	changes, err := p.Pending(files)
 	if err != nil {
 		return nil, err
 	}
-	env, err := os.ReadFile(filepath.Join(o.s.dir, render.EnvFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	envDiffers := !bytes.Equal(env, all[render.EnvFile].Content)
 	edits := o.pending.Edits()
-	if len(edits) > 0 && len(changes) == 0 && !envDiffers {
+	if len(edits) > 0 && len(changes) == 0 {
 		// The files already match cfg (an edit that renders nothing, or ctl
 		// applied it): the edits up to cfg are in effect.
 		o.pending.Applied(cfg)
@@ -166,8 +139,7 @@ func (o *opsState) compute() (*pending, error) {
 	}
 	return &pending{
 		cfg: cfg, st: st, edits: edits, files: files, changes: changes,
-		envDiffers: envDiffers,
-		hash:       files.Hash(),
+		hash: files.Hash(),
 	}, nil
 }
 
@@ -180,8 +152,7 @@ type trayView struct {
 }
 
 // tray counts what is pending: the saved edits when P0 lists them, else the
-// files to write, plus .env when only ctl can bring it up to date. It is
-// empty when nothing is pending or nothing can be worked out (Review says
+// files to write. It is empty when nothing is pending or nothing can be worked out (Review says
 // why).
 func (o *opsState) tray() trayView {
 	pd, err := o.compute()
@@ -191,9 +162,6 @@ func (o *opsState) tray() trayView {
 	n, word := len(pd.edits), "change"
 	if n == 0 {
 		n, word = len(pd.changes), "file"
-		if pd.envDiffers {
-			n++
-		}
 	}
 	if n == 0 {
 		return trayView{}
@@ -215,7 +183,6 @@ type reviewData struct {
 	Err        string
 	Edits      []PendingEdit
 	Home, Edge []fileChange
-	EnvDiffers bool
 	SSH        bool
 	Busy       bool // an operation runs: Apply waits
 	Moved      bool // Apply refused: the changes moved since the page was shown
@@ -240,7 +207,7 @@ func (s *server) reviewPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		d.Err = reviewError(err)
 	} else {
-		d.Edits, d.EnvDiffers, d.SSH, d.Hash = pd.edits, pd.envDiffers, pd.cfg.SSH != "", pd.hash
+		d.Edits, d.SSH, d.Hash = pd.edits, pd.cfg.SSH != "", pd.hash
 		for _, c := range pd.changes {
 			fc := fileChange{Path: c.Path}
 			for _, l := range c.Lines {
@@ -289,11 +256,7 @@ func (s *server) applyChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(pd.changes) == 0 {
-		text := "The generated files already match hearthgate.yml."
-		if pd.envDiffers {
-			text += " " + envAdvice + "."
-		}
-		s.message(w, r, http.StatusOK, "Nothing to apply", text)
+		s.message(w, r, http.StatusOK, "Nothing to apply", "The generated files already match hearthgate.yml.")
 		return
 	}
 	if _, err := s.ops.start(s.ops.applySpec(pd)); err != nil {
@@ -427,9 +390,6 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					o.s.kickAfterApply(pushed)
 				}
 			}()
-			if pd.envDiffers {
-				res.Next = envCommands
-			}
 			proj := o.project()
 			if edge && pd.cfg.SSH != "" {
 				o.setPushPending(pd.files) // before the edge files change: see edgeNeedsFiles
@@ -495,9 +455,6 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					res.FailTitle = "Applied " + what + ", but " + plural(n, "check") + " failed"
 					res.Text = "Fix the first failure and check again: later failures often follow from it."
 				}
-			}
-			if pd.envDiffers {
-				res.Text = strings.TrimSpace(res.Text + " The project's .env needs updating too, which only ctl does.")
 			}
 			return res, nil
 		},
