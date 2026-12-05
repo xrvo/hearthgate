@@ -221,33 +221,18 @@ func TestSSHCancelSticksWhileTheTestRuns(t *testing.T) {
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
 }
 
-// Rotating writes every generated file, so it waits for changes the user has
-// not reviewed.
-func TestRotateRefusedWhileChangesArePending(t *testing.T) {
+// Key rotation was removed (plan C decision 12): the route is gone, the keys
+// stay, and the Edge page offers nothing of it.
+func TestNoKeyRotation(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	cfgPath := filepath.Join(e.dir, "generated", "hearthgate.yml")
-	orig, _ := os.ReadFile(cfgPath)
-	edited := strings.Replace(string(orig), "  photos.example.net: immich-server:2283\n", "  photos.example.net: immich-server:2283\n  notes.example.net: notes:8080\n", 1)
-	if edited == string(orig) {
-		t.Fatal("test config not edited")
-	}
-	os.WriteFile(cfgPath, []byte(edited), 0o644)
 	before := e.savedState()
-
-	w := e.post("/edge/rotate", url.Values{"confirm": {"rotate"}})
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Review and apply") {
-		t.Fatalf("rotate: %d\n%s", w.Code, w.Body)
+	if w := e.post("/edge/rotate", url.Values{"confirm": {"rotate"}}); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /edge/rotate: %d\n%s", w.Code, w.Body)
 	}
 	if after := e.savedState(); *after != *before {
-		t.Error("the keys were rotated")
+		t.Error("the keys changed")
 	}
-	if got := e.readFile("generated/edge/proxy/nginx.conf"); strings.Contains(got, "notes.example.net") {
-		t.Error("the unreviewed edit was written")
-	}
-
-	// With the edit gone, rotating works.
-	os.WriteFile(cfgPath, orig, 0o644)
-	if r := e.postOp("/edge/rotate", url.Values{"confirm": {"rotate"}}); !r.OK {
-		t.Fatalf("rotate: %+v", r.Result)
+	if body := e.page(""); strings.Contains(body, "/edge/rotate") || strings.Contains(body, "Rotat") {
+		t.Error("the Edge page still offers key rotation")
 	}
 }

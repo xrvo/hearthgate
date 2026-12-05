@@ -553,9 +553,9 @@ func postForm(form url.Values) *http.Request {
 	return r
 }
 
-// monitoring.traffic is written only when on, and adopting or saving a file
-// that has it on keeps it.
-func TestConfigKeepsMonitoringTraffic(t *testing.T) {
+// Traffic stats were removed (plan C decision 12): a file that still has
+// monitoring.traffic loads, and saving it from the editor drops the key.
+func TestConfigDropsMonitoringTraffic(t *testing.T) {
 	const withTraffic = `# written by hand
 edge:
   address: 198.51.100.7
@@ -564,7 +564,7 @@ publish:
 monitoring:
   traffic: true
 `
-	out, back, fe, err := checkDoc(docOf(parseOK(t, withTraffic)))
+	out, _, fe, err := checkDoc(docOf(parseOK(t, withTraffic)))
 	if err != nil || fe != nil {
 		t.Fatal(fe, err)
 	}
@@ -572,25 +572,8 @@ monitoring:
   address: 198.51.100.7
 publish:
   photos.example.net: immich-server:2283
-monitoring:
-  traffic: true
 `
-	if string(out) != want || !back.Traffic {
+	if string(out) != want {
 		t.Errorf("got\n%s\nwant\n%s", out, want)
-	}
-	// Off is the default and is left out.
-	off, _, _, _ := checkDoc(docOf(parseOK(t, strings.Replace(withTraffic, "traffic: true", "traffic: false", 1))))
-	if strings.Contains(string(off), "monitoring") {
-		t.Errorf("off was written:\n%s", off)
-	}
-
-	c := newConfigHarness(t, withTraffic)
-	c.adopt()
-	if doc := c.readConfig(); !strings.Contains(doc, "monitoring:\n  traffic: true\n") || !parseOK(t, doc).Traffic {
-		t.Errorf("adopting dropped it:\n%s", doc)
-	}
-	wantRedirect(t, c.post("/config/tls", url.Values{configHashField: {c.hash()}, "ca": {"internal"}, "email": {"me@example.net"}}), "/config?msg=saved")
-	if doc := c.readConfig(); !strings.Contains(doc, "monitoring:\n  traffic: true\n") || !parseOK(t, doc).Traffic {
-		t.Errorf("saving dropped it:\n%s", doc)
 	}
 }

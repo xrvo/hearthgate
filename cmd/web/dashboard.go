@@ -1,8 +1,7 @@
 // Ticket P5: the Dashboard (plan B step 6, Decisions B10, B11). GET / shows
-// the status sentence, the map, availability with its strip, tiles for
-// requests, round trip, server errors and data out, the hostname table, the
-// requests chart and recent activity. One range control (24 h / 7 d / 30 d,
-// ?range=) scopes everything below it.
+// the status sentence, the map, availability with its strip, the round-trip
+// tile, the hostname table and recent activity. One range control (24 h /
+// 7 d / 30 d, ?range=) scopes everything below it.
 //
 // The page is live (L1): the status, the map and the body are regions of the
 // "dashboard" view, rendered from the same templates as the page. Without JS
@@ -11,7 +10,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"html/template"
 	"math"
 	"net/http"
@@ -38,7 +36,7 @@ func init() {
 }
 
 // dashStore are the changes that move the whole dashboard.
-const dashStore = monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge | monitor.ChangeTraffic
+const dashStore = monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge
 
 func dashboardView() view.View[*server] {
 	region := func(id string, on view.Topic, part string, data func(*server, view.Input) any) view.Region[*server] {
@@ -104,10 +102,8 @@ type dashBodyData struct {
 	Range      rangeSpec
 	Hero       dashHero
 	Tiles      []dashTile
-	TrafficOn  bool
 	Hosts      []dashHost
 	NoHosts    bool
-	Traffic    dashTraffic
 	Events     []dashEvent
 	HostsTitle string
 }
@@ -119,9 +115,8 @@ type dashHero struct {
 }
 
 type dashTile struct {
-	Label, Value, Sub, Delta string
-	Spark                    template.HTML
-	Off                      bool
+	Label, Value, Sub string
+	Spark             template.HTML
 }
 
 type dashHost struct {
@@ -129,20 +124,11 @@ type dashHost struct {
 	State              monitor.MapStatus
 	Short              string
 	HasData            bool
-	Strip, RTT, Req    template.HTML
+	Strip, RTT         template.HTML
 	AvailTxt, RTTTxt   string
-	ReqTxt             string
 	CertTxt            string
 	CertWarn           bool
 }
-
-type dashTraffic struct {
-	Sub   string
-	Chart template.HTML
-	Table []dashTrafficRow
-}
-
-type dashTrafficRow struct{ When, Req, Err, Bytes string }
 
 func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	rg := parseRange(r.URL.Query().Get("range"))
@@ -173,7 +159,6 @@ func (s *server) hostHref(h string) string { return "/hostname?name=" + url.Quer
 func (s *server) dashMap(cfg *config.Config) monitor.MapState {
 	return monitor.NewMapState(s.reader(), monitor.MapInput{
 		Config: cfg, Settings: s.monitorSettings(), Now: s.now(),
-		Traffic:      cfg != nil && monitoringTraffic(cfg),
 		HostnameHref: s.hostHref,
 	})
 }
@@ -223,7 +208,6 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 	r := s.reader()
 	w := newWindow(r, rg, now)
 	d := dashBodyData{Range: rg, NoHosts: cfg == nil || len(cfg.Publish) == 0}
-	d.TrafficOn = cfg != nil && monitoringTraffic(cfg)
 	d.HostsTitle = rg.Label
 
 	var hosts []string
@@ -254,7 +238,6 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 	if rttAll == nil {
 		rttAll = w.pts(monitor.MetricTLS, "")
 	}
-	req, errs, bytes := w.pts(monitor.MetricRequests, ""), w.pts(monitor.MetricRequests5xx, ""), w.pts(monitor.MetricBytesOut, "")
 
 	// Availability, the one large figure.
 	d.Hero.Strip = strip("Reachable through the edge, last "+rg.Label, rg, availAll, chart.Size{Width: 600, Height: 36})
@@ -264,31 +247,9 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 		d.Hero.Value = "–"
 	}
 	d.Hero.Sub = plural(len(hosts), "hostname") + ", probed from home through the edge"
-
+	// The tile: round trip.
 	// Tiles.
 	step := rg.Step
-	reqSum, reqOK := total(req)
-	errSum, _ := total(errs)
-	byteSum, _ := total(bytes)
-	off := func(label string) dashTile { return dashTile{Label: label, Off: true} }
-	var tiles []dashTile
-	if d.TrafficOn {
-		t := dashTile{Label: "Requests", Value: compact(reqSum), Sub: "in the last " + rg.Label,
-			Spark: spark("Requests", chart.UnitCount, step, req)}
-		if !reqOK {
-			t.Value, t.Sub = "–", "no requests counted yet"
-		} else if prev, ok := s.prevRequests(w); ok && prev > 0 {
-			ch := (reqSum/prev - 1) * 100
-			arrow := "▲ "
-			if ch < 0 {
-				arrow, ch = "▼ ", -ch
-			}
-			t.Delta = arrow + formatPct0(ch) + " on the " + rg.Prev
-		}
-		tiles = append(tiles, t)
-	} else {
-		tiles = append(tiles, off("Requests"))
-	}
 	rt := dashTile{Label: "Round trip through the edge", Value: "–", Sub: "no probes in this range yet",
 		Spark: spark("Round trip", chart.UnitSeconds, step, rttAll)}
 	p95All := maxCombine(p95s)
@@ -303,19 +264,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 			rt.Sub += " · 95% under " + ms(maxOf(p))
 		}
 	}
-	tiles = append(tiles, rt)
-	if d.TrafficOn {
-		e := dashTile{Label: "Server errors (5xx)", Value: "–", Sub: "no requests counted yet", Spark: spark("Server errors", chart.UnitCount, step, errs)}
-		if reqOK {
-			e.Value, e.Sub = errShare(errSum, reqSum), count(errSum)+" of "+compact(reqSum)+" requests"
-		}
-		tiles = append(tiles, e,
-			dashTile{Label: "Data to visitors", Value: chart.Format(byteSum, chart.UnitBytes), Sub: "through the tunnel, in the last " + rg.Label,
-				Spark: spark("Data out", chart.UnitBytes, step, bytes)})
-	} else {
-		tiles = append(tiles, off("Server errors (5xx)"), off("Data to visitors"))
-	}
-	d.Tiles = tiles
+	d.Tiles = []dashTile{rt}
 
 	// The hostname table.
 	for i, h := range hosts {
@@ -347,34 +296,12 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 			if vs := values(rtt[i]); len(vs) > 0 {
 				row.RTTTxt = ms(quantile(vs, 0.5)) + " median"
 			}
-			if d.TrafficOn {
-				hr := w.pts(monitor.MetricRequests, h)
-				row.Req = spark("Requests of "+h, chart.UnitCount, step, hr)
-				sum, _ := total(hr)
-				row.ReqTxt = compact(sum) + " in " + rg.Short
-			} else {
-				row.ReqTxt = "stats off"
-			}
 		}
 		if p, ok := r.LatestProbe(h); ok && !p.CertExpiry.IsZero() {
 			days := certDays(p.CertExpiry, now)
 			row.CertTxt, row.CertWarn = daysLeft(days), days < 14
 		}
 		d.Hosts = append(d.Hosts, row)
-	}
-
-	// Requests through the edge.
-	if d.TrafficOn {
-		per := perWord(rg.Step)
-		d.Traffic.Sub = compact(reqSum) + " requests in the last " + rg.Label + ", counted by Caddy at home"
-		d.Traffic.Chart = chart.Line(chartSeries("Requests per "+per, chart.UnitCount, step, req), chart.LineOptions{
-			Size: chart.Size{Width: 1000, Height: 240}, Title: "Requests through the edge, last " + rg.Label, Area: true,
-			Errors: ptr(chartSeries("Server errors (5xx)", chart.UnitCount, step, errs)),
-			Bands:  outages(availAll, step, "Unreachable"),
-		})
-		d.Traffic.Table = trafficTable(rg, req, errs, bytes)
-	} else {
-		d.Traffic.Sub = "Counted by Caddy at home, when traffic statistics are on"
 	}
 
 	// Recent activity.
@@ -389,16 +316,12 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 	return d
 }
 
-func ptr[T any](v T) *T { return &v }
-
 func capital(s string) string {
 	if s == "" {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
 }
-
-func formatPct0(v float64) string { return chart.Format(v, chart.UnitCount) + "%" }
 
 // certDays is the whole days until expiry, rounded down, so a certificate
 // that expired an hour ago is -1, not 0.
@@ -422,92 +345,11 @@ func maxOf(vs []float64) float64 {
 	return m
 }
 
-// prevRequests is the request total of the window before w, when there is
-// something honest to compare with: the whole window lies within the history
-// kept, and its oldest step has data (so the install is older than it).
-func (s *server) prevRequests(w window) (float64, bool) {
-	keep := time.Duration(s.monitorSettings().HistoryDays) * 24 * time.Hour
-	start := w.from.Add(-time.Duration(w.rg.N) * w.rg.Step)
-	if w.now.Sub(start) > keep {
-		return 0, false
-	}
-	prev := w.before(monitor.MetricRequests, "")
-	if len(prev) == 0 || prev[0].N == 0 {
-		return 0, false
-	}
-	return total(prev)
-}
-
 func daysLeft(days int) string {
 	if days < 0 {
 		return "expired"
 	}
 	return plural(days, "day") + " left"
-}
-
-// errShare is errors out of requests as a percentage.
-func errShare(errs, reqs float64) string {
-	if reqs <= 0 || errs <= 0 {
-		return "0%"
-	}
-	p := errs / reqs * 100
-	if p < 1 {
-		return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", p), "0"), ".") + "%"
-	}
-	return fmt.Sprintf("%.1f%%", p)
-}
-
-func perWord(step time.Duration) string {
-	switch {
-	case step < time.Hour:
-		return plural(int(step/time.Minute), "minute")
-	case step == time.Hour:
-		return "hour"
-	}
-	return plural(int(step/time.Hour), "hour")
-}
-
-// trafficTable is the requests table: hours for 24 h, days for 7 d and 30 d,
-// newest first.
-func trafficTable(rg rangeSpec, req, errs, bytes []monitor.Point) []dashTrafficRow {
-	per := time.Hour
-	if rg.Key != "24h" {
-		per = 24 * time.Hour
-	}
-	// Rows sit on the UTC hour or day grid (the days Activity uses), not on
-	// blocks counted from the window's start. The first and the last row may
-	// hold only part of their hour or day.
-	var rows []dashTrafficRow
-	for i := 0; i < len(req); {
-		start := req[i].T.UTC().Truncate(per)
-		var rq, er, by float64
-		var any bool
-		j := i
-		for ; j < len(req) && req[j].T.UTC().Truncate(per).Equal(start); j++ {
-			if req[j].N > 0 {
-				rq, any = rq+req[j].V, true
-			}
-			if j < len(errs) && errs[j].N > 0 {
-				er += errs[j].V
-			}
-			if j < len(bytes) && bytes[j].N > 0 {
-				by += bytes[j].V
-			}
-		}
-		i = j
-		if !any {
-			continue
-		}
-		when := start.Format("2 Jan")
-		if per == time.Hour {
-			when = start.Format("2 Jan 15:00")
-		}
-		rows = append(rows, dashTrafficRow{when, count(rq), count(er), chart.Format(by, chart.UnitBytes)})
-	}
-	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
-		rows[i], rows[j] = rows[j], rows[i]
-	}
-	return rows
 }
 
 // dashEvent is a line of recent activity.

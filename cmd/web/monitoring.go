@@ -56,12 +56,11 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		AgentPorts: func() []int { return smp.AgentPorts() }, // read only once smp runs
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
-		Store:     store,
-		Config:    func() (*config.Config, error) { return readConfig(s.dir) },
-		Probe:     probe,
-		Gateway:   gateway,
-		AccessLog: monitor.NewAccessLogTailer(monitor.AccessLogOptions{}),
-		Edge:      edge,
+		Store:   store,
+		Config:  func() (*config.Config, error) { return readConfig(s.dir) },
+		Probe:   probe,
+		Gateway: gateway,
+		Edge:    edge,
 		EdgePaths: func() []string {
 			paths := make([]string, 0, len(edgeFiles))
 			for _, f := range edgeFiles {

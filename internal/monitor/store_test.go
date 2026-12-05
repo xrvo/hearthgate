@@ -205,8 +205,8 @@ func TestStoreHistoryLength90(t *testing.T) {
 	}
 }
 
-// TestStoreQuantiles checks p50 and p95 from the latency histograms: probe
-// TLS times and Caddy's request durations, interpolated inside the bucket.
+// TestStoreQuantiles checks p50 and p95 from the latency histograms of probe
+// TLS times, interpolated inside the bucket.
 func TestStoreQuantiles(t *testing.T) {
 	clk := fake.NewClock(t0)
 	s, _ := newStore(t, "", clk)
@@ -228,51 +228,26 @@ func TestStoreQuantiles(t *testing.T) {
 	checkPoints(t, "tls p95", r(monitor.MetricTLSP95, host), []float64{0.096}, []int{10})
 	checkPoints(t, "tls mean", r(monitor.MetricTLS, host), []float64{0.0127}, []int{10})
 
-	var lat [monitor.LatencyBuckets]uint64
-	lat[monitor.LatencyBucket(500*time.Microsecond)] = 50 // [0, 1) ms
-	lat[monitor.LatencyBucket(20*time.Second)] = 50       // the open last bucket
-	s.AddTraffic(t0, []monitor.TrafficSample{{
-		Hostname: host, Minute: t0.Add(-time.Minute),
-		ByClass: [5]uint64{0, 90, 0, 6, 4}, Bytes: 1234, DurationSum: 1000 * time.Second, Latency: lat,
-	}})
-	checkPoints(t, "duration p50", r(monitor.MetricDurationP50, host), []float64{0.001}, []int{1})
+	// Half under 1 ms, half in the open last bucket.
+	slow := "slow.example.com"
+	for i := range 10 {
+		tls := 500 * time.Microsecond
+		if i >= 5 {
+			tls = 20 * time.Second
+		}
+		s.AddProbe(monitor.ProbeSample{Hostname: slow, At: t0.Add(time.Duration(i-10) * time.Minute), Up: true, TLS: tls})
+	}
+	checkPoints(t, "tls p50 low", r(monitor.MetricTLSP50, slow), []float64{0.001}, []int{10})
 	// The last bucket has no upper bound: it reports its lower one.
-	checkPoints(t, "duration p95", r(monitor.MetricDurationP95, host), []float64{16.384}, []int{1})
-	checkPoints(t, "duration mean", r(monitor.MetricDurationMean, host), []float64{10}, []int{1})
-	checkPoints(t, "requests", r(monitor.MetricRequests, host), []float64{100}, []int{1})
-	checkPoints(t, "requests all", r(monitor.MetricRequests, ""), []float64{100}, []int{1})
-	checkPoints(t, "4xx", r(monitor.MetricRequests4xx, host), []float64{6}, []int{1})
-	checkPoints(t, "5xx", r(monitor.MetricRequests5xx, host), []float64{4}, []int{1})
-	checkPoints(t, "bytes", r(monitor.MetricBytesOut, host), []float64{1234}, []int{1})
+	checkPoints(t, "tls p95 open", r(monitor.MetricTLSP95, slow), []float64{16.384}, []int{10})
 
 	// No samples: no quantile, a gap.
 	checkPoints(t, "tls p95 empty", r(monitor.MetricTLSP95, "other.example.com"), []float64{0}, []int{0})
 }
 
-// TestStoreTrafficCoverage checks that minutes the log was read for count
-// as zero, and minutes it wasn't stay gaps.
-func TestStoreTrafficCoverage(t *testing.T) {
-	clk := fake.NewClock(t0)
-	s, _ := newStore(t, "", clk)
-	host := "app.example.com"
-	s.AddTraffic(t0, []monitor.TrafficSample{{Hostname: host, Minute: t0.Add(-2 * time.Minute), ByClass: [5]uint64{0, 3}}})
-	clk.Advance(5 * time.Minute)
-	s.AddTraffic(clk.Now(), nil)
-	got := s.Range(monitor.Series{Metric: monitor.MetricRequests, Hostname: host}, t0.Add(-3*time.Minute), t0.Add(6*time.Minute), time.Minute)
-	checkPoints(t, "requests", got,
-		[]float64{0, 3, 0, 0, 0, 0, 0, 0, 0},
-		[]int{0, 1, 1, 1, 1, 1, 1, 1, 0})
-
-	// A sample from the future (a forged `ts`) makes no slot.
-	s.AddTraffic(clk.Now(), []monitor.TrafficSample{{Hostname: host, Minute: clk.Now().Add(24 * time.Hour), ByClass: [5]uint64{0, 1}}})
-	if got := s.Range(monitor.Series{Metric: monitor.MetricRequests, Hostname: host}, clk.Now().Add(24*time.Hour), clk.Now().Add(25*time.Hour), time.Hour); got[0].N != 0 {
-		t.Errorf("future traffic was stored: %+v", got)
-	}
-}
-
 func TestStoreRangeArguments(t *testing.T) {
 	s, _ := newStore(t, "", fake.NewClock(t0))
-	sr := monitor.Series{Metric: monitor.MetricRequests}
+	sr := monitor.Series{Metric: monitor.MetricTunnelUp}
 	for _, c := range []struct {
 		name     string
 		from, to time.Time
@@ -306,7 +281,6 @@ func TestStoreNotifies(t *testing.T) {
 	}{
 		{monitor.ChangeProbe, func() { s.AddProbe(monitor.ProbeSample{Hostname: "a.example.com", At: t0}) }},
 		{monitor.ChangeGateway, func() { s.AddGateway(monitor.GatewaySample{At: t0}) }},
-		{monitor.ChangeTraffic, func() { s.AddTraffic(t0, nil) }},
 		{monitor.ChangeEdge, func() { s.AddEdge(monitor.EdgeSample{At: t0}) }},
 		{monitor.ChangeEvents, func() { s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelUp}) }},
 		{monitor.ChangeAll, s.Reset},
@@ -359,7 +333,6 @@ func fill(s *monitor.HistoryStore) {
 		DNS: monitor.DNSElsewhere, DNSAddrs: []string{"203.0.113.77"},
 		Finding: &project.Finding{Message: "secret-finding-text 203.0.113.77"},
 	})
-	s.AddTraffic(t0, []monitor.TrafficSample{{Hostname: "app.example.com", Minute: t0.Add(-time.Minute), ByClass: [5]uint64{0, 5, 0, 1, 1}, Bytes: 99}})
 	s.AddGateway(monitor.GatewaySample{At: t0.Add(-time.Minute), Written: t0.Add(-time.Minute), WG0Up: true, HasHandshake: true, RxBytes: 10})
 	s.AddGateway(monitor.GatewaySample{At: t0, Written: t0, WG0Up: true, HasHandshake: true, RxBytes: 30})
 	s.AddEdge(monitor.EdgeSample{At: t0, Installed: true, Load1: 0.5, MemTotal: 10, MemAvailable: 5, Files: map[string]string{"caddy/Caddyfile": "abc"}})
@@ -372,9 +345,6 @@ var everySeries = []monitor.Series{
 	{Metric: monitor.MetricConnect, Hostname: "app.example.com"},
 	{Metric: monitor.MetricTLSP95, Hostname: "app.example.com"},
 	{Metric: monitor.MetricCertExpiry, Hostname: "app.example.com"},
-	{Metric: monitor.MetricRequests, Hostname: "app.example.com"},
-	{Metric: monitor.MetricRequests5xx},
-	{Metric: monitor.MetricBytesOut},
 	{Metric: monitor.MetricRx},
 	{Metric: monitor.MetricTunnelUp},
 	{Metric: monitor.MetricEdgeLoad},
@@ -556,6 +526,37 @@ func gz(t *testing.T, s string) []byte {
 	return b.Bytes()
 }
 
+// TestStoreLoadsSnapshotWithTrafficFields checks that a snapshot written
+// before traffic stats were removed still loads, and that saving drops the
+// request counts it held.
+func TestStoreLoadsSnapshotWithTrafficFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, monitor.SnapshotName)
+	old := `{"version":1,` +
+		`"traffic":{"":{"min":{"k":[29400000],"v":[{"r":[0,5,0,0,0],"h":[]}]},"hour":{}}},` +
+		`"coverage":{"min":{"k":[29400000],"v":[{"n":1}]},"hour":{}},"read_to":"2026-11-20T12:00:00Z",` +
+		`"events":[{"at":"2026-11-20T11:00:00Z","kind":"tunnel.up"}]}`
+	if err := os.WriteFile(path, gz(t, old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newStore(t, dir, fake.NewClock(t0))
+	if err := s.LoadError(); err != nil {
+		t.Fatalf("an older snapshot was discarded: %v", err)
+	}
+	if ev := s.Events(time.Time{}, t0); len(ev) != 1 {
+		t.Fatalf("events %+v; want the one saved", ev)
+	}
+	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelDown}) // something to save
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"traffic"`, `"coverage"`, `"read_to"`} {
+		if bytes.Contains(readGzip(t, path), []byte(k)) {
+			t.Errorf("the saved snapshot still holds %s", k)
+		}
+	}
+}
+
 // TestStoreCorruptSnapshot checks that a snapshot that is damaged, forged
 // or inconsistent starts an empty history, says why, and is moved aside;
 // and that the store then works.
@@ -596,17 +597,16 @@ func TestStoreCorruptSnapshot(t *testing.T) {
 		{"two values", gz(t, `{"version":1}{"version":1}`)},
 		{"keys out of order", gz(t, `{"version":1,"gateway":{"min":{"k":[29400000,29399999],"v":[{"n":1},{"n":1}]},"hour":{}}}`)},
 		{"duplicate keys", gz(t, `{"version":1,"edge":{"min":{},"hour":{"k":[490000,490000],"v":[{"n":1},{"n":1}]}}}`)},
-		{"lengths differ", gz(t, `{"version":1,"coverage":{"min":{"k":[29400000],"v":[]},"hour":{}}}`)},
+		{"lengths differ", gz(t, `{"version":1,"gateway":{"min":{"k":[29400000],"v":[]},"hour":{}}}`)},
 		{"up over total", gz(t, `{"version":1,"probes":{"a.example.com":{"min":{"k":[29400000],"v":[{"n":1,"u":2,"h":[]}]},"hour":{}}}}`)},
 		{"negative sum", gz(t, `{"version":1,"probes":{"a.example.com":{"min":{"k":[29400000],"v":[{"n":1,"cn":1,"c":-1,"h":[]}]},"hour":{}}}}`)},
 		{"ratio over one", gz(t, `{"version":1,"edge":{"min":{"k":[29400000],"v":[{"n":1,"mn":1,"m":2}]},"hour":{}}}`)},
 		{"count overflow", gz(t, `{"version":1,"gateway":{"min":{"k":[29400000],"v":[{"n":70000}]},"hour":{}}}`)},
-		{"number overflow", gz(t, `{"version":1,"traffic":{"":{"min":{"k":[29400000],"v":[{"r":[0,0,0,0,0],"d":1e999,"h":[]}]},"hour":{}}}}`)},
+		{"number overflow", gz(t, `{"version":1,"probes":{"a.example.com":{"min":{"k":[29400000],"v":[{"n":1,"cn":1,"c":1e999,"h":[]}]},"hour":{}}}}`)},
 		{"empty hostname", gz(t, `{"version":1,"probes":{"":{"min":{},"hour":{}}}}`)},
 		{"long hostname", gz(t, `{"version":1,"probes":{"`+long+`":{"min":{},"hour":{}}}}`)},
 		{"null series", gz(t, `{"version":1,"probes":{"a.example.com":null}}`)},
 		{"too many hostnames", gz(t, `{"version":1,"probes":{`+strings.Join(many, ",")+`}}`)},
-		{"coverage over an hour", gz(t, `{"version":1,"coverage":{"min":{},"hour":{"k":[490000],"v":[{"n":61}]}}}`)},
 		{"events out of order", gz(t, `{"version":1,"events":[{"at":"2026-11-20T12:00:00Z","kind":"tunnel.up"},{"at":"2026-11-20T11:00:00Z","kind":"tunnel.up"}]}`)},
 		{"event without kind", gz(t, `{"version":1,"events":[{"at":"2026-11-20T12:00:00Z"}]}`)},
 		{"event without time", gz(t, `{"version":1,"events":[{"kind":"tunnel.up"}]}`)},
@@ -704,7 +704,7 @@ func TestStoreConcurrentUse(t *testing.T) {
 				case 0:
 					s.AddProbe(monitor.ProbeSample{Hostname: "a.example.com", At: at, Up: true, TLS: time.Millisecond})
 				case 1:
-					s.AddTraffic(at, []monitor.TrafficSample{{Hostname: "a.example.com", Minute: at, ByClass: [5]uint64{0, 1}}})
+					s.AddGateway(monitor.GatewaySample{At: at, Written: at, WG0Up: true})
 				case 2:
 					s.Range(monitor.Series{Metric: monitor.MetricTLSP95, Hostname: "a.example.com"}, t0.Add(-4*time.Hour), t0, time.Minute)
 					s.Events(time.Time{}, t0)

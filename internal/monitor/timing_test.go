@@ -33,9 +33,7 @@ func TestProductionTimings(t *testing.T) {
 		{"edge cadence, asked only", monitor.Settings{}.Cadence(monitor.SourceEdge), 15 * time.Minute},
 		{"staleness, 1m probe", monitor.Settings{ProbeInterval: time.Minute}.StaleAfter(monitor.SourceProbe), 3 * time.Minute},
 		{"gateway cadence", monitor.Settings{}.Cadence(monitor.SourceGateway), monitor.GatewayStatusInterval},
-		{"access log cadence", monitor.Settings{}.Cadence(monitor.SourceAccessLog), monitor.AccessLogInterval},
 		{"GatewayStatusInterval", monitor.GatewayStatusInterval, 10 * time.Second},
-		{"AccessLogInterval", monitor.AccessLogInterval, 10 * time.Second},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)

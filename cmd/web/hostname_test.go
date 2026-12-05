@@ -29,7 +29,7 @@ func TestHostnamePageScenarios(t *testing.T) {
 		for _, rg := range rangeSpecs {
 			t.Run(sc.Name+"/"+rg.Key, func(t *testing.T) {
 				c := cases[sc.Name]
-				d := newDashHarness(t, sc, true, true)
+				d := newDashHarness(t, sc, true)
 				body := d.page("/hostname?name=" + c.host + "&range=" + rg.Key)
 				wantAll(t, sc.Name, body, c.has...)
 				for _, n := range c.hasNot {
@@ -42,15 +42,18 @@ func TestHostnamePageScenarios(t *testing.T) {
 					`data-live-view="hostname"`, `data-live-query="name=`+c.host+`&amp;range=`+rg.Key+`"`,
 					`aria-current="page"`, `<noscript><meta http-equiv="refresh"`,
 					"Round trip through the edge", "Certificate", "How to check it", "Stop publishing it",
-					`data-chart="strip"`, "Server errors (5xx)", `data-chart="line"`,
+					`data-chart="strip"`, `data-chart="line"`,
 				)
+				if strings.Contains(body, "Server errors") || strings.Contains(body, "Requests") {
+					t.Errorf("%s: the page still shows request counts", sc.Name)
+				}
 			})
 		}
 	}
 }
 
 func TestHostnameStopPublishingForm(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, true)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	body := d.page("/hostname?name=photos.example.com")
 	f, err := d.s.configEdit().load()
 	if err != nil || f.Hash == "" {
@@ -75,7 +78,7 @@ func TestHostnameStopPublishingForm(t *testing.T) {
 }
 
 func TestHostnameUnknown(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	for _, p := range []string{"/hostname?name=nope.example.com", "/hostname", "/hostname?name=%3Cscript%3E"} {
 		w := d.get(p, d.token)
 		wantStatus(t, w, 404)
@@ -86,7 +89,7 @@ func TestHostnameUnknown(t *testing.T) {
 }
 
 func TestHostnameProbeMethod(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	post := func(host, method string) int {
 		return d.request("POST", "/hostname/method", d.token, url.Values{"hostname": {host}, "method": {method}, "csrf": {d.csrfToken}}).Code
 	}

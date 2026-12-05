@@ -40,13 +40,16 @@ const (
 // snapshot is the persisted form of the store. Latest samples are not in it:
 // they hold DNS answers and findings' text, and go stale within minutes.
 type snapshot struct {
-	Version  int                           `json:"version"`
-	Probes   map[string]*tier[probeSlot]   `json:"probes,omitempty"`
-	Traffic  map[string]*tier[trafficSlot] `json:"traffic,omitempty"`
-	Coverage tier[covSlot]                 `json:"coverage"`
-	ReadTo   time.Time                     `json:"read_to,omitzero"`
-	Gateway  tier[gatewaySlot]             `json:"gateway"`
-	Edge     tier[edgeSlot]                `json:"edge"`
+	Version int                         `json:"version"`
+	Probes  map[string]*tier[probeSlot] `json:"probes,omitempty"`
+	Gateway tier[gatewaySlot]           `json:"gateway"`
+	Edge    tier[edgeSlot]              `json:"edge"`
+	// The request counts snapshots held before traffic stats were removed
+	// (CB1): accepted so the rest of an older history still loads, never
+	// read and never written.
+	OldTraffic  json.RawMessage `json:"traffic,omitempty"`
+	OldCoverage json.RawMessage `json:"coverage,omitempty"`
+	OldReadTo   json.RawMessage `json:"read_to,omitempty"`
 	// Rx and Tx are the last tunnel counters seen, so the first reading
 	// after a restart still gives a delta.
 	Rx       uint64  `json:"rx,omitempty"`
@@ -112,9 +115,6 @@ func (s *HistoryStore) snapshotLocked() *snapshot {
 	return &snapshot{
 		Version:  snapshotVersion,
 		Probes:   s.probes,
-		Traffic:  s.traffic,
-		Coverage: s.cov,
-		ReadTo:   s.lastReadTo,
 		Gateway:  s.gateway,
 		Edge:     s.edge,
 		Rx:       s.lastRx,
@@ -244,21 +244,13 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 	if snap.Version != snapshotVersion {
 		return fmt.Errorf("version %d, want %d", snap.Version, snapshotVersion)
 	}
-	if len(snap.Probes) > maxStoreHostnames || len(snap.Traffic) > maxStoreHostnames+1 {
+	if len(snap.Probes) > maxStoreHostnames {
 		return errors.New("too many hostnames")
 	}
 	for h, t := range snap.Probes {
 		if !validHostname(h) || t == nil || !validTier(t, probeSlot.ok) {
 			return fmt.Errorf("probe series %.64q is invalid", h)
 		}
-	}
-	for h, t := range snap.Traffic {
-		if (h != "" && !validHostname(h)) || t == nil || !validTier(t, trafficSlot.ok) {
-			return fmt.Errorf("traffic series %.64q is invalid", h)
-		}
-	}
-	if !validTier(&snap.Coverage, covSlot.ok) {
-		return errors.New("traffic coverage is invalid")
 	}
 	if !validTier(&snap.Gateway, gatewaySlot.ok) {
 		return errors.New("tunnel series is invalid")
@@ -274,15 +266,9 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 	if snap.Probes != nil {
 		s.probes = snap.Probes
 	}
-	if snap.Traffic != nil {
-		s.traffic = snap.Traffic
-	}
-	s.cov, s.gateway, s.edge = snap.Coverage, snap.Gateway, snap.Edge
+	s.gateway, s.edge = snap.Gateway, snap.Edge
 	s.lastRx, s.lastTx, s.haveCtrs = snap.Rx, snap.Tx, snap.HaveCtrs
 	s.events = snap.Events
-	if !s.tooFuture(now, snap.ReadTo) {
-		s.lastReadTo = snap.ReadTo
-	}
 	s.dropFutureLocked(now)
 	s.pruneLocked(now, true)
 	return nil
@@ -300,15 +286,6 @@ func (s *HistoryStore) dropFutureLocked(now time.Time) {
 			delete(s.probes, h)
 		}
 	}
-	for h, t := range s.traffic {
-		t.Min.dropFrom(mk)
-		t.Hour.dropFrom(hk)
-		if t.empty() {
-			delete(s.traffic, h)
-		}
-	}
-	s.cov.Min.dropFrom(mk)
-	s.cov.Hour.dropFrom(hk)
 	s.gateway.Min.dropFrom(mk)
 	s.gateway.Hour.dropFrom(hk)
 	s.edge.Min.dropFrom(mk)
@@ -367,10 +344,6 @@ func (sl probeSlot) ok() bool {
 	return sl.Up <= sl.N && sl.ConnN <= sl.N && sl.TLSN <= sl.N && sl.CertN <= sl.N &&
 		nonNeg(float64(sl.Conn)) && nonNeg(float64(sl.TLS))
 }
-
-func (sl trafficSlot) ok() bool { return nonNeg(sl.Dur) }
-
-func (sl covSlot) ok() bool { return sl.N <= 60 }
 
 func (sl gatewaySlot) ok() bool {
 	return sl.Up <= sl.N && sl.AgeN <= sl.N && sl.DN <= sl.N && nonNeg(float64(sl.MaxAge))

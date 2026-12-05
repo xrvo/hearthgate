@@ -53,7 +53,7 @@ import (
 
 // Topic is a set of things that can change, as bits; a Region names the
 // ones it depends on. The store's bits are monitor.ChangeProbe,
-// ChangeGateway, ChangeTraffic, ChangeEdge and ChangeEvents, delivered by
+// ChangeGateway, ChangeEdge and ChangeEvents, delivered by
 // monitor.Reader.Watch; the page bits below are delivered by the topics
 // Notifier in cmd/web. Being the same type, both come out of a
 // monitor.Notifier and combine with |.

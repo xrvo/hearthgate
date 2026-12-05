@@ -119,19 +119,6 @@ type probeSlot struct {
 	CertN uint16                 `json:"en,omitempty"`
 }
 
-type trafficSlot struct {
-	Req   [5]uint32              `json:"r"`
-	Bytes uint64                 `json:"b,omitempty"`
-	Dur   float64                `json:"d,omitempty"` // sum of request seconds
-	Hist  [LatencyBuckets]uint32 `json:"h"`
-}
-
-// covSlot counts the minutes the access log was read for. In the minute
-// list it is 0 or 1; in the hour list, up to 60.
-type covSlot struct {
-	N uint16 `json:"n,omitempty"`
-}
-
 type gatewaySlot struct {
 	N      uint16  `json:"n,omitempty"`
 	Up     uint16  `json:"u,omitempty"`
@@ -154,14 +141,6 @@ type edgeSlot struct {
 func inc16(p *uint16) {
 	if *p < math.MaxUint16 {
 		*p++
-	}
-}
-
-func add32(p *uint32, v uint64) {
-	if s := uint64(*p) + v; s < math.MaxUint32 {
-		*p = uint32(s)
-	} else {
-		*p = math.MaxUint32
 	}
 }
 

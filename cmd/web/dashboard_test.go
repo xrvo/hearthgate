@@ -44,7 +44,7 @@ type dashHarness struct {
 // newDashHarness is a signed-in harness whose project holds dashTestConfig
 // (as the web UI's own file, so it can be edited) and whose store is filled
 // with the prototype scenario sc and, when series, with history.
-func newDashHarness(t *testing.T, sc monitor.MapScenario, traffic, series bool) *dashHarness {
+func newDashHarness(t *testing.T, sc monitor.MapScenario, series bool) *dashHarness {
 	t.Helper()
 	h := newHarness(t)
 	d := &dashHarness{harness: h, now: h.clock}
@@ -68,9 +68,6 @@ func newDashHarness(t *testing.T, sc monitor.MapScenario, traffic, series bool) 
 	}
 	d.control = &fake.Control{Store: d.store}
 	h.s.store, h.s.control = d.store, d.control
-	old := monitoringTraffic
-	monitoringTraffic = func(*config.Config) bool { return traffic }
-	t.Cleanup(func() { monitoringTraffic = old })
 	h.s.views.Register(dashboardView())
 	h.s.views.Register(hostnameView())
 	d.token = h.claim()
@@ -79,8 +76,7 @@ func newDashHarness(t *testing.T, sc monitor.MapScenario, traffic, series bool) 
 }
 
 // fillSeries stores 30 days of history: hourly points, and 15-minute ones for
-// the last two days, with an outage three hours ago and traffic that is
-// busier in the last day than before.
+// the last two days, with an outage three hours ago.
 func fillSeries(st *fake.Store, now time.Time) {
 	hosts := []string{"docs.example.com", "photos.example.com", "vault.example.com"}
 	out := map[monitor.Series][]monitor.Point{}
@@ -90,10 +86,6 @@ func fillSeries(st *fake.Store, now time.Time) {
 	}
 	emit := func(t time.Time) {
 		down := !t.Before(now.Add(-3*time.Hour)) && t.Before(now.Add(-3*time.Hour+30*time.Minute))
-		busy := 1.0
-		if t.Before(now.Add(-24 * time.Hour)) {
-			busy = 0.25
-		}
 		for i, h := range hosts {
 			up := 1.0
 			if down {
@@ -104,12 +96,7 @@ func fillSeries(st *fake.Store, now time.Time) {
 			add(monitor.MetricTLS, h, t, rt)
 			add(monitor.MetricTLSP50, h, t, rt)
 			add(monitor.MetricTLSP95, h, t, rt*1.6)
-			add(monitor.MetricRequests, h, t, 40*busy)
-			add(monitor.MetricRequests5xx, h, t, busy)
 		}
-		add(monitor.MetricRequests, "", t, 120*busy)
-		add(monitor.MetricRequests5xx, "", t, 3*busy)
-		add(monitor.MetricBytesOut, "", t, 2_000_000*busy)
 	}
 	for t := now.Add(-30 * 24 * time.Hour).Truncate(time.Hour); t.Before(now); t = t.Add(time.Hour) {
 		emit(t)
@@ -171,7 +158,7 @@ func TestDashboardScenarios(t *testing.T) {
 	for _, sc := range monitor.MapScenarios() {
 		for _, rg := range rangeSpecs {
 			t.Run(sc.Name+"/"+rg.Key, func(t *testing.T) {
-				d := newDashHarness(t, sc, true, true)
+				d := newDashHarness(t, sc, true)
 				body := d.page("/?range=" + rg.Key)
 				wantAll(t, sc.Name, body, want[sc.Name]...)
 				wantAll(t, sc.Name, body,
@@ -183,56 +170,52 @@ func TestDashboardScenarios(t *testing.T) {
 					`href="/hostname?name=docs.example.com"`, `href="/hostname?name=vault.example.com"`,
 					`data-chart="strip"`, "Published hostnames", "Activity", "docs.example.com stopped answering",
 					"Round trip through the edge",
-					`data-chart="line"`, "Requests through the edge", "Show as a table", "Data to visitors",
 				)
-				if strings.Contains(body, "Traffic statistics are off") {
-					t.Error("traffic is on but the page says it is off")
-				}
 			})
 		}
 	}
 }
 
-func TestDashboardTrafficOff(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, true)
+// Traffic stats were removed (plan C decision 12): no request tiles,
+// column, chart or table, and nothing says they are off.
+func TestDashboardHasNoTraffic(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	body := d.page("/")
-	wantAll(t, "traffic off", body, "Traffic statistics are off", "stats off")
-	if strings.Contains(body, `data-chart="line"`) || strings.Contains(body, "Show as a table") {
-		t.Error("a requests chart without traffic statistics")
+	for _, gone := range []string{"Requests", "requests", "Traffic statistics", "stats off", "Data to visitors", "5xx", `data-chart="line"`, "Show as a table"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("the dashboard still shows %q", gone)
+		}
 	}
 }
 
 // TestDashboardRangeScopes: the range changes the figures under it, not only
 // the label.
 func TestDashboardRangeScopes(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
-	tile := regexp.MustCompile(`(?s)<span class="lbl">Requests</span>\s*<span class="tv">([^<]+)</span>\s*<span class="small ink2">([^<]+)</span>`)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
+	// The round-trip sparkline: the same values, laid out over each range.
+	tile := regexp.MustCompile(`(?s)<span class="lbl">Round trip through the edge</span>.*?<span class="sparkwrap">(.*?)</span>`)
 	var seen []string
 	for _, rg := range rangeSpecs {
 		body := d.page("/?range=" + rg.Key)
 		m := tile.FindStringSubmatch(body)
 		if m == nil {
-			t.Fatalf("%s: no requests tile in\n%s", rg.Key, body)
+			t.Fatalf("%s: no round-trip tile in\n%s", rg.Key, body)
 		}
-		if m[2] != "in the last "+rg.Label {
-			t.Errorf("%s: tile says %q", rg.Key, m[2])
-		}
-		wantAll(t, rg.Key, body, "Availability · "+rg.Short, "counted by Caddy at home")
+		wantAll(t, rg.Key, body, "Availability · "+rg.Short)
 		seen = append(seen, m[1])
 	}
 	if seen[0] == seen[1] || seen[1] == seen[2] {
-		t.Errorf("requests per range %v: the range doesn't scope the figures", seen)
+		t.Error("the round-trip sparkline is the same for two ranges: the range doesn't scope the figures")
 	}
 	// An unknown range is the default, not an error.
 	wantAll(t, "bad range", d.page("/?range=bogus"), `href="/?range=24h" aria-current="page"`)
 }
 
 func TestDashboardOutageAndAvailability(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	body := d.page("/")
-	// Half an hour of all three hostnames down shows as an outage band and
-	// as less than perfect availability, never a rounded-up 100%.
-	wantAll(t, "outage", body, "Unreachable for ", "chart-band")
+	// Half an hour of all three hostnames down shows as less than perfect
+	// availability, never a rounded-up 100%.
 	if strings.Contains(body, `class="herov">100%`) {
 		t.Error("availability rounds an outage up to 100%")
 	}
@@ -251,10 +234,10 @@ func TestDashboardWithoutStoreOrConfig(t *testing.T) {
 }
 
 func TestDashboardWaitingAndStalled(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	d.store.Reset()
 	wantAll(t, "waiting", d.page("/"), "Waiting for the first samples")
-	d = newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d = newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	d.advance(30 * time.Minute)
 	wantAll(t, "stalled", d.page("/"), "No recent samples", "The monitor may have stopped")
 }
@@ -267,7 +250,7 @@ func TestDashboardStaleFilesBanner(t *testing.T) {
 }
 
 func TestDashboardLiveRegions(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "tunnel-down"), true, true)
+	d := newDashHarness(t, scenarioNamed(t, "tunnel-down"), true)
 	v, ok := d.s.views.Lookup(dashViewName)
 	if !ok || len(v.Params) != 1 || v.Params[0] != "range" {
 		t.Fatalf("view %+v", v)
@@ -310,69 +293,15 @@ func TestDashboardLiveRegions(t *testing.T) {
 }
 
 func TestPostMethodNeedsCSRF(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	w := d.request("POST", "/hostname/method", d.token, url.Values{"hostname": {"docs.example.com"}, "method": {"tls"}})
 	if w.Code == 303 {
 		t.Error("changed the probe method without a CSRF token")
 	}
 }
 
-func TestTrafficTableRowsSitOnUTCHoursAndDays(t *testing.T) {
-	mk := func(start time.Time, step time.Duration, n int) []monitor.Point {
-		var out []monitor.Point
-		for i := range n {
-			out = append(out, monitor.Point{T: start.Add(time.Duration(i) * step), V: 1, N: 1})
-		}
-		return out
-	}
-	// 30 d: steps of 6 h from 1 Jan 18:00 hold 1, 4 and 3 steps of three UTC days.
-	req := mk(time.Date(2026, 1, 1, 18, 0, 0, 0, time.UTC), 6*time.Hour, 8)
-	rows := trafficTable(rangeSpecs[2], req, req, req)
-	var got []string
-	for _, r := range rows {
-		got = append(got, r.When+"="+r.Req)
-	}
-	if want := "3 Jan=3 2 Jan=4 1 Jan=1"; strings.Join(got, " ") != want {
-		t.Errorf("days: %v, want %s", got, want)
-	}
-	// 24 h: steps of 15 min from 14:15 hold 3, 4 and 1 steps of three hours.
-	req = mk(time.Date(2026, 1, 2, 14, 15, 0, 0, time.UTC), 15*time.Minute, 8)
-	rows = trafficTable(rangeSpecs[0], req, req, req)
-	got = nil
-	for _, r := range rows {
-		got = append(got, r.When+"="+r.Req)
-	}
-	if want := "2 Jan 16:00=1 2 Jan 15:00=4 2 Jan 14:00=3"; strings.Join(got, " ") != want {
-		t.Errorf("hours: %v, want %s", got, want)
-	}
-}
-
-func TestDashboardRequestsDeltaNeedsRetainedData(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
-	// fillSeries holds 30 days: the 7 d window's predecessor has data, the 30 d one has none.
-	wantAll(t, "7d", d.page("/?range=7d"), "on the previous 7 days")
-	if body := d.page("/?range=30d"); strings.Contains(body, "on the previous 30 days") {
-		t.Error("a delta against a window with no data")
-	}
-	// With 30 days of history kept, the 7 d window's predecessor (7-14 d back) is still whole,
-	// but the 30 d one (30-60 d back) is mostly past retention whatever it holds.
-	set := d.control.Settings()
-	set.HistoryDays = 30
-	if err := d.control.SetSettings(set); err != nil {
-		t.Fatal(err)
-	}
-	wantAll(t, "7d kept", d.page("/?range=7d"), "on the previous 7 days")
-	if err := d.control.Update(func(s *monitor.Settings) error { s.HistoryDays = 30; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	w := newWindow(d.store, rangeSpecs[2], d.now)
-	if _, ok := d.s.prevRequests(w); ok {
-		t.Error("30 d: a previous window past the history kept was compared")
-	}
-}
-
 func TestRoundTripNinetyFivePercentIsTheWorstStepP95(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	at := d.now.UTC().Truncate(15 * time.Minute).Add(-2 * time.Hour)
 	d.store.SetSeries(monitor.Series{Metric: monitor.MetricTLSP95, Hostname: "docs.example.com"}, []monitor.Point{{T: at, V: 0.5, N: 1}})
 	want := "95% under " + ms(0.5)
@@ -392,7 +321,7 @@ func TestCertificateDaysRoundDownAndExpiredShows(t *testing.T) {
 			t.Errorf("certDays(%v) = %d, want %d", expiry.Sub(now), got, want)
 		}
 	}
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), true, true)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	d.store.AddProbe(monitor.ProbeSample{Hostname: "docs.example.com", At: d.now, Up: true, CertExpiry: d.now.Add(-time.Hour)})
 	body := d.page("/hostname?name=docs.example.com")
 	wantAll(t, "hostname", body, "expired")
@@ -403,7 +332,7 @@ func TestCertificateDaysRoundDownAndExpiredShows(t *testing.T) {
 }
 
 func TestHostnameMethodSaveErrorIsNotEchoed(t *testing.T) {
-	d := newDashHarness(t, scenarioNamed(t, "healthy"), false, false)
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	d.control.Err = errors.New("open /srv/web-data/settings.json.tmp4242: permission denied")
 	w := d.request("POST", "/hostname/method", d.token, url.Values{"hostname": {"docs.example.com"}, "method": {"tls"}, csrfField: {d.csrfToken}})
 	if strings.Contains(w.Body.String(), "web-data") || strings.Contains(w.Body.String(), "tmp4242") {

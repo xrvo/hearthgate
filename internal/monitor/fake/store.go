@@ -15,8 +15,8 @@ import (
 // the charts and the Add methods for the latest samples and events.
 //
 // Range lays out the same grid of points the real store does, and fills each
-// point with the last point given to SetSeries (or AddTraffic's counts, for
-// MetricRequests) whose T falls in that step; steps with none have N 0.
+// point with the last point given to SetSeries whose T falls in that step;
+// steps with none have N 0.
 type Store struct {
 	monitor.Notifier
 
@@ -25,7 +25,6 @@ type Store struct {
 	gateway *monitor.GatewaySample
 	edge    *monitor.EdgeSample
 	series  map[monitor.Series][]monitor.Point
-	traffic []monitor.TrafficSample
 	events  []monitor.Event
 	resets  int
 }
@@ -65,14 +64,6 @@ func (st *Store) AddGateway(s monitor.GatewaySample) {
 	st.Notify(monitor.ChangeGateway)
 }
 
-// AddTraffic keeps the samples; Traffic returns them.
-func (st *Store) AddTraffic(readTo time.Time, samples []monitor.TrafficSample) {
-	st.mu.Lock()
-	st.traffic = append(st.traffic, samples...)
-	st.mu.Unlock()
-	st.Notify(monitor.ChangeTraffic)
-}
-
 // AddEdge keeps s as the latest.
 func (st *Store) AddEdge(s monitor.EdgeSample) {
 	s = copyEdge(s)
@@ -93,7 +84,7 @@ func (st *Store) AddEvent(e monitor.Event) {
 // Reset forgets everything, SetSeries included.
 func (st *Store) Reset() {
 	st.mu.Lock()
-	st.probes, st.gateway, st.edge, st.series, st.traffic, st.events = nil, nil, nil, nil, nil, nil
+	st.probes, st.gateway, st.edge, st.series, st.events = nil, nil, nil, nil, nil
 	st.resets++
 	st.mu.Unlock()
 	st.Notify(monitor.ChangeAll)
@@ -104,13 +95,6 @@ func (st *Store) Resets() int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st.resets
-}
-
-// Traffic returns every sample given to AddTraffic, in order.
-func (st *Store) Traffic() []monitor.TrafficSample {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return slices.Clone(st.traffic)
 }
 
 // LatestProbe returns the last sample added for hostname.
@@ -174,17 +158,6 @@ func (st *Store) Range(s monitor.Series, from, to time.Time, step time.Duration)
 	for _, p := range st.series[s] {
 		if i, ok := index(p.T); ok {
 			out[i].V, out[i].N = p.V, p.N
-		}
-	}
-	if s.Metric == monitor.MetricRequests && st.series[s] == nil {
-		for _, t := range st.traffic {
-			if s.Hostname != "" && t.Hostname != s.Hostname {
-				continue
-			}
-			if i, ok := index(t.Minute); ok {
-				out[i].V += float64(t.Requests())
-				out[i].N++
-			}
 		}
 	}
 	return out

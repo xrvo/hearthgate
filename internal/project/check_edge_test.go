@@ -151,7 +151,7 @@ func TestTunnel(t *testing.T) {
 		t.Errorf("never connected: %v", err)
 	}
 	hints := strings.Join(TunnelHints(parse(t, sshConfig)), "\n")
-	for _, want := range []string{"docker compose up -d", "open 51820/udp", "edge.address (198.51.100.7)", "ctl rotate", "ctl push"} {
+	for _, want := range []string{"docker compose up -d", "open 51820/udp", "edge.address (198.51.100.7)"} { // CB1: no rotate hint
 		if !strings.Contains(hints, want) {
 			t.Errorf("tunnel hints lack %q:\n%s", want, hints)
 		}

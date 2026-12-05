@@ -1,7 +1,7 @@
 // Ticket P4: what the Edge page runs (plan A § Steps 4 and Decision 17):
 // start, stop and restart the edge, install its files ("Install the edge
 // files", "Update the edge to match"), ask it for its status, read its logs,
-// run the checks, and rotate the tunnel keys.
+// and run the checks.
 //
 // Every one of them is a P1 operation: it holds the OpLock the edge poll
 // waits on, shows in the progress strip, and builds its own SSH client
@@ -22,18 +22,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
-	"github.com/xrvo/hearthgate/internal/state"
 )
 
 func init() {
 	addRoute("POST", "/edge/check", (*server).edgeCheckPost)
-	addRoute("POST", "/edge/rotate", (*server).edgeRotatePost)
 	addSSHRoute("POST", "/edge/up", (*server).edgeUpPost)
 	addSSHRoute("POST", "/edge/down", (*server).edgeDownPost)
 	addSSHRoute("POST", "/edge/restart", (*server).edgeRestartPost)
@@ -566,106 +563,6 @@ func (s *server) configFindings() []project.Finding {
 
 func (s *server) edgeCheckPost(w http.ResponseWriter, r *http.Request) {
 	s.startEdgeOp(w, r, s.checksSpec())
-}
-
-// ---------------------------------------------------------------------------
-// Rotate keys
-
-// rotateSpec replaces the tunnel keys (plan A § Steps 4: typed confirmation
-// → new state → write). With SSH it installs the new edge files and waits
-// for home to reconnect; without, home switches at once and the new
-// tunnel/wg0.conf waits to be copied.
-func (s *server) rotateSpec(ssh bool) opSpec {
-	steps := []opStep{{Key: "rotate", Title: "Make new keys"}, {Key: project.StepSave, Title: "Save the new keys"},
-		{Key: project.StepWrite, Title: "Write the generated files"}}
-	if ssh {
-		steps = append(steps, opStep{Key: "push", Title: "Install the new keys on the edge"},
-			opStep{Key: "wait-tunnel", Title: "Wait for home to reconnect with the new keys"})
-	} else {
-		steps = append(steps, opStep{Key: "edge-files", Title: "Mark the edge files to copy"})
-	}
-	done := "Keys rotated"
-	if !ssh {
-		done = "Home has the new keys"
-	}
-	return opSpec{Kind: "rotate", Title: "Rotating the tunnel keys", Done: done, Steps: steps,
-		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
-			cfg, err := s.ops.pending.Config()
-			if err != nil {
-				return opResult{}, err
-			}
-			proj := s.ops.project()
-			var res opResult
-			err = project.Rotate(ctx, proj.StatePath(), func(ctx context.Context, st *state.State) error {
-				all, err := proj.Render(cfg, st)
-				if err != nil {
-					return err
-				}
-				files := render.Files{}
-				for path, f := range all {
-					if path != render.EnvFile { // only ctl writes .env (spikes/S3.md)
-						files[path] = f
-					}
-				}
-				changes, err := proj.Apply(st, files, true, p)
-				if err != nil {
-					return err
-				}
-				s.ops.pending.Applied(cfg)
-				s.ops.notify(view.TopicPending)
-				var changed []string
-				for _, c := range changes {
-					if rest, ok := strings.CutPrefix(c.Path, render.EdgeDir); ok {
-						changed = append(changed, rest)
-					}
-				}
-				if cfg.SSH == "" {
-					p.Emit(project.Event{Kind: project.EventStep, Step: "edge-files", Title: "Mark the edge files to copy"})
-					p.Emit(project.Event{Kind: project.EventLog, Step: "edge-files", Text: "Changed: " + strings.Join(changed, ", ")})
-					s.ops.record(monitor.Event{At: s.now(), Kind: monitor.EventEdgeFilesChanged, Files: changed})
-					res.Text = "Home uses the new keys. Copy the new tunnel/wg0.conf to the VPS and restart the edge there: the hostnames are offline until you do."
-					res.Link = "/edge?file=tunnel/wg0.conf"
-					return nil
-				}
-				c := s.client(cfg)
-				defer c.Close()
-				defer s.kickEdgePoll()
-				r, err := s.installEdge(ctx, cfg, c, files.WithPrefix(render.EdgeDir), p)
-				if err != nil {
-					res = r
-					return fmt.Errorf("%v. The new keys are saved at home, and the edge may still have the old ones: install the edge files from the Edge page once it is reachable", err)
-				}
-				res.Text = "Both ends use the new keys. The old ones are gone from generated/state.json."
-				return nil
-			}, p)
-			if err == nil {
-				if pd, perr := s.ops.compute(); perr == nil && pd.envDiffers {
-					res.Next = envCommands
-				}
-			}
-			return res, err
-		}}
-}
-
-func (s *server) edgeRotatePost(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.PostFormValue("confirm")) != "rotate" {
-		http.Redirect(w, r, "/edge?rotate=1&msg=rotate-typo", http.StatusSeeOther)
-		return
-	}
-	// Rotating renders and writes every generated file from the saved
-	// config, and so would apply edits the user has not reviewed: it waits
-	// until nothing is pending.
-	pd, err := s.ops.compute()
-	if err != nil {
-		s.message(w, r, http.StatusConflict, "Keys not rotated", reviewError(err))
-		return
-	}
-	if len(pd.edits) > 0 || len(pd.changes) > 0 {
-		s.message(w, r, http.StatusConflict, "Keys not rotated",
-			"There are changes waiting for review, and rotating would apply them too. Review and apply them first (the pending changes in the top bar), then rotate the keys.")
-		return
-	}
-	s.startEdgeOp(w, r, s.rotateSpec(pd.cfg.SSH != ""))
 }
 
 // ---------------------------------------------------------------------------

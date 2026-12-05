@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -76,17 +77,16 @@ func TestMonitoringSettingsApplyAtOnce(t *testing.T) {
 	}
 }
 
-func TestMonitoringTrafficGoesThroughReview(t *testing.T) {
+// Traffic stats were removed (plan C decision 12): Settings → Monitoring
+// has no toggle, and its route is gone.
+func TestMonitoringHasNoTrafficToggle(t *testing.T) {
 	c, _, _ := p6(t)
-	wantRedirect(t, c.send("/settings/monitoring/traffic", "traffic", "on"), "/settings/monitoring?msg=traffic")
-	if !c.cfg().Traffic {
-		t.Fatal("traffic isn't on in hearthgate.yml")
+	if w := c.send("/settings/monitoring/traffic", "traffic", "on"); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /settings/monitoring/traffic: %d", w.Code)
 	}
-	if titles := c.editTitles(); len(titles) == 0 || titles[len(titles)-1] != "Turn traffic statistics on" {
-		t.Fatalf("tray = %v", titles)
+	if body := c.body("/settings/monitoring"); strings.Contains(body, "raffic") {
+		t.Errorf("the page still mentions traffic:\n%s", body)
 	}
-	wantContains(t, "page", c.body("/settings/monitoring"), "statistics are <strong>on</strong>", "Turn traffic statistics off")
-	wantStatus(t, c.post("/settings/monitoring/traffic", url.Values{"traffic": {"off"}, configHashField: {"stale"}}), 409)
 }
 
 func TestMonitoringResetAsksFirst(t *testing.T) {
@@ -107,15 +107,4 @@ func TestMonitoringPagesWithoutASampler(t *testing.T) {
 	wantContains(t, "page", c.body("/settings/monitoring"), "Monitoring isn't running")
 	wantStatus(t, c.post("/settings/monitoring/save", url.Values{}), 503)
 	wantStatus(t, c.post("/settings/monitoring/reset", url.Values{"confirm": {"yes"}}), 503)
-}
-
-func TestMonitoringTrafficNeedsOnOrOff(t *testing.T) {
-	c, _, _ := p6(t)
-	before := len(c.editTitles())
-	for _, kv := range [][]string{nil, {"traffic", ""}, {"traffic", "maybe"}} {
-		wantStatus(t, c.send("/settings/monitoring/traffic", kv...), 422)
-	}
-	if c.cfg().Traffic || len(c.editTitles()) != before {
-		t.Error("a missing or odd traffic value queued a change")
-	}
 }

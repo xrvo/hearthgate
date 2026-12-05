@@ -58,8 +58,6 @@ type configDoc struct {
 	TLSCA    string
 	TLSEmail string
 
-	Traffic bool // monitoring.traffic; written only when on
-
 	TunnelSubnet string
 	DMZSubnet    string
 	MgmtSubnet   string
@@ -81,7 +79,7 @@ func docOf(c *config.Config) configDoc {
 	d := configDoc{
 		EdgeAddress: c.EdgeAddress, SSH: c.SSH, SSHPort: c.SSHPort, EdgeDir: c.EdgeDir,
 		WireGuardPort: c.WireGuardPort, HTTPSPort: c.HTTPSPort, HTTPPort: c.HTTPPort,
-		TLSCA: c.TLSCA, TLSEmail: c.TLSEmail, Traffic: c.Traffic,
+		TLSCA: c.TLSCA, TLSEmail: c.TLSEmail,
 		TunnelSubnet: c.TunnelSubnet.String(), DMZSubnet: c.DMZSubnet.String(),
 		MgmtSubnet: c.MgmtSubnet.String(), AgentsSubnet: c.AgentsSubnet.String(),
 	}
@@ -185,7 +183,7 @@ func parseErrors(err error) fieldErrors {
 // messages.
 var configKeys = []string{
 	"edge.address", "edge.ssh", "edge.ssh_port", "edge.dir", "edge.wireguard_port",
-	"edge.https_port", "edge.http_port", "tls.ca", "tls.email", "monitoring.traffic",
+	"edge.https_port", "edge.http_port", "tls.ca", "tls.email",
 	"tunnel.subnet", "networks.dmz", "networks.mgmt", "networks.agents",
 	"publish", "agents",
 }
@@ -407,11 +405,6 @@ func docTree(d configDoc) *yaml.Node {
 	}
 	if len(tls.Content) > 0 {
 		yadd(top, "tls", tls)
-	}
-	if d.Traffic {
-		mon := ymap()
-		yadd(mon, "traffic", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
-		yadd(top, "monitoring", mon)
 	}
 	subnet := func(m *yaml.Node, key, v, def string) {
 		if v != "" && v != def {

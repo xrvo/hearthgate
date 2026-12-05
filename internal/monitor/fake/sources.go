@@ -102,43 +102,6 @@ func (g *GatewayStatus) Reads() int {
 	return g.reads
 }
 
-// AccessLog is a monitor.AccessLog that hands out queued samples: each
-// Collect returns everything queued since the previous one.
-type AccessLog struct {
-	mu     sync.Mutex
-	queued []monitor.TrafficSample
-	err    error
-}
-
-var _ monitor.AccessLog = (*AccessLog)(nil)
-
-// Queue adds samples for the next Collect.
-func (a *AccessLog) Queue(s ...monitor.TrafficSample) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.queued = append(a.queued, s...)
-}
-
-// Fail makes the next Collect return err (and nothing); nil clears it.
-func (a *AccessLog) Fail(err error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.err = err
-}
-
-// Collect returns and forgets the queued samples, or the error set by Fail.
-func (a *AccessLog) Collect(ctx context.Context, cfg *config.Config) ([]monitor.TrafficSample, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := a.err; err != nil {
-		a.err = nil
-		return nil, err
-	}
-	out := a.queued
-	a.queued = nil
-	return out, nil
-}
-
 // EdgePoll is a monitor.EdgePoll that returns what Set gave it. Like the
 // real one, it returns monitor.ErrNoSSH when cfg.SSH is empty, and takes
 // Lock, when set, for the length of the call.

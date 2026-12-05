@@ -51,14 +51,9 @@ every minute. */}}
 {{- range .Tiles}}
 <div class="tile">
 <span class="lbl">{{.Label}}</span>
-{{- if .Off}}
-<span class="small muted">Traffic statistics are off. Turn them on in Settings to see this.</span>
-{{- else}}
 <span class="tv">{{.Value}}</span>
 <span class="small ink2">{{.Sub}}</span>
-{{- with .Delta}}<span class="small muted">{{.}}</span>{{end}}
 <span class="sparkwrap">{{.Spark}}</span>
-{{- end}}
 </div>
 {{- end}}
 </div>
@@ -70,7 +65,7 @@ every minute. */}}
 <p class="cardp muted">No hostnames published yet. Publish one under Hostnames and it appears here.</p>
 {{- else}}
 <div class="hscroll"><div class="hmin">
-<div class="hgrid hhead"><span>Hostname</span><span>Availability · {{.Range.Short}}</span><span>Round trip</span><span>Requests</span><span>Certificate</span></div>
+<div class="hgrid hhead"><span>Hostname</span><span>Availability · {{.Range.Short}}</span><span>Round trip</span><span>Certificate</span></div>
 {{- range .Hosts}}
 <div class="hgrid hrow">
 <span class="hname">
@@ -81,7 +76,6 @@ every minute. */}}
 {{- if .HasData}}
 <span class="mini">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></span>
 <span class="mini">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></span>
-<span class="mini">{{if .Req}}{{.Req}}{{end}}<span class="small ink2">{{.ReqTxt}}</span></span>
 {{- else}}
 <span class="small muted nodata">No history yet. It fills in with the next probes.</span>
 {{- end}}
@@ -89,22 +83,6 @@ every minute. */}}
 </div>
 {{- end}}
 </div></div>
-{{- end}}
-</section>
-
-<div class="twocol">
-<section class="card cardp traffic" aria-labelledby="tr-t">
-<div><h2 id="tr-t" class="h2">Requests through the edge</h2><p class="small muted">{{.Traffic.Sub}}</p></div>
-{{- if .TrafficOn}}
-{{.Traffic.Chart}}
-<details class="rtable"><summary>Show as a table</summary>
-<div class="tablescroll"><table class="tbl"><thead><tr><th>{{if eq .Range.Key "24h"}}Hour{{else}}Day{{end}}</th><th class="n">Requests</th><th class="n">5xx</th><th class="n">Data out</th></tr></thead>
-<tbody>
-{{- range .Traffic.Table}}<tr><td>{{.When}}</td><td class="n">{{.Req}}</td><td class="n">{{.Err}}</td><td class="n">{{.Bytes}}</td></tr>{{end}}
-</tbody></table></div>
-</details>
-{{- else}}
-<p class="muted">Traffic statistics are off, so Caddy keeps no access log. Turn them on in Settings.</p>
 {{- end}}
 </section>
 
@@ -118,5 +96,4 @@ every minute. */}}
 {{- else}}
 <p class="muted">Nothing has happened yet.</p>
 {{- end}}
-</section>
-</div>{{end}}
+</section>{{end}}

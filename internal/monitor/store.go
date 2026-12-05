@@ -18,12 +18,8 @@ const (
 	maxHostnameLen    = 253
 	maxStoreEvents    = 20000
 	// maxFutureSkew is how far ahead of the clock a sample's time may be.
-	// The access log is hostile input: a forged `ts` must not create slots.
+	// Sources are hostile input: a forged time must not create slots.
 	maxFutureSkew = 5 * time.Minute
-	// maxBackfill is the longest gap between two AddTraffic reads that is
-	// filled with "read, no requests" minutes. A longer gap means the reads
-	// stopped, and the minutes in it stay gaps.
-	maxBackfill = 10 * time.Minute
 )
 
 // StoreOptions configure a HistoryStore.
@@ -64,16 +60,13 @@ type HistoryStore struct {
 	dirty     bool
 	loadErr   error
 
-	probes     map[string]*tier[probeSlot]
-	traffic    map[string]*tier[trafficSlot] // "" is every hostname together
-	cov        tier[covSlot]
-	lastReadTo time.Time
-	gateway    tier[gatewaySlot]
-	edge       tier[edgeSlot]
-	lastRx     uint64
-	lastTx     uint64
-	haveCtrs   bool
-	events     []Event
+	probes   map[string]*tier[probeSlot]
+	gateway  tier[gatewaySlot]
+	edge     tier[edgeSlot]
+	lastRx   uint64
+	lastTx   uint64
+	haveCtrs bool
+	events   []Event
 
 	latestProbe   map[string]ProbeSample
 	latestGateway *GatewaySample
@@ -130,11 +123,8 @@ func (s *HistoryStore) SetHistoryDays(days int) {
 // reset empties every series. Call with mu held, or before sharing s.
 func (s *HistoryStore) reset() {
 	s.probes = map[string]*tier[probeSlot]{}
-	s.traffic = map[string]*tier[trafficSlot]{}
-	s.cov = tier[covSlot]{}
 	s.gateway = tier[gatewaySlot]{}
 	s.edge = tier[edgeSlot]{}
-	s.lastReadTo = time.Time{}
 	s.lastRx, s.lastTx, s.haveCtrs = 0, 0, false
 	s.events = nil
 	s.latestProbe = map[string]ProbeSample{}
@@ -163,13 +153,6 @@ func (s *HistoryStore) pruneLocked(now time.Time, force bool) {
 			delete(s.probes, h)
 		}
 	}
-	for h, t := range s.traffic {
-		t.prune(minCut, hourCut)
-		if t.empty() {
-			delete(s.traffic, h)
-		}
-	}
-	s.cov.prune(minCut, hourCut)
 	s.gateway.prune(minCut, hourCut)
 	s.edge.prune(minCut, hourCut)
 	evCut := now.Add(-time.Duration(s.days) * 24 * time.Hour)
@@ -309,80 +292,6 @@ func (s *HistoryStore) AddGateway(g GatewaySample) {
 	s.Notify(ChangeGateway)
 }
 
-// AddTraffic adds the samples to their minutes, and counts the minutes the
-// log has been read for as data (see Recorder).
-func (s *HistoryStore) AddTraffic(readTo time.Time, samples []TrafficSample) {
-	now := s.clock.Now()
-	s.mu.Lock()
-	s.pruneLocked(now, false)
-	for _, t := range samples {
-		minute := t.Minute.Truncate(time.Minute)
-		if !validHostname(t.Hostname) || s.tooFuture(now, minute) {
-			continue
-		}
-		host := s.trafficTier(t.Hostname)
-		if host == nil {
-			continue
-		}
-		add := func(sl *trafficSlot) {
-			for i, c := range t.ByClass {
-				add32(&sl.Req[i], c)
-			}
-			sl.Bytes += t.Bytes
-			if t.DurationSum > 0 {
-				sl.Dur += t.DurationSum.Seconds()
-			}
-			for i, c := range t.Latency {
-				add32(&sl.Hist[i], c)
-			}
-		}
-		update(s, now, host, minute, add)
-		update(s, now, s.trafficTier(""), minute, add)
-		s.markRead(now, minute)
-	}
-	if !s.tooFuture(now, readTo) && readTo.After(s.lastReadTo) {
-		// The first read, or one after the reads stopped, covers only the
-		// last whole minute before readTo.
-		from := s.lastReadTo
-		if from.IsZero() || readTo.Sub(from) > maxBackfill {
-			from = readTo.Add(-time.Minute)
-		}
-		for m := from.Truncate(time.Minute); !m.Add(time.Minute).After(readTo); m = m.Add(time.Minute) {
-			s.markRead(now, m)
-		}
-		s.lastReadTo = readTo
-	}
-	s.dirty = true
-	s.mu.Unlock()
-	s.Notify(ChangeTraffic)
-}
-
-func (s *HistoryStore) trafficTier(host string) *tier[trafficSlot] {
-	tr := s.traffic[host]
-	if tr == nil {
-		if len(s.traffic) >= maxStoreHostnames+1 {
-			return nil
-		}
-		tr = &tier[trafficSlot]{}
-		s.traffic[host] = tr
-	}
-	return tr
-}
-
-// markRead records that the access log was read for the minute starting at m.
-func (s *HistoryStore) markRead(now, m time.Time) {
-	minCut, hourCut := s.cuts(now)
-	mk := minuteKey(m)
-	if mk < minCut || s.cov.Min.has(mk) {
-		return
-	}
-	s.cov.Min.at(mk).N = 1
-	if hk := hourKey(m); hk >= hourCut {
-		inc16(&s.cov.Hour.at(hk).N)
-	}
-}
-
-// AddEdge keeps e as the latest and adds it to the edge series.
 func (s *HistoryStore) AddEdge(e EdgeSample) {
 	now := s.clock.Now()
 	e = cloneEdge(e)
@@ -571,23 +480,6 @@ func (s *HistoryStore) combine(sr Series, minute bool, lo, hi int64) (float64, i
 	switch sr.Metric {
 	case MetricAvailability, MetricConnect, MetricTLS, MetricTLSP50, MetricTLSP95, MetricCertExpiry:
 		return combineProbe(sr.Metric, pick(s.probes[sr.Hostname]))
-	case MetricRequests, MetricRequests4xx, MetricRequests5xx, MetricBytesOut,
-		MetricDurationMean, MetricDurationP50, MetricDurationP95:
-		var slots []trafficSlot
-		if tr := s.traffic[sr.Hostname]; tr != nil {
-			if minute {
-				slots = tr.Min.span(lo, hi)
-			} else {
-				slots = tr.Hour.span(lo, hi)
-			}
-		}
-		var covered []covSlot
-		if minute {
-			covered = s.cov.Min.span(lo, hi)
-		} else {
-			covered = s.cov.Hour.span(lo, hi)
-		}
-		return combineTraffic(sr.Metric, slots, covered)
 	case MetricTunnelUp, MetricHandshakeAge, MetricRx, MetricTx:
 		if sr.Hostname != "" {
 			return 0, 0
@@ -655,52 +547,6 @@ func combineProbe(m Metric, slots []probeSlot) (float64, int) {
 		}
 	}
 	return 0, 0
-}
-
-func combineTraffic(m Metric, slots []trafficSlot, covered []covSlot) (float64, int) {
-	var n int
-	for _, c := range covered {
-		n += int(c.N)
-	}
-	if n == 0 {
-		return 0, 0
-	}
-	var req, req4, req5, bytes uint64
-	var dur float64
-	var hist [LatencyBuckets]uint64
-	for _, sl := range slots {
-		for _, c := range sl.Req {
-			req += uint64(c)
-		}
-		req4 += uint64(sl.Req[3])
-		req5 += uint64(sl.Req[4])
-		bytes += sl.Bytes
-		dur += sl.Dur
-		for i, c := range sl.Hist {
-			hist[i] += uint64(c)
-		}
-	}
-	switch m {
-	case MetricRequests:
-		return float64(req), n
-	case MetricRequests4xx:
-		return float64(req4), n
-	case MetricRequests5xx:
-		return float64(req5), n
-	case MetricBytesOut:
-		return float64(bytes), n
-	case MetricDurationMean:
-		if req > 0 {
-			return dur / float64(req), n
-		}
-	case MetricDurationP50:
-		v, _ := histQuantile(&hist, 0.5)
-		return v, n
-	case MetricDurationP95:
-		v, _ := histQuantile(&hist, 0.95)
-		return v, n
-	}
-	return 0, n
 }
 
 func combineGateway(m Metric, slots []gatewaySlot) (float64, int) {
