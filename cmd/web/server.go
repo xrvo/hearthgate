@@ -83,6 +83,8 @@ type server struct {
 	opLock  *monitor.OpLock
 	ops     *opsState // P1: the operations runner, the tray and Apply
 	hub     liveHub   // L1: the SSE hub (live.go)
+	// CX4: the opt-in update check (updatecheck.go).
+	updates *updateCheck
 	// monitored closes once the sampler and the store have stopped
 	// (monitoring.go); nil without monitoring.
 	monitored <-chan struct{}
@@ -131,6 +133,7 @@ func newServer(st Startup) (*server, error) {
 	}
 	s.edgeSSH = s.readEdgeSSH
 	s.ops = newOpsState(s)
+	s.updates = newUpdateCheck(s.state, st.Version, func() time.Time { return s.now() }, s.log.Printf) // CX4
 	s.sessions = newSessionStore(func() time.Time { return s.now() }, s.passwordStamp)
 
 	var err error
@@ -507,6 +510,7 @@ type page struct {
 	// EdgeStale is the count on the Edge nav item's badge (edge files the VPS
 	// doesn't have yet), set by decorate: as fresh as the page load.
 	EdgeStale int
+	Update    *updateView // CX4: the update check, for the Dashboard's and Settings' notice
 }
 
 type navItem struct{ Key, Label, Path string }
@@ -616,6 +620,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 	if sess, ok := sessionOf(r); ok {
 		p.CSRF, p.SignedIn, p.SSH = sess.csrf, true, s.edgeSSH()
 		s.decorate(r, &p)
+		p.Update = s.updates.view() // CX4
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {

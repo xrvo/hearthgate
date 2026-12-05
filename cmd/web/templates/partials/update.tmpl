@@ -1,0 +1,27 @@
+{{/* Ticket CX4: the update check. "update-notice" (data: *updateView, may be
+nil) is the Dashboard's and Settings' notice of a newer release;
+"update-settings" (data: the page) is Settings' section with the toggle. The
+tag and name come from the release feed: html/template escapes them, and
+updatecheck.go has checked and cut them first. */}}
+{{define "update-notice"}}{{with .}}{{if and .On .Newer}}
+<p class="notice info" role="status"><span>Hearthgate {{.Latest}}{{with .Name}} ({{.}}){{end}} is out; this is {{.Current}}. <a href="{{.URL}}">What's new</a>. To update, change Hearthgate's image tag in the compose file, then <code>docker compose pull</code> and <code>docker compose up -d</code>.</span></p>
+{{- end}}{{end}}{{end}}
+
+{{define "update-settings"}}{{with .Update}}
+<section class="card cardp" aria-labelledby="set-updates">
+<h2 id="set-updates" class="h2">Update check</h2>
+<p class="ink2">Off unless you turn it on. When on, Hearthgate asks GitHub (api.github.com) once a day for the latest release and says here and on the Dashboard when a newer one is out. The request carries nothing about this install, and Hearthgate installs nothing by itself.</p>
+{{- template "update-notice" .}}
+<dl class="kv">
+<dt>This version</dt><dd class="mono">{{.Current}}</dd>
+<dt>Update check</dt><dd>{{if .On}}On{{else}}Off{{end}}</dd>
+{{- if .On}}
+<dt>Latest release</dt><dd>{{if .Latest}}<span class="mono">{{.Latest}}</span>{{with .Name}} ({{.}}){{end}}, checked {{.Checked.UTC.Format "2 Jan 2006, 15:04"}} UTC{{if .Dev}}: this build has no version to compare{{else if not .Newer}}: nothing newer{{end}}{{else}}Not checked yet{{end}}</dd>
+{{- end}}
+</dl>
+{{- with .Problem}}
+<p class="notice warn" role="status">{{.}}</p>
+{{- end}}
+<form method="post" action="/settings/updates">{{template "csrf" $}}<input type="hidden" name="check" value="{{if .On}}off{{else}}on{{end}}"><button class="btn2" type="submit">{{if .On}}Turn the update check off{{else}}Turn the update check on{{end}}</button></form>
+</section>
+{{- end}}{{end}}
