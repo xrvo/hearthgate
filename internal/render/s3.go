@@ -97,8 +97,7 @@ type Input struct {
 	Images Images
 }
 
-// RenderHomeTunnel renders HomeWireGuardConf and HomeRules (CB3).
-func RenderHomeTunnel(in Input) (Files, error) { return nil, ErrNotImplemented }
+// CB3: RenderHomeTunnel (HomeWireGuardConf and HomeRules) is in s3_home.go.
 
 // RenderCaddy renders HomeCaddyJSON with encoding/json (CB4).
 func RenderCaddy(in Input) (Files, error) { return nil, ErrNotImplemented }

@@ -1,0 +1,28 @@
+# Written by Hearthgate. Static: no value from settings reaches this file.
+# Home WireGuard's PostUp loads it with `iptables-restore --noflush` into a fresh netns, so Docker's DNS rules stay.
+# Rules match addresses, never eth* names. FORWARD lets through only flows our own DNAT created.
+*nat
+:{{.Pre}} - [0:0]
+:{{.Post}} - [0:0]
+-A PREROUTING -j {{.Pre}}
+-A POSTROUTING -j {{.Post}}
+# Tunnel -> Caddy :{{.HTTPS}}; SNAT so Caddy's replies come back this way. The PROXY header carries the client.
+-A {{.Pre}} -i wg0 -s {{.TunnelEdge}} -d {{.TunnelHome}} -p tcp --dport {{.HTTPS}} -j DNAT --to-destination {{.Caddy}}:{{.HTTPS}}
+-A {{.Post}} -d {{.Caddy}} -p tcp --dport {{.HTTPS}} -j SNAT --to-source {{.DMZHome}}
+# Hubs on mgmt -> gateway:{{.FwdFirst}}-{{.FwdLast}} -> the edge, which relays each port to its agent.
+-A {{.Pre}} -s {{.Mgmt}} -d {{.MgmtHome}} -p tcp --dport {{.FwdFirst}}:{{.FwdLast}} -j DNAT --to-destination {{.TunnelEdge}}
+-A {{.Post}} -o wg0 -s {{.Mgmt}} -d {{.TunnelEdge}} -p tcp --dport {{.FwdFirst}}:{{.FwdLast}} -j SNAT --to-source {{.TunnelHome}}
+COMMIT
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A FORWARD -i wg0 -s {{.TunnelEdge}} -d {{.Caddy}} -p tcp --dport {{.HTTPS}} -m conntrack --ctstate DNAT -j ACCEPT
+-A FORWARD -o wg0 -s {{.Mgmt}} -d {{.TunnelEdge}} -p tcp --dport {{.FwdFirst}}:{{.FwdLast}} -m conntrack --ctstate DNAT -j ACCEPT
+# Home sends nothing into the tunnel itself but replies; the probes, forwarded from mgmt, are the nudge.
+-A OUTPUT -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A OUTPUT -o wg0 -j DROP
+COMMIT
