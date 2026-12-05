@@ -103,12 +103,12 @@ type Input struct {
 func RenderCaddy(in Input) (Files, error) { return renderCaddy(in) }
 
 // RenderEdgeTunnel renders EdgeWireGuardConf and EdgeRules (CB5).
-func RenderEdgeTunnel(in Input) (Files, error) { return nil, ErrNotImplemented }
+func RenderEdgeTunnel(in Input) (Files, error) { return renderEdgeTunnel(in) }
 
 // RenderEdgeNginx renders EdgeNginxConf, whose 45899 server returns
 // EdgeAnswer(edgeHash); edgeHash "" renders the form EdgeHash covers (CB5,
 // CM1).
-func RenderEdgeNginx(in Input, edgeHash string) (Files, error) { return nil, ErrNotImplemented }
+func RenderEdgeNginx(in Input, edgeHash string) (Files, error) { return renderEdgeNginx(in, edgeHash) }
 
 // RenderEdgeCompose renders EdgeCompose (CB7, CB9). It holds no hash.
 func RenderEdgeCompose(in Input) (Files, error) { return nil, ErrNotImplemented }
