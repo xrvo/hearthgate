@@ -33,8 +33,8 @@ func TestS3Contract(t *testing.T) {
 			t.Errorf("%s: %d has no command", path, a)
 		}
 	}
-	// CB3, CB4: RenderHomeTunnel and RenderCaddy are built.
-	for _, f := range []func(Input) (Files, error){RenderEdgeTunnel, RenderEdgeCompose, RenderAll} {
+	// CB3, CB4, CB5: RenderHomeTunnel, RenderCaddy and RenderEdgeTunnel are built.
+	for _, f := range []func(Input) (Files, error){RenderEdgeCompose, RenderAll} {
 		if _, err := f(Input{}); !errors.Is(err, ErrNotImplemented) {
 			t.Fatalf("a stub returned %v", err)
 		}
