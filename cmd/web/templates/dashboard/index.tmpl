@@ -8,6 +8,7 @@ every minute. */}}
 {{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
+{{template "update-notice" $.Update}}{{/* CX4 */}}
 <div class="dashhead">
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
 <div class="seg" role="group" aria-label="Time range">

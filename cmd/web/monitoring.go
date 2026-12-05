@@ -30,6 +30,7 @@ func newMonitoredServer(st Startup) (UI, error) {
 		s.Close()
 		return nil, err
 	}
+	go s.updates.run(s.ctx) // CX4: asks nothing while the check is off
 	return s, nil
 }
 
