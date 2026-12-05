@@ -1,0 +1,13 @@
+# Written by Hearthgate from its settings and keys: change them in the web UI, not here.
+# Home WireGuard reads this at start; PostUp loads the firewall from home-noflush.rules.
+[Interface]
+PrivateKey = {{.HomePrivate}}
+Address = {{.HomeAddress}}
+PostUp = {{.PostUp}}
+
+[Peer]
+PublicKey = {{.EdgePublic}}
+PresharedKey = {{.Preshared}}
+AllowedIPs = {{.EdgeIP}}/32
+Endpoint = {{.Endpoint}}
+PersistentKeepalive = 25

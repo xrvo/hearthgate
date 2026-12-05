@@ -1,0 +1,13 @@
+# Written by Hearthgate from its settings and keys: change them in the web UI, not here.
+# Home WireGuard reads this at start; PostUp loads the firewall from home-noflush.rules.
+[Interface]
+PrivateKey = 4LgnJxde5q6PMt+goxoZyGnNhnnOTEbAXjlrD/TLg3U=
+Address = 10.210.0.2/30
+PostUp = iptables-restore --noflush /config/wg_confs/home-noflush.rules
+
+[Peer]
+PublicKey = 1R47g9ZuVkY/6oPOVvHA7f/5adMyktHI9xkToCVw/BE=
+PresharedKey = AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+AllowedIPs = 10.210.0.1/32
+Endpoint = 203.0.113.7:51820
+PersistentKeepalive = 25
