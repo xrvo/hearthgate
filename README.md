@@ -11,6 +11,10 @@
   <a href="https://hearthgate.io/docs/concepts/security-model/">Security model</a>
 </p>
 
+> [!WARNING]
+> **Early release.** Hearthgate is under active development, with large breaking changes. Features, the compose
+> file and stored data may change between releases with no upgrade path. Pin a version tag and expect to reinstall.
+
 Tools like Pangolin, Cloudflare Tunnel and most reverse-proxy-on-a-VPS setups share one design choice: TLS ends on the cloud server, and the cloud server decides what it can reach inside your network. Whoever controls that server (a provider, an attacker, a bad image update) can read your logins and reconfigure its way further in.
 
 Hearthgate turns that around. The VPS is a dumb pipe that forwards encrypted traffic. Your home server holds the TLS keys, the firewall policy and the only config file.
