@@ -85,6 +85,7 @@ type server struct {
 	hub     liveHub   // L1: the SSE hub (live.go)
 	// CX4: the opt-in update check (updatecheck.go).
 	updates *updateCheck
+	uireach *monitor.UIReachWatch // CX1: the UI-reachable-from-apps check (uireach.go); nil without monitoring
 	// monitored closes once the sampler and the store have stopped
 	// (monitoring.go); nil without monitoring.
 	monitored <-chan struct{}
@@ -510,7 +511,8 @@ type page struct {
 	// EdgeStale is the count on the Edge nav item's badge (edge files the VPS
 	// doesn't have yet), set by decorate: as fresh as the page load.
 	EdgeStale int
-	Update    *updateView // CX4: the update check, for the Dashboard's and Settings' notice
+	Update    *updateView  // CX4: the update check, for the Dashboard's and Settings' notice
+	UIReach   *uiReachView // CX1: apps can reach the UI through the host (uireach.go)
 }
 
 type navItem struct{ Key, Label, Path string }
@@ -621,6 +623,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 		p.CSRF, p.SignedIn, p.SSH = sess.csrf, true, s.edgeSSH()
 		s.decorate(r, &p)
 		p.Update = s.updates.view() // CX4
+		p.UIReach = s.uiReachView() // CX1
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {

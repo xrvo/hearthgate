@@ -9,6 +9,7 @@ every minute. */}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
 {{template "update-notice" $.Update}}{{/* CX4 */}}
+{{template "uireach-notice" $.UIReach}}{{/* CX1 */}}
 <div class="dashhead">
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
 <div class="seg" role="group" aria-label="Time range">
