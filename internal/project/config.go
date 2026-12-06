@@ -18,11 +18,11 @@ import (
 // from its mounted project directory. Its file access is in paths.go and
 // confine.go.
 type Project struct {
-	// Dir is the project directory, holding generated/.
+	// Dir is the data directory (DataDir in the container; CB6): it holds
+	// hearthgate.yml, state.json and, until CB7, generated/.
 	Dir string
 	// ConfigPath is a hearthgate.yml named with ctl's -config, read and
-	// written as given. Empty means generated/hearthgate.yml, behind the
-	// top-level link (see SettleConfig).
+	// written as given. Empty means Dir/hearthgate.yml.
 	ConfigPath string
 }
 

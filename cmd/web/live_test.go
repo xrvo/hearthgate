@@ -445,7 +445,7 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	if len(secrets) != 3 {
 		t.Fatalf("%d keys in the test state.json", len(secrets))
 	}
-	if _, err := os.Stat(filepath.Join(o.dir, "generated", "state.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(o.dir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
 	leaks := func(where, frag string) {

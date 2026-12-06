@@ -153,10 +153,10 @@ func run(ctx context.Context, args []string, in io.Reader, out, errw io.Writer) 
 	if !a.cfgSet {
 		a.cfgPath = filepath.Join(a.dir, proj.ConfigName)
 	}
-	// Put hearthgate.yml in its place, and refuse files the web UI could
-	// have turned into links out of generated/ (spike S3).
+	// Refuse files the web UI could have turned into links out of
+	// generated/ (spike S3). CB6: hearthgate.yml has no link to settle.
 	p := a.project()
-	for _, check := range []func() error{p.SettleConfig, p.CheckKnownHosts} {
+	for _, check := range []func() error{p.CheckKnownHosts} {
 		if err := check(); err != nil {
 			fmt.Fprintf(errw, "error: %v\n", withPermissionHelp(err))
 			return 1

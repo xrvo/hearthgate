@@ -248,7 +248,10 @@ func (p *Project) check(files render.Files, withState bool) error {
 	defer root.Close()
 	paths := p.changedPaths(root, files)
 	if withState {
-		paths = append(paths, GeneratedDir+"/"+stateName, GeneratedDir+"/"+stateName+".bak")
+		// CB6: the keys are in Dir now, not under generated/.
+		if err := p.preflightState(); err != nil {
+			return err
+		}
 	}
 	return p.preflight(root, paths)
 }

@@ -242,7 +242,7 @@ func TestWizardManualPath(t *testing.T) {
 		}
 	}
 	// The edge's keys never reach the page.
-	st, err := state.Load(filepath.Join(w.s.dir, "generated", "state.json"))
+	st, err := state.Load(filepath.Join(w.s.dir, "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

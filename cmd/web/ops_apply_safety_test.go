@@ -51,7 +51,7 @@ func TestApplyPushesWhenTheEdgeIsBehind(t *testing.T) {
 // removes them, a failed one keeps them for the retry.
 func TestMarkPushedRemovesTheKeyBackup(t *testing.T) {
 	o := newOpsHarness(t)
-	bak := filepath.Join(o.dir, "generated", "state.json.bak")
+	bak := filepath.Join(o.dir, "state.json.bak")
 	os.WriteFile(bak, []byte("old keys"), 0o600)
 	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
 

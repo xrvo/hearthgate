@@ -285,9 +285,9 @@ func (s *server) trustHostKeys(lines []string) error {
 // ---------------------------------------------------------------------------
 // edge.ssh in hearthgate.yml
 
-// readConfigDoc reads generated/hearthgate.yml as written.
+// readConfigDoc reads hearthgate.yml as written.
 func (s *server) readConfigDoc() ([]byte, error) {
-	f, err := os.OpenInRoot(filepath.Join(s.dir, "generated"), "hearthgate.yml")
+	f, err := os.OpenInRoot(s.dir, "hearthgate.yml") // CB6: in the data directory
 	if err != nil {
 		return nil, err
 	}

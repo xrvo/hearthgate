@@ -186,7 +186,7 @@ func TestEdgeMarksHandshakeNeedsAnEarlierMark(t *testing.T) {
 func TestEdgeMarksPortAnswering(t *testing.T) {
 	h := newMarksHarness(t)
 	cfg := strings.Replace(edgeTestConfig, "  dir: hearthgate\n", "  dir: hearthgate\n  https_port: 8443\n", 1)
-	if err := os.WriteFile(filepath.Join(h.dir, "generated", "hearthgate.yml"), []byte(cfg), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(h.dir, "hearthgate.yml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h.edit(pathCompose, func(s string) string { return strings.Replace(s, `"443:443"`, `"8443:443"`, 1) })

@@ -1,0 +1,204 @@
+package project
+
+// The volume writer (plan C decisions 4 and 6; spikes/formats.md, "/data"
+// and "Rendered files"). Hearthgate writes only into its own volume (DataDir)
+// and the two volumes home's stock containers mount read-only (OutDir's
+// wireguard/ and caddy/). Every file goes to a temporary file in the same
+// directory, gets its mode with fchmod (so the umask never decides it) and is
+// renamed over the old one, so a reader such as Caddy's --watch never sees a
+// half-written file. Each volume is opened as an os.Root, so no name or link
+// leads a write out of it.
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/xrvo/hearthgate/internal/render"
+)
+
+// OutDir holds the volumes home's consumers mount: OutWireGuardDir and
+// OutCaddyDir. The image owns both 65532:0 0750; Hearthgate never makes them.
+const OutDir = "/out"
+
+// outVolumes are the directories under OutDir Hearthgate writes, by the
+// first element of a home key minus render.HomePrefix.
+var outVolumes = []string{
+	strings.TrimPrefix(OutWireGuardDir, OutDir+"/"),
+	strings.TrimPrefix(OutCaddyDir, OutDir+"/"),
+}
+
+// Volumes names the places Hearthgate writes. Tests point them at temporary
+// directories; the container uses DefaultVolumes.
+type Volumes struct {
+	Data string // DataDir: Hearthgate's own files
+	Out  string // OutDir: wireguard/ and caddy/ below it
+}
+
+// DefaultVolumes is where the volumes are in the hearthgate container.
+var DefaultVolumes = Volumes{Data: DataDir, Out: OutDir}
+
+// WriteAtomic writes data as name inside root at mode: to a new temporary
+// file in name's directory, fchmod'ed to mode whatever the umask, synced,
+// then renamed over name. A reader sees the old file or the new one, never
+// part of one; a crash or a full disk leaves the old one. A link at name is
+// replaced, not followed. name's directory must exist.
+func WriteAtomic(root *os.Root, name string, data []byte, mode fs.FileMode) error {
+	dir := path.Dir(name)
+	tmp := path.Join(dir, "."+path.Base(name)+".tmp-"+strconv.FormatUint(rand.Uint64(), 36))
+	// Created private: the mode below is set only once the content is whole.
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
+		root.Remove(tmp)
+		return err
+	}
+	// Best effort: make the rename itself durable.
+	if d, err := root.Open(dir); err == nil {
+		d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
+// openDir opens dir as an os.Root. It refuses a dir that is a link or not a
+// directory: an os.Root confines what is below it, not its own path.
+func openDir(dir string) (*os.Root, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory: Hearthgate writes only into a real directory", dir)
+	}
+	return os.OpenRoot(dir)
+}
+
+// homeTarget splits a home key ("home/caddy/caddy.json") into the volume
+// directory and the file name in it. Only flat names in the two volumes are
+// accepted.
+func (v Volumes) homeTarget(key string) (dir, name string, err error) {
+	rest, ok := strings.CutPrefix(key, render.HomePrefix)
+	vol, name, flat := strings.Cut(rest, "/")
+	if !ok || !flat || !slices.Contains(outVolumes, vol) || name == "" || strings.Contains(name, "/") ||
+		strings.HasPrefix(name, ".") || !fs.ValidPath(rest) {
+		return "", "", fmt.Errorf("refusing to write %q: Hearthgate writes home files only as %swireguard/<name> or %scaddy/<name>", key, render.HomePrefix, render.HomePrefix)
+	}
+	return filepath.Join(v.Out, vol), name, nil
+}
+
+// WriteHome writes a home file, by its render key (render.HomeCaddyJSON,
+// render.HomeWireGuardConf, …), into its volume at render.HomeFileMode
+// (0640), atomically. The volume directory must exist: the image owns it.
+func (v Volumes) WriteHome(key string, data []byte) error {
+	dir, name, err := v.homeTarget(key)
+	if err != nil {
+		return err
+	}
+	root, err := openDir(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return WriteAtomic(root, name, data, render.HomeFileMode)
+}
+
+// ReadHome reads a home file by its render key. A missing file is an error
+// matching fs.ErrNotExist; anything but a regular file is refused.
+func (v Volumes) ReadHome(key string) ([]byte, error) {
+	dir, name, err := v.homeTarget(key)
+	if err != nil {
+		return nil, err
+	}
+	root, err := openDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir, name))
+	}
+	return root.ReadFile(name)
+}
+
+// WriteData writes name, a flat name in the data volume, at mode,
+// atomically. Plan B's web data has its own writers on its os.Root; this is
+// for the project's files (formats.md's /data table).
+func (v Volumes) WriteData(name string, data []byte, mode fs.FileMode) error {
+	if !fs.ValidPath(name) || name == "." || strings.Contains(name, "/") {
+		return fmt.Errorf("refusing to write %q: not a file name in %s", name, v.Data)
+	}
+	root, err := openDir(v.Data)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return WriteAtomic(root, name, data, mode)
+}
+
+// FirstStart writes render.CaddyFirstStart ("{}") as caddy.json when there
+// is none, so Caddy, which waits on Hearthgate's health, can start (decision
+// 6). It never rewrites an existing file, whatever it holds: configs come
+// only from saved settings, at Apply. It reports whether it wrote.
+func (v Volumes) FirstStart() (wrote bool, err error) {
+	if _, err := v.statHome(render.HomeCaddyJSON); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if err := v.WriteHome(render.HomeCaddyJSON, []byte(render.CaddyFirstStart)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// CaddyReady says whether caddy.json is there as a regular file: the half of
+// `hearthgate health` that Caddy's start waits on.
+func (v Volumes) CaddyReady() error {
+	info, err := v.statHome(render.HomeCaddyJSON)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", filepath.Join(v.Out, strings.TrimPrefix(render.HomeCaddyJSON, render.HomePrefix)))
+	}
+	return nil
+}
+
+// statHome is Lstat for a home file by its render key.
+func (v Volumes) statHome(key string) (fs.FileInfo, error) {
+	dir, name, err := v.homeTarget(key)
+	if err != nil {
+		return nil, err
+	}
+	root, err := openDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Lstat(name)
+}

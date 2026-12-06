@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
@@ -87,6 +86,7 @@ func TestWriteStaysInGenerated(t *testing.T) {
 	t.Run("generated itself a link", func(t *testing.T) {
 		p, files := renderTestFiles(t)
 		gen := filepath.Join(p.Dir, "generated")
+		os.MkdirAll(gen, 0o755)
 		outside := t.TempDir()
 		if err := os.Rename(gen, filepath.Join(outside, "was")); err != nil {
 			t.Fatal(err)
@@ -108,26 +108,29 @@ func TestWriteStaysInGenerated(t *testing.T) {
 }
 
 // Reads are confined too: a planted state.json or hearthgate.yml link must
-// not let ctl, as root, read a file outside generated/.
-func TestReadsStayInGenerated(t *testing.T) {
+// not lead a read out of the data directory.
+func TestReadsStayInTheDataDir(t *testing.T) {
 	p, _ := applyTestProject(t)
 	secret := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secret, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	symlink(t, secret, filepath.Join(p.Dir, "generated/state.json"))
+	symlink(t, secret, filepath.Join(p.Dir, "state.json"))
 	if _, err := p.LoadState(); err == nil || strings.Contains(err.Error(), "corrupt") {
-		t.Errorf("LoadState read through a link out of generated/: %v", err)
+		t.Errorf("LoadState read through a link out of the data directory: %v", err)
 	}
 	if _, err := loadStateAt(p.StatePath()); err == nil || strings.Contains(err.Error(), "corrupt") {
-		t.Errorf("loadStateAt read through a link out of generated/: %v", err)
+		t.Errorf("loadStateAt read through a link out of the data directory: %v", err)
 	}
-	if err := os.Remove(filepath.Join(p.Dir, "generated/hearthgate.yml")); err != nil {
+	if err := os.Remove(filepath.Join(p.Dir, "hearthgate.yml")); err != nil {
 		t.Fatal(err)
 	}
-	symlink(t, secret, filepath.Join(p.Dir, "generated/hearthgate.yml"))
+	symlink(t, secret, filepath.Join(p.Dir, "hearthgate.yml"))
 	if data, err := p.ReadConfig(); err == nil {
-		t.Errorf("ReadConfig read through a link out of generated/: %q", data)
+		t.Errorf("ReadConfig read through a link out of the data directory: %q", data)
+	}
+	if p.HasConfig() {
+		t.Error("HasConfig counted a link")
 	}
 }
 
@@ -151,124 +154,6 @@ func TestCheckKnownHosts(t *testing.T) {
 	if err := p.CheckKnownHosts(); err != nil {
 		t.Errorf("a regular known_hosts: %v", err)
 	}
-}
-
-func TestSettleConfig(t *testing.T) {
-	const a, b = "edge: {address: a}\n", "edge: {address: b}\n"
-	top := func(p *Project) string { return filepath.Join(p.Dir, ConfigName) }
-	gen := func(p *Project) string { return filepath.Join(p.Dir, ConfigLink) }
-	write := func(t *testing.T, path, content string, age time.Duration) {
-		t.Helper()
-		os.MkdirAll(filepath.Dir(path), 0o755)
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(-age)
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	linked := func(t *testing.T, p *Project, want string) {
-		t.Helper()
-		if target, err := os.Readlink(top(p)); err != nil || target != ConfigLink {
-			t.Errorf("top-level hearthgate.yml is not the link: %q, %v", target, err)
-		}
-		if data, _ := os.ReadFile(gen(p)); string(data) != want {
-			t.Errorf("generated/hearthgate.yml = %q, want %q", data, want)
-		}
-	}
-
-	t.Run("nothing yet", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		if err := p.SettleConfig(); err != nil {
-			t.Fatal(err)
-		}
-		if entries, _ := os.ReadDir(p.Dir); len(entries) != 0 {
-			t.Errorf("wrote %v", entries)
-		}
-	})
-	t.Run("set up by the web UI", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, gen(p), a, 0)
-		if err := p.SettleConfig(); err != nil {
-			t.Fatal(err)
-		}
-		linked(t, p, a)
-		if err := p.SettleConfig(); err != nil {
-			t.Errorf("second run: %v", err)
-		}
-	})
-	t.Run("0.1.x file is moved", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, top(p), a, 0)
-		if err := p.SettleConfig(); err != nil {
-			t.Fatal(err)
-		}
-		linked(t, p, a)
-	})
-	t.Run("link replaced by the same content", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, gen(p), a, 0)
-		write(t, top(p), a, time.Hour)
-		if err := p.SettleConfig(); err != nil {
-			t.Fatal(err)
-		}
-		linked(t, p, a)
-	})
-	t.Run("newer edit at the top level is moved back", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, gen(p), a, time.Hour)
-		write(t, top(p), b, 0)
-		if err := p.SettleConfig(); err != nil {
-			t.Fatal(err)
-		}
-		linked(t, p, b)
-	})
-	t.Run("newer web UI edit is not overwritten", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, top(p), a, time.Hour)
-		write(t, gen(p), b, 0)
-		err := p.SettleConfig()
-		if err == nil || !strings.Contains(err.Error(), "differ") {
-			t.Fatalf("both differ, generated newer: %v", err)
-		}
-		if data, _ := os.ReadFile(gen(p)); string(data) != b {
-			t.Errorf("generated/hearthgate.yml was overwritten: %q", data)
-		}
-		if info, _ := os.Lstat(top(p)); info == nil || !info.Mode().IsRegular() {
-			t.Error("the top-level file was replaced")
-		}
-	})
-	t.Run("a link elsewhere is refused", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, gen(p), a, 0)
-		symlink(t, "generated/other.yml", top(p))
-		if err := p.SettleConfig(); err == nil || !strings.Contains(err.Error(), "is a link to") {
-			t.Errorf("a foreign link: %v", err)
-		}
-	})
-	t.Run("a directory is refused", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		os.Mkdir(top(p), 0o755)
-		if err := p.SettleConfig(); err == nil {
-			t.Error("a directory at hearthgate.yml was accepted")
-		}
-	})
-	t.Run("-config is left alone", func(t *testing.T) {
-		p := &Project{Dir: t.TempDir()}
-		write(t, top(p), a, 0)
-		p.ConfigPath = top(p)
-		if err := p.SettleConfig(); err != nil {
-			t.Fatal(err)
-		}
-		if info, _ := os.Lstat(top(p)); info == nil || !info.Mode().IsRegular() {
-			t.Error("SettleConfig moved a -config file")
-		}
-		mustNotExist(t, gen(p), "SettleConfig wrote generated/ with -config")
-		if data, err := p.ReadConfig(); err != nil || !bytes.Equal(data, []byte(a)) {
-			t.Errorf("ReadConfig with -config: %q, %v", data, err)
-		}
-	})
 }
 
 // caddy and stream reload themselves when the files in their directories

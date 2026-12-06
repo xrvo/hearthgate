@@ -15,7 +15,7 @@ var ErrLocked = errors.New("another Hearthgate command is changing the project: 
 const lockName = ".lock"
 
 // lockWait is how long Lock waits for another holder; the holders (Init,
-// Apply, SettleConfig) work for a moment, not for minutes.
+// Apply) work for a moment, not for minutes.
 var lockWait = 30 * time.Second
 
 const lockPoll = 20 * time.Millisecond
@@ -23,7 +23,7 @@ const lockPoll = 20 * time.Millisecond
 // Lock takes the project lock, an advisory flock on generated/.lock, and
 // returns the function that releases it. The lock is between processes (ctl
 // and the web UI) and between callers in one process: it is not reentrant, so
-// a caller that holds it must not call Init, Apply or SettleConfig, which
+// a caller that holds it must not call Init or Apply, which
 // take it themselves. It waits up to 30 seconds, until ctx is done, and then
 // fails with ErrLocked. Where there are no flocks (not Unix) it never waits.
 //

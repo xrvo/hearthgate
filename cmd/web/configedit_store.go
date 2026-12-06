@@ -1,17 +1,12 @@
 // Ticket P0: where hearthgate.yml is read and written (spikes/S3.md; R5).
 //
-// The file is /work/generated/hearthgate.yml, reached through an os.Root on
-// generated/ so no link leads anywhere else, and written in place, so it
-// keeps its inode, owner and mode, and R5's top-level link keeps pointing at
-// it. Every write records the file's SHA-256 in web-data's
+// The file is /data/hearthgate.yml, reached through an os.Root on the data
+// directory so no link leads anywhere else, and written atomically at 0600
+// (project.WriteAtomic; CB6: no top-level link any more, so configReadOnly
+// is no longer reached). Every write records the file's SHA-256 in
 // last-write.sha256. A file that doesn't match it was changed outside
 // Hearthgate: nothing saves over it until it is adopted (validated, then
 // rewritten in the UI's form).
-//
-// The top-level hearthgate.yml must be R5's link (or missing, until ctl makes
-// it). When it is a regular file, an editor replaced the link and ctl hasn't
-// moved the file back yet: the UI shows that file read-only and asks for
-// `ctl apply` once.
 package main
 
 import (
@@ -23,7 +18,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -49,7 +43,7 @@ var (
 	errConfigStale    = errors.New("hearthgate.yml changed since this page was shown")
 	errConfigOutside  = errors.New("hearthgate.yml was changed outside Hearthgate and must be adopted first")
 	errConfigReadOnly = errors.New("the top-level hearthgate.yml is not the link ctl makes: run `docker compose run --rm ctl apply` once")
-	errConfigMissing  = fmt.Errorf("there is no generated/hearthgate.yml yet: %w", fs.ErrNotExist)
+	errConfigMissing  = fmt.Errorf("there is no hearthgate.yml yet: %w", fs.ErrNotExist)
 	// errConfigInvalid: the form has problems, in its Errs.
 	errConfigInvalid = errors.New("the change has problems")
 	// errConfigNoUndo: the last change (an adoption, a new file, SSH on or
@@ -62,7 +56,7 @@ var (
 type configStatus int
 
 const (
-	configMissing  configStatus = iota + 1 // no generated/hearthgate.yml yet (the wizard writes it)
+	configMissing  configStatus = iota + 1 // no hearthgate.yml yet (the wizard writes it)
 	configManaged                          // as the UI last wrote it
 	configOutside                          // changed outside Hearthgate: adopt it to edit it here
 	configReadOnly                         // the top-level file isn't R5's link: ctl apply once
@@ -136,16 +130,7 @@ func (e *configEditor) read() (*configFile, error) {
 		return nil, errors.New("there is no project directory")
 	}
 	f := &configFile{}
-	if why, top, err := e.readTop(); err != nil {
-		return nil, err
-	} else if why != "" {
-		f.Status, f.Why, f.Raw = configReadOnly, why, top
-		if top != nil {
-			f.Cfg, f.Err = config.Parse(top)
-		}
-		return f.parsed(), nil
-	}
-	raw, err := e.readGenerated()
+	raw, err := e.readConfigFile()
 	if errors.Is(err, fs.ErrNotExist) {
 		f.Status = configMissing
 		return f, nil
@@ -169,72 +154,14 @@ func (f *configFile) parsed() *configFile {
 	return f
 }
 
-// readTop checks the top-level hearthgate.yml. why is "" when it is R5's
-// link or missing; otherwise it says what it is, and top is its content
-// when it is a regular file.
-func (e *configEditor) readTop() (why string, top []byte, err error) {
-	path := filepath.Join(e.s.dir, project.ConfigName)
-	info, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", nil, nil
-	case err != nil:
-		return "", nil, err
-	case info.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(path)
-		if err != nil {
-			return "", nil, err
-		}
-		if filepath.ToSlash(target) == project.ConfigLink {
-			return "", nil, nil
-		}
-		return fmt.Sprintf("The top-level hearthgate.yml is a link to %q, not the link to %s that ctl makes.", target, project.ConfigLink), nil, nil
-	case !info.Mode().IsRegular():
-		return "The top-level hearthgate.yml is not a regular file.", nil, nil
-	}
-	why = "The top-level hearthgate.yml is a file, not the link to " + project.ConfigLink +
-		" that ctl makes: an editor probably replaced the link when it saved."
+// readConfigFile reads hearthgate.yml in the data directory.
+func (e *configEditor) readConfigFile() ([]byte, error) {
 	root, err := os.OpenRoot(e.s.dir)
-	if err != nil {
-		return why, nil, nil
-	}
-	defer root.Close()
-	top, err = readRegular(root, project.ConfigName)
-	if err != nil {
-		return why, nil, nil
-	}
-	return why, top, nil
-}
-
-// readGenerated reads generated/hearthgate.yml.
-func (e *configEditor) readGenerated() ([]byte, error) {
-	root, err := e.openGenerated(false)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 	return readRegular(root, project.ConfigName)
-}
-
-// openGenerated opens generated/, which must be a real directory: an
-// os.Root confines what is below it, not its own path. With create, a
-// missing one is made.
-func (e *configEditor) openGenerated(create bool) (*os.Root, error) {
-	dir := filepath.Join(e.s.dir, project.GeneratedDir)
-	info, err := os.Lstat(dir)
-	if create && errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		info, err = os.Lstat(dir)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, errors.New("generated/ is not a directory")
-	}
-	return os.OpenRoot(dir)
 }
 
 // readRegular reads name in root, which must be a regular file of at most
@@ -265,50 +192,26 @@ func readRegular(root *os.Root, name string) ([]byte, error) {
 	return data, nil
 }
 
-// write writes out as generated/hearthgate.yml. An existing file is overwritten in place; a new one (create) is made
-// owned like the project.
+// write writes out as hearthgate.yml in the data directory, atomically at
+// project.DataFileMode. With create, an existing file is refused: the wizard
+// makes the first one, and must not replace one written meanwhile.
 func (e *configEditor) write(out []byte, create bool) error {
-	root, err := e.openGenerated(create)
+	root, err := os.OpenRoot(e.s.dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	name := project.ConfigName
-	var f *os.File
-	if create {
-		f, err = root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err != nil {
-			return err
-		}
-	} else {
-		info, err := root.Lstat(name)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("generated/%s is not a regular file", name)
-		}
-		// Not O_TRUNC: the file must first prove to be the one looked at.
-		f, err = root.OpenFile(name, os.O_WRONLY, 0)
-		if err != nil {
-			return err
-		}
-		if fi, err := f.Stat(); err != nil || !os.SameFile(info, fi) {
-			f.Close()
-			return fmt.Errorf("generated/%s changed while it was written", name)
-		}
+	info, err := root.Lstat(name)
+	switch {
+	case create && err == nil:
+		return fmt.Errorf("%s already exists: %w", name, fs.ErrExist)
+	case !create && err != nil:
+		return err
+	case !create && !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file", name)
 	}
-	_, err = f.WriteAt(out, 0)
-	if err == nil {
-		err = f.Truncate(int64(len(out)))
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	return project.WriteAtomic(root, name, out, project.DataFileMode)
 }
 
 // record notes out as the UI's own write.

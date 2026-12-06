@@ -96,7 +96,7 @@ func TestInitThenApply(t *testing.T) {
 		t.Fatalf("init failed:\n%s", out)
 	}
 	for _, f := range []string{
-		"generated/state.json",
+		"state.json",
 		"generated/home/caddy/Caddyfile", "generated/home/stream/nginx.conf",
 		"generated/home/tunnel/wg0.conf", "generated/home/tunnel/firewall.rules", "generated/home/tunnel/agent-ports",
 		"generated/edge/docker-compose.yml", "generated/edge/proxy/nginx.conf",
@@ -106,12 +106,12 @@ func TestInitThenApply(t *testing.T) {
 	}
 
 	// A second init must not replace the keys. It reports where things stand.
-	stateBefore := read(t, dir, "generated/state.json")
+	stateBefore := read(t, dir, "state.json")
 	code, out := ctl(t, dir, "", "init")
 	if code != 0 || !strings.Contains(out, "Already set up") || !strings.Contains(out, "docker compose run --rm ctl check") {
 		t.Errorf("second init: code %d\n%s", code, out)
 	}
-	if read(t, dir, "generated/state.json") != stateBefore {
+	if read(t, dir, "state.json") != stateBefore {
 		t.Error("second init replaced the keys")
 	}
 
@@ -184,12 +184,12 @@ func TestInitWritesStartingConfig(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "edit hearthgate.yml") {
 		t.Fatalf("first init: code %d\n%s", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "generated", "state.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
 		t.Error("first init generated keys before the config was edited")
 	}
-	// The example is generated/hearthgate.yml, behind the top-level link.
-	if target, err := os.Readlink(filepath.Join(dir, "hearthgate.yml")); err != nil || target != "generated/hearthgate.yml" {
-		t.Errorf("hearthgate.yml is not the link to generated/hearthgate.yml: %q, %v", target, err)
+	// CB6: the example is hearthgate.yml itself, no link.
+	if info, err := os.Lstat(filepath.Join(dir, "hearthgate.yml")); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("hearthgate.yml is not a regular file: %v, %v", info, err)
 	}
 
 	// The example must be edited first: keys for a made-up VPS are no use.
@@ -205,7 +205,7 @@ func TestInitWritesStartingConfig(t *testing.T) {
 	if strings.Count(out, "line ") != 3 {
 		t.Errorf("message should name exactly the three lines to edit, comments excluded:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "generated", "state.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
 		t.Error("init generated keys for the example's placeholder values")
 	}
 
@@ -512,22 +512,26 @@ func TestFilesDiffer(t *testing.T) {
 	}
 }
 
-// Spike S3: hearthgate.yml lives in generated/, behind a top-level link that
-// only ctl makes; -config still names any file, used as given.
-func TestConfigLinkAndFlag(t *testing.T) {
-	t.Run("0.1.x file is moved behind the link", func(t *testing.T) {
+// CB6: hearthgate.yml lives flat in the data directory, with no top-level
+// link; a link there is never followed. -config still names any file,
+// used as given.
+func TestConfigInDataDirAndFlag(t *testing.T) {
+	t.Run("the file stays where it is", func(t *testing.T) {
 		dir := project(t, testConfig)
 		if code, out := ctl(t, dir, "", "init"); code != 0 {
 			t.Fatalf("init: code %d\n%s", code, out)
 		}
-		if target, err := os.Readlink(filepath.Join(dir, "hearthgate.yml")); err != nil || target != "generated/hearthgate.yml" {
-			t.Errorf("hearthgate.yml is not the link: %q, %v", target, err)
+		if info, err := os.Lstat(filepath.Join(dir, "hearthgate.yml")); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("hearthgate.yml is no longer a regular file: %v", err)
 		}
-		if read(t, dir, "generated/hearthgate.yml") != testConfig {
-			t.Error("generated/hearthgate.yml does not hold the moved file")
+		if read(t, dir, "hearthgate.yml") != testConfig {
+			t.Error("hearthgate.yml was changed")
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "generated", "hearthgate.yml")); err == nil {
+			t.Error("ctl made generated/hearthgate.yml")
 		}
 	})
-	t.Run("a link elsewhere is refused", func(t *testing.T) {
+	t.Run("a link is not followed", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "elsewhere.yml"), []byte(testConfig), 0o644); err != nil {
 			t.Fatal(err)
@@ -535,12 +539,14 @@ func TestConfigLinkAndFlag(t *testing.T) {
 		if err := os.Symlink("elsewhere.yml", filepath.Join(dir, "hearthgate.yml")); err != nil {
 			t.Fatal(err)
 		}
-		code, out := ctl(t, dir, "", "init")
-		if code == 0 || !strings.Contains(out, "is a link to") {
-			t.Errorf("init with a foreign link: code %d\n%s", code, out)
+		ctl(t, dir, "", "init")
+		if read(t, dir, "elsewhere.yml") != testConfig {
+			t.Error("a write followed the link")
 		}
-		if _, err := os.Stat(filepath.Join(dir, "generated")); err == nil {
-			t.Error("ctl wrote generated/ despite refusing")
+		if info, err := os.Lstat(filepath.Join(dir, "hearthgate.yml")); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if _, err := os.Stat(filepath.Join(dir, "state.json")); err == nil {
+				t.Error("ctl read settings through the link")
+			}
 		}
 	})
 	t.Run("-config is used as given", func(t *testing.T) {
@@ -558,7 +564,7 @@ func TestConfigLinkAndFlag(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(dir, "hearthgate.yml")); err == nil {
 			t.Error("ctl made a top-level hearthgate.yml although -config was given")
 		}
-		if _, err := os.Stat(filepath.Join(dir, "generated", "state.json")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "state.json")); err != nil {
 			t.Errorf("init -config generated no keys: %v", err)
 		}
 	})
@@ -633,7 +639,7 @@ func TestFailedPushLeavesThePushOwed(t *testing.T) {
 func TestMarkPushedRemovesTheKeyBackup(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "generated"), 0o755)
-	bak := filepath.Join(dir, "generated", "state.json.bak")
+	bak := filepath.Join(dir, "state.json.bak")
 	os.WriteFile(bak, []byte("old keys"), 0o600)
 	a := &app{dir: dir, errw: &bytes.Buffer{}}
 	a.markPushed(render.Files{})

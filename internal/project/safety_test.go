@@ -299,35 +299,6 @@ func TestInitRacesLeaveOneSetOfKeys(t *testing.T) {
 	}
 }
 
-func TestSettleConfigKeepsTheGeneratedFileItReplaces(t *testing.T) {
-	p := &Project{Dir: t.TempDir()}
-	gen := filepath.Join(p.Dir, ConfigLink)
-	top := filepath.Join(p.Dir, ConfigName)
-	os.MkdirAll(filepath.Dir(gen), 0o755)
-	os.WriteFile(gen, []byte("edge: {address: old}\n"), 0o644)
-	os.WriteFile(top, []byte("edge: {address: new}\n"), 0o644)
-	past := time.Now().Add(-time.Hour)
-	os.Chtimes(gen, past, past)
-
-	var notes []string
-	oldNotice := SettleNotice
-	SettleNotice = func(msg string) { notes = append(notes, msg) }
-	defer func() { SettleNotice = oldNotice }()
-
-	if err := p.SettleConfig(); err != nil {
-		t.Fatal(err)
-	}
-	if bak, _ := os.ReadFile(gen + ".bak"); string(bak) != "edge: {address: old}\n" {
-		t.Errorf("hearthgate.yml.bak = %q", bak)
-	}
-	if now, _ := os.ReadFile(gen); string(now) != "edge: {address: new}\n" {
-		t.Errorf("generated/hearthgate.yml = %q", now)
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "hearthgate.yml.bak") {
-		t.Errorf("notes = %q", notes)
-	}
-}
-
 func mustConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse([]byte(applyTestConfig))
@@ -366,14 +337,12 @@ func diffKeys(a, b map[string]string) []string {
 
 func TestRemoveStateBackup(t *testing.T) {
 	p := &Project{Dir: t.TempDir()}
-	if err := p.RemoveStateBackup(); err != nil { // no generated/ at all
+	if err := p.RemoveStateBackup(); err != nil { // no backup
 		t.Fatal(err)
 	}
-	gen := filepath.Join(p.Dir, GeneratedDir)
-	os.MkdirAll(gen, 0o755)
-	secret := filepath.Join(p.Dir, "secret")
+	secret := filepath.Join(t.TempDir(), "secret")
 	os.WriteFile(secret, []byte("keep"), 0o600)
-	bak := filepath.Join(gen, "state.json.bak")
+	bak := filepath.Join(p.Dir, "state.json.bak")
 	if err := os.Symlink(secret, bak); err != nil {
 		t.Skip("no symlinks:", err)
 	}

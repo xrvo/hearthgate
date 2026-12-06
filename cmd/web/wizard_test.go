@@ -174,7 +174,7 @@ func (w *wizHarness) fillTo(stop string) {
 }
 
 func (w *wizHarness) configPath() string {
-	return filepath.Join(w.s.dir, "generated", "hearthgate.yml")
+	return filepath.Join(w.s.dir, "hearthgate.yml")
 }
 
 func (w *wizHarness) readConfigFile() string {
@@ -460,7 +460,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 		t.Errorf("the wizard's own save is pending: %v", edits)
 	}
 	// Keys, home and edge files.
-	for _, p := range []string{"generated/state.json", "generated/edge/docker-compose.yml", "generated/edge/tunnel/wg0.conf",
+	for _, p := range []string{"state.json", "generated/edge/docker-compose.yml", "generated/edge/tunnel/wg0.conf",
 		"generated/edge/tunnel/firewall.sh", "generated/edge/proxy/nginx.conf"} {
 		if _, err := os.Stat(filepath.Join(w.s.dir, p)); err != nil {
 			t.Errorf("%s: %v", p, err)
@@ -476,7 +476,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if len(run.Result.Next) != 0 {
 		t.Errorf("advice after generating: %+v", run.Result)
 	}
-	if st, err := state.Load(filepath.Join(w.s.dir, "generated", "state.json")); err != nil || st == nil {
+	if st, err := state.Load(filepath.Join(w.s.dir, "state.json")); err != nil || st == nil {
 		t.Errorf("state: %v", err)
 	}
 	// The sampler is asked to look.
@@ -526,7 +526,7 @@ func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
 		t.Fatal("Generate succeeded without the images")
 	}
 	// The config is saved, the keys are not, and the page offers to retry.
-	if _, err := os.Stat(filepath.Join(w.s.dir, "generated", "state.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(w.s.dir, "state.json")); !os.IsNotExist(err) {
 		t.Errorf("state.json after a failure: %v", err)
 	}
 	p := w.page("")
@@ -547,7 +547,7 @@ func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
 	w.generate()
-	first, err := os.ReadFile(filepath.Join(w.s.dir, "generated", "state.json"))
+	first, err := os.ReadFile(filepath.Join(w.s.dir, "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +562,7 @@ func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
 	if run := w.lastOp(); !run.OK {
 		t.Fatalf("retry failed: %s", run.Title)
 	}
-	again, _ := os.ReadFile(filepath.Join(w.s.dir, "generated", "state.json"))
+	again, _ := os.ReadFile(filepath.Join(w.s.dir, "state.json"))
 	if string(again) != string(first) {
 		t.Error("Generate replaced the tunnel keys")
 	}

@@ -67,7 +67,7 @@ func supportFixture(t *testing.T, c *configHarness, st *fake.Store) (secrets []s
 	public, _ = keys.Public(s3.EdgePrivate)
 
 	b, _ := planB.Encode()
-	writeTestFile(t, filepath.Join(gen, "state.json"), string(b))
+	writeTestFile(t, filepath.Join(c.s.dir, "state.json"), string(b)) // CB6: flat in the data directory
 	writeTestFile(t, filepath.Join(gen, "state.json.bak"), string(b))
 	b, _ = s3.Encode()
 	writeTestFile(t, filepath.Join(data, "state.json"), string(b))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 // syncBuffer is an io.Writer the server and the test may use at once.
@@ -43,8 +47,16 @@ func testOptions(t *testing.T) (options, *syncBuffer, *syncBuffer) {
 	if err := os.Mkdir(state, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The /out volumes, as the image makes them.
+	outDir := t.TempDir()
+	for _, d := range []string{"wireguard", "caddy"} {
+		if err := os.Mkdir(filepath.Join(outDir, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return options{
 		dir: dir, state: state, addr: "127.0.0.1:0",
+		vol: project.Volumes{Data: state, Out: outDir},
 		out: out, errw: errw,
 	}, out, errw
 }
@@ -54,17 +66,17 @@ func testOptions(t *testing.T) (options, *syncBuffer, *syncBuffer) {
 func TestUnknownArgumentsExitWithHint(t *testing.T) {
 	for _, args := range [][]string{
 		{"apply"}, {"init"}, {"init", "-dir", "/work"}, {"edge", "push"},
-		{"reset-password", "now"}, {"--help"}, {""},
+		{"reset-password", "now"}, {"health", "now"}, {"--help"}, {""},
 	} {
 		o, out, errw := testOptions(t)
 		o.newUI = func(Startup) (UI, error) {
 			t.Errorf("%q: went on to start", args)
 			return nil, errors.New("no")
 		}
-		if code := run(context.Background(), args, o); code == 0 {
-			t.Errorf("%q: exit code 0, want non-zero", args)
+		if code := run(context.Background(), args, o); code != 2 {
+			t.Errorf("%q: exit code %d, want 2", args, code)
 		}
-		if !strings.Contains(errw.String(), guardHint) {
+		if !strings.Contains(errw.String(), usage) {
 			t.Errorf("%q: stderr %q lacks the hint", args, errw.String())
 		}
 		if out.String() != "" {
@@ -293,4 +305,126 @@ func TestNewHTTPServerSettings(t *testing.T) {
 			t.Error("NextProtos offers only http/1.1")
 		}
 	}
+}
+
+// CB6: health passes once caddy.json is there and the UI answers, and never
+// waits for the wizard; each half missing fails it with one line.
+func TestHealth(t *testing.T) {
+	o, _, _ := testOptions(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	check := func(why string, want int) {
+		t.Helper()
+		errw := &syncBuffer{}
+		o.errw = errw
+		if code := run(context.Background(), []string{"health"}, o); code != want {
+			t.Errorf("%s: exit %d, want %d (%s)", why, code, want, errw.String())
+		}
+		if lines := strings.Count(errw.String(), "\n"); (want == 0) != (lines == 0) || lines > 1 {
+			t.Errorf("%s: stderr %q", why, errw.String())
+		}
+	}
+	o.addr = ln.Addr().String()
+	check("no caddy.json", 1)
+	if _, err := o.vol.FirstStart(); err != nil {
+		t.Fatal(err)
+	}
+	check("caddy.json and the UI answering", 0)
+	o.addr = "127.0.0.1:1"
+	check("nothing listening", 1)
+	caddy := filepath.Join(o.vol.Out, "caddy", "caddy.json")
+	os.Remove(caddy)
+	if err := os.Mkdir(caddy, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	o.addr = ln.Addr().String()
+	check("caddy.json a directory", 1)
+
+	for listen, want := range map[string]string{":8484": "127.0.0.1:8484", "0.0.0.0:8484": "127.0.0.1:8484", "[::]:8484": "127.0.0.1:8484", "127.0.0.1:9": "127.0.0.1:9"} {
+		if got := healthAddr(listen); got != want {
+			t.Errorf("healthAddr(%q) = %q, want %q", listen, got, want)
+		}
+	}
+}
+
+// CB6: the first start writes {} as caddy.json (0640) so Caddy can start, and
+// no start rewrites a file: start twice over saved files, nothing changes.
+func TestFirstStartWritesCaddyOnceAndNeverRewrites(t *testing.T) {
+	o, out, _ := testOptions(t)
+	startAndStop(t, o, out)
+	caddy := filepath.Join(o.vol.Out, "caddy", "caddy.json")
+	data, err := os.ReadFile(caddy)
+	if err != nil || string(data) != render.CaddyFirstStart {
+		t.Fatalf("caddy.json after the first start: %q, %v", data, err)
+	}
+	if info, _ := os.Stat(caddy); info.Mode().Perm() != render.HomeFileMode {
+		t.Errorf("caddy.json mode %v", info.Mode().Perm())
+	}
+	if !strings.Contains(out.String(), "empty caddy.json") {
+		t.Errorf("first start didn't say it wrote caddy.json:\n%s", out.String())
+	}
+
+	// What Apply would have written from saved settings, then two starts.
+	saved := map[string]string{
+		filepath.Join(o.vol.Out, "caddy", "caddy.json"):     `{"apps":{}}` + "\n",
+		filepath.Join(o.vol.Out, "wireguard", "wg0.conf"):   "[Interface]\n",
+		filepath.Join(o.vol.Out, "wireguard", "home.rules"): "*filter\nCOMMIT\n",
+		filepath.Join(o.state, project.SettingsFile):        "edge:\n  address: 203.0.113.7\n",
+	}
+	for path, content := range saved {
+		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := snapshotTree(t, o.vol.Out)
+	for i := range 2 {
+		o2, out2, _ := testOptions(t)
+		o2.dir, o2.state, o2.vol = o.dir, o.state, o.vol
+		if got := startAndStop(t, o2, out2); strings.Contains(got, "empty caddy.json") {
+			t.Errorf("start %d wrote caddy.json again", i+2)
+		}
+		if after := snapshotTree(t, o.vol.Out); after != before {
+			t.Errorf("start %d changed /out:\nbefore %s\nafter  %s", i+2, before, after)
+		}
+		for path, content := range saved {
+			if data, _ := os.ReadFile(path); string(data) != content {
+				t.Errorf("start %d changed %s: %q", i+2, path, data)
+			}
+		}
+	}
+}
+
+// snapshotTree lists every file under dir with its content, mode and
+// modification time.
+func snapshotTree(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, _ := os.ReadFile(path)
+		fmt.Fprintf(&b, "%s %v %d %q; ", path, info.Mode(), info.ModTime().UnixNano(), data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }

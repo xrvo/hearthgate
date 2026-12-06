@@ -73,10 +73,10 @@ func (c savedConfig) Config() (*config.Config, error) { return readConfig(c.s.di
 func (savedConfig) Edits() []PendingEdit              { return nil }
 func (savedConfig) Applied(*config.Config)            {}
 
-// readConfig reads dir/generated/hearthgate.yml through generated/, so no
-// link leads it elsewhere.
+// readConfig reads dir/hearthgate.yml through dir, so no link leads it
+// elsewhere. CB6: the settings are in the data directory, not generated/.
 func readConfig(dir string) (*config.Config, error) {
-	f, err := os.OpenInRoot(filepath.Join(dir, "generated"), "hearthgate.yml")
+	f, err := os.OpenInRoot(dir, project.ConfigName)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func readConfig(dir string) (*config.Config, error) {
 
 // errNotSetUp: there are no keys yet, so nothing can be applied (the wizard,
 // P2, sets the project up).
-var errNotSetUp = errors.New("not set up: there are no tunnel keys in generated/state.json")
+var errNotSetUp = errors.New("not set up: there are no tunnel keys in state.json")
 
 // pending is what applying hearthgate.yml would change.
 type pending struct {
@@ -105,7 +105,7 @@ type pending struct {
 }
 
 func (o *opsState) project() *project.Project {
-	return &project.Project{Dir: o.s.dir, ConfigPath: filepath.Join(o.s.dir, "generated", "hearthgate.yml")}
+	return &project.Project{Dir: o.s.dir} // CB6: hearthgate.yml is Dir/hearthgate.yml
 }
 
 // compute renders hearthgate.yml and compares the result with the disk.

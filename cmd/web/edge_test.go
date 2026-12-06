@@ -86,7 +86,7 @@ func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
 	if _, err := (&project.Project{Dir: e.dir}).Init(cfg, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, "generated", "hearthgate.yml"), []byte(doc), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, "hearthgate.yml"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h.s.store = e.store
@@ -225,7 +225,7 @@ func (e *edgeHarness) bundleHash() string {
 
 func (e *edgeHarness) savedState() *state.State {
 	e.t.Helper()
-	st, err := state.Load(filepath.Join(e.dir, "generated", "state.json"))
+	st, err := state.Load(filepath.Join(e.dir, "state.json"))
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 	if sshOf() != edgeTestTarget {
 		t.Fatalf("edge.ssh %q", sshOf())
 	}
-	doc := e.readFile("generated/hearthgate.yml")
+	doc := e.readFile("hearthgate.yml")
 	if !strings.Contains(doc, "# where the edge lives on the VPS") || !strings.Contains(doc, "photos.example.net: immich-server:2283") {
 		t.Errorf("hearthgate.yml lost its content:\n%s", doc)
 	}

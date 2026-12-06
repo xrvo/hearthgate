@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -408,13 +407,13 @@ func (s *server) forbidden(w http.ResponseWriter, r *http.Request) {
 }
 
 // readEdgeSSH reports whether hearthgate.yml sets edge.ssh. It opens the
-// file inside generated/, so no link leads it elsewhere. An unreadable or
+// file inside the data directory, so no link leads it elsewhere. An unreadable or
 // invalid file counts as unset, so SSH routes stay refused.
 func (s *server) readEdgeSSH() bool {
 	if s.dir == "" {
 		return false
 	}
-	f, err := os.OpenInRoot(filepath.Join(s.dir, "generated"), "hearthgate.yml")
+	f, err := os.OpenInRoot(s.dir, "hearthgate.yml") // CB6: in the data directory
 	if err != nil {
 		return false
 	}
