@@ -1,4 +1,6 @@
-// Package remote talks to the edge server through the system ssh client.
+// Package remote talks to the edge server over SSH, with
+// golang.org/x/crypto/ssh: Hearthgate runs no ssh program (plan C decision
+// 9). Clients for the same edge share one connection (conn.go).
 package remote
 
 import (
@@ -9,112 +11,98 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
-	"strconv"
+	"regexp"
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
+	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// HostKeyPolicy is what ssh does with a host whose key is not in KnownHosts
-// yet. A key that differs from a saved one is always refused.
+// HostKeyPolicy is what the client does with a host whose key is not pinned
+// in KnownHosts. A key that differs from a pinned one is always refused.
 type HostKeyPolicy int
 
 const (
-	// HostKeysDefault follows DefaultHostKeys.
-	HostKeysDefault HostKeyPolicy = iota
-	// HostKeysAcceptNew saves a new host key on first use
-	// (StrictHostKeyChecking=accept-new), as ctl does.
+	// HostKeysStrict refuses any host without a pinned key. It is the zero
+	// value: the web UI pins a key only after the user compared it
+	// (CaptureHostKey, then HostKeyLine).
+	HostKeysStrict HostKeyPolicy = iota
+	// HostKeysAcceptNew pins a new host key on first use and announces its
+	// fingerprint (StrictHostKeyChecking=accept-new), as ctl does.
 	HostKeysAcceptNew
-	// HostKeysStrict refuses any host without a saved key
-	// (StrictHostKeyChecking=yes).
-	HostKeysStrict
 )
 
-// DefaultHostKeys is the policy of a client whose HostKeys is the zero value.
-// ctl keeps accept-new. The web UI sets HostKeysStrict once at start-up, so
-// that every client it makes (operations, Follow, the edge poll) refuses an
-// unknown host, and only its connection test, which works on a copy of
-// known_hosts, sets HostKeysAcceptNew.
-var DefaultHostKeys = HostKeysAcceptNew
-
-// EffectiveHostKeys is c's policy with DefaultHostKeys resolved.
-func (c *Client) EffectiveHostKeys() HostKeyPolicy {
-	if c.HostKeys == HostKeysDefault {
-		return DefaultHostKeys
-	}
-	return c.HostKeys
-}
-
-// Client runs commands on the edge server.
+// Client runs commands on the edge server. It describes the login; the
+// connection itself is shared by every Client for the same user, host and
+// port (conn.go), and Close leaves it open.
 type Client struct {
 	Target     string // user@host, already validated by the config package
 	Port       int
-	Dir        string    // remote directory, already validated
-	KnownHosts string    // known_hosts file kept with the generated state
-	KeyDir     string    // directory holding the user's SSH keys, may not exist
-	KeyDirName string    // what to call KeyDir in messages; in the container, the host's path
-	AgentSock  string    // SSH agent socket, may be empty or not a socket
-	Owner      int       // uid that owns the project directory, 0 if unknown
-	Stderr     io.Writer // receives ssh's own output and notices about the connection; nil drops them
+	Dir        string    // remote directory, already validated; checked again before use
+	KnownHosts string    // known_hosts file holding the pinned host keys
+	KeyDir     string    // directory holding the private key (the web UI's: its own id_ed25519)
+	KeyDirName string    // what to call KeyDir in messages
+	Stderr     io.Writer // receives the edge's standard error and notices; nil drops them
 
-	// HostKeys says what ssh does with a host it has no key for; the zero
-	// value follows DefaultHostKeys.
+	// HostKeys says what to do with a host that has no pinned key.
 	HostKeys HostKeyPolicy
 
-	// ControlDir, when set, makes commands share one connection through an
-	// SSH ControlMaster whose socket lives in this directory (see
-	// MultiplexOptions). It is opt-in, for the web UI's edge poll; ctl
-	// leaves it empty and its ssh command is unchanged. The directory must
-	// be absolute, at most MaxControlDir bytes of [A-Za-z0-9._/-], and
-	// mode 0700 on a tmpfs.
-	ControlDir string
 	// MaxOutput, when positive, is the most bytes a command may print on
-	// each of standard output and standard error; past it the command
-	// fails. ctl leaves it 0 (no limit).
+	// each of standard output and standard error; past it the command is
+	// ended and fails with ErrTooMuchOutput.
 	MaxOutput int
 
-	tmp    string
-	auth   *authState
-	loaded bool
+	auth *authState // what the last login offered, for explainAuth
 }
 
-// Close removes temporary key copies.
-func (c *Client) Close() {
-	if c.tmp != "" {
-		os.RemoveAll(c.tmp)
-	}
+// ErrTooMuchOutput is returned when a command printed more than
+// Client.MaxOutput bytes.
+var ErrTooMuchOutput = errors.New("the edge sent more output than expected")
+
+// Close does nothing: the connection is shared, and ends by itself after
+// IdleTimeout without a command. Disconnect ends it now.
+func (c *Client) Close() {}
+
+// The edge directory's grammar (formats.md, ssh.dir): it reaches the remote
+// shell, so it is checked here too, and quoted all the same.
+var reDir = regexp.MustCompile(`^[a-zA-Z0-9_/.-]{1,128}$`)
+
+func validDir(d string) bool {
+	return reDir.MatchString(d) && !strings.Contains(d, "..") && !strings.HasPrefix(d, "-")
 }
 
-func (c *Client) args() ([]string, error) {
-	check := "accept-new"
-	if c.EffectiveHostKeys() == HostKeysStrict {
-		check = "yes"
+// quotedDir is a valid Dir for a shell command line. The grammar admits no
+// quote, $, ` or \, so double quotes keep it one word, and the whole command
+// can still go inside a pair of single quotes (InstallScript).
+func quotedDir(d string) string { return `"` + d + `"` }
+
+// check refuses a client whose target, port or directory would not be safe
+// to use: the user, host and port must pass the settings grammar
+// (formats.md: ssh.user, ssh.host as edge.address, ssh.port) and the
+// directory reDir. The config package validated them; this keeps an
+// unchecked caller from reaching the network or a shell with them.
+func (c *Client) check() error {
+	user, host, ok := strings.Cut(c.Target, "@")
+	switch {
+	case !ok || !config.ValidSSHUser(user) || !config.ValidAddress(host):
+		return fmt.Errorf("SSH target %q is not user@host", c.Target)
+	case c.Port < 1 || c.Port > 65535:
+		return fmt.Errorf("SSH port %d is not a valid port", c.Port)
+	case c.Dir != "" && !validDir(c.Dir):
+		return fmt.Errorf("edge directory %q may only contain letters, digits, '/', '_', '.', '-', and no '..'", c.Dir)
 	}
-	args := []string{
-		"-F", "/dev/null",
-		"-p", strconv.Itoa(c.Port),
-		"-o", "StrictHostKeyChecking=" + check,
-		"-o", "UserKnownHostsFile=" + c.KnownHosts,
-		"-o", "ConnectTimeout=15",
+	return nil
+}
+
+// checkDir is check for a command that runs in Dir.
+func (c *Client) checkDir() error {
+	if c.Dir == "" {
+		return errors.New("no edge directory")
 	}
-	if c.ControlDir != "" {
-		opts, err := MultiplexOptions(c.ControlDir)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, opts...)
-	}
-	auth, err := c.identities()
-	if err != nil {
-		return nil, err
-	}
-	for _, k := range auth.keys {
-		args = append(args, "-i", k.path)
-	}
-	return append(args, c.Target), nil
+	return c.check()
 }
 
 // Run executes a shell script on the edge and returns its standard output.
@@ -123,60 +111,75 @@ func (c *Client) Run(ctx context.Context, script string, stdin io.Reader) ([]byt
 	return c.run(ctx, script, stdin, nil)
 }
 
-// run is Run, also handing each line of standard output to live as it arrives.
+// run is Run, also handing each line of standard output to live as it
+// arrives.
 func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live func(string)) ([]byte, error) {
-	if _, err := exec.LookPath("ssh"); err != nil {
-		return nil, errors.New("no ssh client found; run ctl from its container image, or install the edge bundle by hand")
-	}
-	args, err := c.args()
-	if err != nil {
+	if err := c.check(); err != nil {
 		return nil, err
 	}
-	known, _ := os.ReadFile(c.KnownHosts)
-	// A new host key is announced as soon as the edge says anything, so the
-	// fingerprint comes before the edge's output and not after it.
-	announced := false
-	announce := func() {
-		if !announced {
-			announced = true
-			c.announceHostKeys(known)
+	l := c.readLogin()
+	c.auth = l.auth
+	cl, release, err := c.acquire(ctx, l)
+	if err != nil {
+		return nil, c.connError(err, l)
+	}
+	sess, err := cl.NewSession()
+	if err != nil {
+		// The shared connection died since its last use: log in again,
+		// once.
+		release()
+		conns.entry(c.poolKey()).drop(cl)
+		if cl, release, err = c.acquire(ctx, l); err != nil {
+			return nil, c.connError(err, l)
+		}
+		if sess, err = cl.NewSession(); err != nil {
+			release()
+			return nil, c.connError(err, l)
 		}
 	}
+	defer release()
+	defer sess.Close()
 
-	cmd := exec.CommandContext(ctx, "ssh", append(args, script)...)
-	cmd.Env = c.env()
-	cmd.Stdin = stdin
 	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
+	var stdout io.Writer = &out
 	var stream *lineWriter
 	if live != nil {
-		stream = &lineWriter{fn: func(line string) {
-			announce()
-			live(line)
-		}}
-		cmd.Stdout = io.MultiWriter(&out, stream)
+		stream = &lineWriter{fn: live}
+		stdout = io.MultiWriter(&out, stream)
 	}
+	// The edge's standard error is shown as it comes, and kept to explain
+	// a failure.
+	shown := &lineWriter{fn: func(line string) { fmt.Fprintln(c.stderr(), line) }}
+	var stderr io.Writer = io.MultiWriter(shown, &errBuf)
 	var capOut, capErr *capWriter
-	// ssh's standard error also carries what the edge's command wrote to its own.
-	shown := &lineWriter{fn: func(line string) {
-		if !strings.HasPrefix(line, "Warning: Permanently added") {
-			fmt.Fprintln(c.stderr(), line)
-		}
-	}}
-	cmd.Stderr = io.MultiWriter(shown, &errBuf)
 	if c.MaxOutput > 0 {
-		capOut = &capWriter{w: cmd.Stdout, max: c.MaxOutput}
-		capErr = &capWriter{w: cmd.Stderr, max: c.MaxOutput}
-		cmd.Stdout, cmd.Stderr = capOut, capErr
+		end := func() { sess.Close() }
+		capOut = &capWriter{w: stdout, max: c.MaxOutput, over: end}
+		capErr = &capWriter{w: stderr, max: c.MaxOutput, over: end}
+		stdout, stderr = capOut, capErr
 	}
-	runErr := cmd.Run()
+	sess.Stdout, sess.Stderr = stdout, stderr
+	if stdin != nil {
+		sess.Stdin = stdin
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(script) }()
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		sess.Signal(ssh.SIGKILL)
+		sess.Close()
+		<-done
+		runErr = ctx.Err()
+	}
 	shown.Flush()
 	if stream != nil {
 		stream.Flush()
 	}
-	announce()
 
-	if capOut != nil && (capOut.over || capErr.over) && ctx.Err() == nil {
+	if capOut != nil && (capOut.exceeded || capErr.exceeded) && ctx.Err() == nil {
 		return nil, fmt.Errorf("ssh %s: %w", c.Target, ErrTooMuchOutput)
 	}
 	if runErr == nil {
@@ -185,34 +188,17 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	if ctx.Err() != nil {
 		return out.Bytes(), ctx.Err()
 	}
-	code := -1
-	var exit *exec.ExitError
-	if errors.As(runErr, &exit) {
-		code = exit.ExitCode()
-	}
-	if code == 255 && c.ControlDir != "" && multiplexFailed(errBuf.String()) {
-		return out.Bytes(), fmt.Errorf("ssh %s: %w", c.Target, ErrMultiplexUnavailable)
+	var exit *ssh.ExitError
+	if !errors.As(runErr, &exit) {
+		// No exit status: the connection dropped under the command.
+		conns.entry(c.poolKey()).drop(cl)
+		return out.Bytes(), c.explainErr(problemDropped, "")
 	}
 	output := errBuf.String() + out.String()
-	if err := c.explainErr(classify(code, output), output); err != nil {
+	if err := c.explainErr(classify(output), output); err != nil {
 		return out.Bytes(), err
 	}
-	return out.Bytes(), fmt.Errorf("ssh %s: %w", c.Target, runErr)
-}
-
-// env is the environment for ssh. A missing agent is mounted as /dev/null in
-// the container; pointing ssh at that only adds noise to its errors.
-func (c *Client) env() []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "SSH_AUTH_SOCK=") {
-			env = append(env, kv)
-		}
-	}
-	if isSocket(c.AgentSock) {
-		env = append(env, "SSH_AUTH_SOCK="+c.AgentSock)
-	}
-	return env
+	return out.Bytes(), fmt.Errorf("ssh %s: the command on the edge failed (exit status %d)", c.Target, exit.ExitStatus())
 }
 
 // stderr is Stderr, or a writer that drops everything when it is nil: no
@@ -222,28 +208,6 @@ func (c *Client) stderr() io.Writer {
 		return io.Discard
 	}
 	return c.Stderr
-}
-
-// announceHostKeys reports host keys that this run added to KnownHosts.
-// They are accepted on first use, so the user should at least see them.
-func (c *Client) announceHostKeys(before []byte) {
-	after, err := os.ReadFile(c.KnownHosts)
-	if err != nil || bytes.Equal(before, after) {
-		return
-	}
-	old := map[string]bool{}
-	for _, l := range strings.Split(string(before), "\n") {
-		old[l] = true
-	}
-	for _, l := range strings.Split(string(after), "\n") {
-		if old[l] {
-			continue
-		}
-		if kind, fp, ok := fingerprint(l); ok {
-			fmt.Fprintf(c.stderr(), "First connection to %s: saved its %s host key in %s.\n  Fingerprint: %s\n  To verify, compare with `ssh-keygen -lf /etc/ssh/ssh_host_%s_key.pub` run on the VPS.\n",
-				c.host(), strings.ToUpper(kind), c.KnownHosts, fp, kind)
-		}
-	}
 }
 
 func (c *Client) host() string {
@@ -263,6 +227,9 @@ const MarkCopied = "hearthgate:copied"
 // Push installs the edge bundle and starts or updates the edge stack. Each
 // line the edge prints is handed to onLine as it arrives.
 func (c *Client) Push(ctx context.Context, bundle render.Files, onLine func(string)) error {
+	if err := c.checkDir(); err != nil {
+		return err
+	}
 	archive, err := Archive(bundle, time.Now())
 	if err != nil {
 		return err
@@ -272,12 +239,11 @@ func (c *Client) Push(ctx context.Context, bundle render.Files, onLine func(stri
 	return err
 }
 
-// unpackScript unpacks the bundle into dir and records in .env who owns the
-// files, for the edge compose file: the WireGuard container runs as them, so
-// it finds nothing to take ownership of on its read-only mount. As root, tar
-// keeps the archive's owner, which is root too.
+// unpackScript unpacks the bundle into dir. CH1: no .env any more; the
+// edge compose file names no PUID (CB9). CH2 replaces this with a
+// checksum-driven update.
 func unpackScript(dir string) string {
-	return fmt.Sprintf("mkdir -p %[1]s && cd %[1]s && tar -xzf - && { echo HEARTHGATE_PUID=$(id -u); echo HEARTHGATE_PGID=$(id -g); } > .env", dir)
+	return fmt.Sprintf("mkdir -p %[1]s && cd %[1]s && tar -xzf -", quotedDir(dir))
 }
 
 const startScript = "docker compose up -d --remove-orphans"
@@ -292,13 +258,19 @@ func InstallScript(dir string) string {
 // Compose runs `docker compose <args>` in the edge directory. Arguments must
 // be trusted: they are passed to the remote shell as written.
 func (c *Client) Compose(ctx context.Context, args string) ([]byte, error) {
-	return c.Run(ctx, fmt.Sprintf("cd %s && docker compose %s", c.Dir, args), nil)
+	if err := c.checkDir(); err != nil {
+		return nil, err
+	}
+	return c.Run(ctx, fmt.Sprintf("cd %s && docker compose %s", quotedDir(c.Dir), args), nil)
 }
 
 // ComposeStream is Compose for commands whose output is the point: each line,
 // from either stream, is handed to onLine as it arrives.
 func (c *Client) ComposeStream(ctx context.Context, args string, onLine func(string)) error {
-	_, err := c.run(ctx, fmt.Sprintf("cd %s && docker compose %s 2>&1", c.Dir, args), nil, onLine)
+	if err := c.checkDir(); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, fmt.Sprintf("cd %s && docker compose %s 2>&1", quotedDir(c.Dir), args), nil, onLine)
 	return err
 }
 
@@ -329,4 +301,28 @@ func Archive(bundle render.Files, modTime time.Time) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// capWriter passes on at most max bytes. Past that it calls over once, which
+// ends the session, and fails every write.
+type capWriter struct {
+	w        io.Writer
+	n        int
+	max      int
+	over     func()
+	exceeded bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if w.exceeded || w.n+len(p) > w.max {
+		if !w.exceeded {
+			w.exceeded = true
+			if w.over != nil {
+				w.over()
+			}
+		}
+		return 0, ErrTooMuchOutput
+	}
+	w.n += len(p)
+	return w.w.Write(p)
 }

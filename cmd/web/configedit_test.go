@@ -451,7 +451,7 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 
 	// P4's SSH switch keeps the file the UI's, and can't be undone.
 	save("Set the email to six", "six@example.net")
-	if err := c.s.setEdgeSSH("ubuntu@198.51.100.7"); err != nil {
+	if err := c.s.setEdgeSSH("ubuntu@198.51.100.7", 0); err != nil {
 		t.Fatal(err)
 	}
 	if f, _ := e.load(); !f.Managed() || f.Cfg.SSH != "ubuntu@198.51.100.7" {

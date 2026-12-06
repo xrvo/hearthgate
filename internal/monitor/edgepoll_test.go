@@ -3,11 +3,10 @@ package monitor_test
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,53 +15,8 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
+	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
-
-// edgePollFakeSSH stands in for ssh. It records one line per call:
-// "exit <target> <port>" for `ssh -O exit`, else "poll mux|plain <target>
-// <port>", and a poll's full arguments in lastargs. What a poll answers
-// depends on the file mode:
-//
-//	ok      prints the file out
-//	nobind  fails as ssh does when the control socket cannot be created,
-//	        when given ControlPath; else as ok
-//	fail    fails as when the VPS drops the connection
-//	hang    never answers
-//	flood   prints 2 MB
-const edgePollFakeSSH = `#!/bin/sh
-d="$EDGE_FAKE_DIR"
-mux=plain; isexit=no; prev=; port=; n=$#; i=0
-for a; do
-	i=$((i+1))
-	case "$a" in ControlPath=*) mux=mux ;; esac
-	[ "$prev" = "-O" ] && [ "$a" = exit ] && isexit=yes
-	[ "$prev" = "-p" ] && port=$a
-	[ $i -eq $((n-1)) ] && pen=$a
-	prev=$a
-	last=$a
-done
-if [ $isexit = yes ]; then
-	echo "exit $last $port" >> "$d/calls"
-	exit 0
-fi
-echo "poll $mux $pen $port" >> "$d/calls"
-printf '%s\n' "$@" > "$d/lastargs"
-case "$(cat "$d/mode")" in
-ok) cat "$d/out" ;;
-nobind)
-	if [ $mux = mux ]; then
-		echo "unix_listener: cannot bind to path /tmp/hg/0123456789abcdef.XYZ: Read-only file system" >&2
-		exit 255
-	fi
-	cat "$d/out" ;;
-fail)
-	echo "Connection closed by 198.51.100.7 port 22" >&2
-	exit 255 ;;
-hang) exec sleep 30 ;;
-flood) head -c 2000000 /dev/zero | tr '\0' A ;;
-esac
-exit 0
-`
 
 // The edge's answer: well-formed sections, with hostile lines mixed in. Only
 // the numbers and enums may come out of it.
@@ -82,85 +36,64 @@ const edgePollAnswer = "::files\n" +
 	"\x1b[2J\x1b[31m" + "<b>bold</b>\n"
 
 type edgePollEnv struct {
-	rec     string
+	srv     *remotetest.Server
 	proj    *project.Project
 	keys    string
-	ctlDir  string
+	known   string
 	lock    *monitor.OpLock
 	poller  *monitor.EdgePoller
 	cfg     *config.Config
-	logMu   sync.Mutex
-	logs    []string
 	started time.Time
+	mode    string        // ok, fail, hang or flood; read by the handler
+	hang    chan struct{} // a hanging command waits for this, closed when the test ends
+}
+
+// edgePollHandler answers the poll as the edge would, by e.mode:
+//
+//	ok     prints out
+//	fail   exits 1 with a message
+//	hang   never answers until the client gives up
+//	flood  prints 2 MB
+func (e *edgePollEnv) handler(out string) remotetest.Handler {
+	return func(_ string, stdin io.Reader, stdout, stderr io.Writer) int {
+		switch e.mode {
+		case "fail":
+			io.WriteString(stderr, "something broke\n")
+			return 1
+		case "hang":
+			<-e.hang
+			return 0
+		case "flood":
+			io.WriteString(stdout, strings.Repeat("A", 2000000))
+			return 0
+		}
+		io.WriteString(stdout, out)
+		return 0
+	}
 }
 
 func newEdgePollEnv(t *testing.T, mode string) *edgePollEnv {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake ssh is a shell script")
-	}
-	bin, rec, keys, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(edgePollFakeSSH), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(keys, "id_ed25519"), []byte("not really a key\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "generated"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// A short socket directory, as in production (remote.MaxControlDir).
-	base, err := os.MkdirTemp("", "hg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
+	dir, keys := t.TempDir(), t.TempDir()
 	e := &edgePollEnv{
-		rec: rec, keys: keys, ctlDir: filepath.Join(base, "ssh"),
+		keys: keys, known: filepath.Join(keys, "known_hosts"), mode: mode, hang: make(chan struct{}),
 		proj:    &project.Project{Dir: dir},
 		lock:    &monitor.OpLock{},
-		cfg:     &config.Config{SSH: "me@198.51.100.7", SSHPort: 22, EdgeDir: "hearthgate"},
 		started: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC),
 	}
-	e.write(t, "mode", mode)
-	e.write(t, "out", edgePollAnswer)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("EDGE_FAKE_DIR", rec)
+	remotetest.WriteClientKey(t, keys)
+	t.Cleanup(func() { close(e.hang) })
+	e.srv = remotetest.New(t, e.handler(edgePollAnswer), remotetest.Options{})
+	e.srv.WriteKnownHosts(t, e.known, nil)
+	e.cfg = &config.Config{SSH: e.srv.Target("me"), SSHPort: e.srv.Port, EdgeDir: "hearthgate"}
 	e.poller = monitor.NewEdgePoller(monitor.EdgePollConfig{
-		Project:    e.proj,
-		Keys:       project.KeySource{KeyDir: keys},
-		Lock:       e.lock,
-		Clock:      fake.NewClock(e.started),
-		ControlDir: e.ctlDir,
-		Logf: func(format string, args ...any) {
-			e.logMu.Lock()
-			defer e.logMu.Unlock()
-			e.logs = append(e.logs, format)
-		},
+		Project: e.proj,
+		Keys:    project.KeySource{KeyDir: keys, KnownHosts: e.known},
+		Lock:    e.lock,
+		Clock:   fake.NewClock(e.started),
 	})
 	t.Cleanup(func() { e.poller.Close(context.Background()) })
 	return e
-}
-
-func (e *edgePollEnv) write(t *testing.T, name, content string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(e.rec, name), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// calls returns the fake's calls so far and forgets them.
-func (e *edgePollEnv) calls(t *testing.T) []string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(e.rec, "calls"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Remove(filepath.Join(e.rec, "calls"))
-	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 func (e *edgePollEnv) poll(t *testing.T) (monitor.EdgeSample, error) {
@@ -168,10 +101,17 @@ func (e *edgePollEnv) poll(t *testing.T) (monitor.EdgeSample, error) {
 	return e.poller.Poll(context.Background(), e.cfg, []string{"docker-compose.yml", "tunnel/wg0.conf"})
 }
 
-func wantCalls(t *testing.T, got []string, want ...string) {
+func wantPolls(t *testing.T, srv *remotetest.Server, n int) {
 	t.Helper()
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("ssh calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	cmds := srv.Commands()
+	want := project.EdgePollScript("hearthgate", []string{"docker-compose.yml", "tunnel/wg0.conf"})
+	if len(cmds) != n {
+		t.Fatalf("%d commands ran, want %d", len(cmds), n)
+	}
+	for _, c := range cmds {
+		if c != want {
+			t.Errorf("ran %q, not the poll script", c)
+		}
 	}
 }
 
@@ -181,7 +121,7 @@ func TestEdgePollSample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22")
+	wantPolls(t, e.srv, 1)
 
 	if !s.At.Equal(e.started) || !s.Installed {
 		t.Errorf("at %v, installed %v", s.At, s.Installed)
@@ -207,37 +147,19 @@ func TestEdgePollSample(t *testing.T) {
 		t.Errorf("mem %d/%d, disk %d/%d", s.MemAvailable, s.MemTotal, s.DiskAvailable, s.DiskTotal)
 	}
 
-	// The poll's command line: the six multiplexing options, and one
-	// remote command that is the poll script.
-	data, err := os.ReadFile(filepath.Join(e.rec, "lastargs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := string(data)
-	for _, opt := range []string{"ControlMaster=auto", "ControlPath=" + e.ctlDir + "/%C", "ControlPersist=20m",
-		"ServerAliveInterval=5", "ServerAliveCountMax=2", "BatchMode=yes"} {
-		if !strings.Contains(args, "\n"+opt+"\n") {
-			t.Errorf("poll lacks -o %s", opt)
-		}
-	}
-	if !strings.HasSuffix(args, project.EdgePollScript("hearthgate", []string{"docker-compose.yml", "tunnel/wg0.conf"})+"\n") {
-		t.Errorf("poll did not run the poll script:\n%s", args)
-	}
-	info, err := os.Stat(e.ctlDir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Errorf("control directory: %v, %v", info, err)
-	}
-
-	// The connection is reused: the next poll ends nothing first.
+	// The connection is reused: the next poll logs in no more.
 	if _, err := e.poll(t); err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22")
+	wantPolls(t, e.srv, 1)
+	if n := e.srv.Logins(); n != 1 {
+		t.Errorf("%d logins for two polls", n)
+	}
 }
 
 func TestEdgePollNotInstalled(t *testing.T) {
 	e := newEdgePollEnv(t, "ok")
-	e.write(t, "out", "::absent\n::loadavg\n1 1 1\n")
+	e.srv.SetHandler(e.handler("::absent\n::loadavg\n1 1 1\n"))
 	s, err := e.poll(t)
 	if err != nil || s.Installed || s.Files != nil || s.Load1 != 0 || !s.At.Equal(e.started) {
 		t.Errorf("not installed = %+v, %v", s, err)
@@ -252,9 +174,8 @@ func TestEdgePollNeedsSSH(t *testing.T) {
 	if _, err := e.poller.Poll(context.Background(), nil, nil); !errors.Is(err, monitor.ErrNoSSH) {
 		t.Errorf("nil config: err = %v", err)
 	}
-	wantCalls(t, e.calls(t))
-	if _, err := os.Stat(e.ctlDir); err == nil {
-		t.Error("the control directory was made without edge.ssh")
+	if n := e.srv.Logins(); n != 0 {
+		t.Errorf("%d logins without edge.ssh", n)
 	}
 }
 
@@ -270,7 +191,6 @@ func TestEdgePollWaitsForOpLock(t *testing.T) {
 	if _, err := e.poller.Poll(ctx, e.cfg, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("poll with the lock held: %v", err)
 	}
-	wantCalls(t, e.calls(t))
 
 	done := make(chan error, 1)
 	go func() {
@@ -282,12 +202,16 @@ func TestEdgePollWaitsForOpLock(t *testing.T) {
 		t.Fatalf("poll finished while the lock was held: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	wantCalls(t, e.calls(t))
+	if n := len(e.srv.Commands()); n != 0 {
+		t.Fatalf("%d commands ran while the lock was held", n)
+	}
 	e.lock.Unlock()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22")
+	if n := len(e.srv.Commands()); n != 1 {
+		t.Errorf("%d commands after the lock was let go", n)
+	}
 	// And it let go of the lock.
 	if !e.lock.TryLock() {
 		t.Fatal("the poll kept the lock")
@@ -295,97 +219,71 @@ func TestEdgePollWaitsForOpLock(t *testing.T) {
 	e.lock.Unlock()
 }
 
-// When ssh cannot create the control socket it runs nothing; the poll tries
-// once more without the Control options, and keeps polling that way, saying
-// so once.
-func TestEdgePollMultiplexUnavailable(t *testing.T) {
-	e := newEdgePollEnv(t, "nobind")
-	if _, err := e.poll(t); err != nil {
-		t.Fatal(err)
-	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22", "poll plain me@198.51.100.7 22")
-	if _, err := e.poll(t); err != nil {
-		t.Fatal(err)
-	}
-	wantCalls(t, e.calls(t), "poll plain me@198.51.100.7 22")
-	if len(e.logs) != 1 {
-		t.Errorf("logged %q", e.logs)
-	}
-}
-
-// A directory the socket cannot go in means plain connections from the start.
-func TestEdgePollControlDirUnusable(t *testing.T) {
-	e := newEdgePollEnv(t, "ok")
-	if err := os.WriteFile(e.ctlDir, nil, 0o600); err != nil { // a file where the directory should be
-		t.Fatal(err)
-	}
-	if _, err := e.poll(t); err != nil {
-		t.Fatal(err)
-	}
-	wantCalls(t, e.calls(t), "poll plain me@198.51.100.7 22")
-	if len(e.logs) != 1 {
-		t.Errorf("logged %q", e.logs)
-	}
-}
-
-// A failed poll ends the shared connection and is not retried; the next
-// poll starts afresh.
-func TestEdgePollFailureEndsMaster(t *testing.T) {
+// A failed command keeps the connection; one the VPS dropped is replaced by
+// a new login on the next poll.
+func TestEdgePollFailureAndDrop(t *testing.T) {
 	e := newEdgePollEnv(t, "fail")
 	if _, err := e.poll(t); err == nil {
 		t.Fatal("failed poll returned no error")
 	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22", "exit me@198.51.100.7 22")
-	e.write(t, "mode", "ok")
+	e.mode = "ok"
 	if _, err := e.poll(t); err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22")
+	if n := e.srv.Logins(); n != 1 {
+		t.Errorf("%d logins after a failed command", n)
+	}
+	e.srv.DropConnections()
+	if _, err := e.poll(t); err != nil {
+		t.Fatalf("poll after the VPS dropped the connection: %v", err)
+	}
+	if n := e.srv.Logins(); n != 2 {
+		t.Errorf("%d logins after a drop, want 2", n)
+	}
 }
 
-// The control socket's name hashes host, port and user but not the key or
-// known_hosts, so a change to any login input ends the old master first,
-// addressed as it was.
-func TestEdgePollLoginChangeEndsMaster(t *testing.T) {
+// A new key or known_hosts ends the old connection: the next poll logs in
+// afresh. Close ends it too.
+func TestEdgePollLoginChangeEndsConnection(t *testing.T) {
 	e := newEdgePollEnv(t, "ok")
-	if _, err := e.poll(t); err != nil {
-		t.Fatal(err)
+	logins := func(want int) {
+		t.Helper()
+		if _, err := e.poll(t); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.srv.Logins(); n != want {
+			t.Errorf("%d logins, want %d", n, want)
+		}
 	}
-	e.calls(t)
-
-	// A rotated key.
-	if err := os.WriteFile(filepath.Join(e.keys, "id_ed25519"), []byte("a new key\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e.poll(t)
-	wantCalls(t, e.calls(t), "exit me@198.51.100.7 22", "poll mux me@198.51.100.7 22")
-
-	// known_hosts rewritten by "trust the new key".
-	kh := filepath.Join(e.proj.Dir, "generated", "known_hosts")
-	if err := os.WriteFile(kh, []byte("198.51.100.7 ssh-ed25519 AAAA\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	e.poll(t)
-	wantCalls(t, e.calls(t), "exit me@198.51.100.7 22", "poll mux me@198.51.100.7 22")
-
-	// A new address and port: the old master is ended where it was.
-	e.cfg = &config.Config{SSH: "me@203.0.113.9", SSHPort: 2222, EdgeDir: "hearthgate"}
-	e.poll(t)
-	wantCalls(t, e.calls(t), "exit me@198.51.100.7 22", "poll mux me@203.0.113.9 2222")
-
-	// Nothing changed: no exit.
-	e.poll(t)
-	wantCalls(t, e.calls(t), "poll mux me@203.0.113.9 2222")
-
-	// Close ends it too (shutdown, or SSH switched off).
+	logins(1)
+	remotetest.WriteClientKey(t, e.keys) // a rotated key
+	logins(2)
+	// known_hosts rewritten by "trust": the same key, one more line.
+	data, _ := os.ReadFile(e.known)
+	os.WriteFile(e.known, append(data, "# trusted again\n"...), 0o600)
+	logins(3)
+	logins(3) // nothing changed
 	if err := e.poller.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, e.calls(t), "exit me@203.0.113.9 2222")
+	logins(4)
+
+	// A new address: the old connection is ended where it was.
+	other := remotetest.New(t, e.handler(edgePollAnswer), remotetest.Options{})
+	data, _ = os.ReadFile(e.known)
+	os.WriteFile(e.known, append(data, other.KnownHostsLine(nil)+"\n"...), 0o600)
+	logins(5) // known_hosts changed
+	first := e.cfg
+	e.cfg = &config.Config{SSH: other.Target("me"), SSHPort: other.Port, EdgeDir: "hearthgate"}
+	if _, err := e.poll(t); err != nil || other.Logins() != 1 {
+		t.Fatalf("poll of the new address: %v, %d logins", err, other.Logins())
+	}
+	e.cfg = first
+	logins(6)
 }
 
 // The poll's deadline is 40 s from when it holds the lock; at the deadline
-// ssh is stopped, the poll fails and the master is ended.
+// the command is stopped and the poll fails.
 func TestEdgePollDeadline(t *testing.T) {
 	if monitor.EdgePollTimeout != 40*time.Second {
 		t.Errorf("EdgePollTimeout = %v", monitor.EdgePollTimeout)
@@ -403,7 +301,6 @@ func TestEdgePollDeadline(t *testing.T) {
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("hung poll took %v", d)
 	}
-	wantCalls(t, e.calls(t), "poll mux me@198.51.100.7 22", "exit me@198.51.100.7 22")
 }
 
 // An edge that floods the poll is cut off.

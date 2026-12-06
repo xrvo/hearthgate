@@ -22,10 +22,9 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// KeySource is where a remote.Client finds the SSH keys it offers the edge.
-// ctl passes the folder mounted at /ssh and the user's agent; the web UI
-// passes its own data folder (the deploy key), or /ssh and the agent when the
-// user opts in.
+// KeySource is where a remote.Client finds the SSH key it offers the edge
+// and the host keys it trusts. ctl passes the folder mounted at /ssh; the web
+// UI passes its own data folder, which holds its key and known_hosts.
 type KeySource struct {
 	// KeyDir holds the private keys (id_ed25519, id_ecdsa, id_rsa); it may
 	// not exist.
@@ -33,24 +32,28 @@ type KeySource struct {
 	// KeyDirName is what to call KeyDir in messages, such as the host's path
 	// to a folder mounted in the container; "" names KeyDir itself.
 	KeyDirName string
-	// AgentSock is an SSH agent's socket; "" or a path that is not a socket
-	// means no agent.
-	AgentSock string
+	// KnownHosts is the known_hosts file holding the pinned host keys; ""
+	// means the project's generated/known_hosts, ctl's. CH1: the agent
+	// socket went with OpenSSH.
+	KnownHosts string
 }
 
-// Client returns the client for the edge of cfg, with keys from keys. It
-// trusts host keys in the project's generated/known_hosts, which ctl and the
-// web UI share. stderr receives ssh's own messages; with nil, the operations
-// below report them as edge log events. Callers Close it.
+// Client returns the client for the edge of cfg, with keys from keys.
+// stderr receives the edge's standard error and notices; with nil, the
+// operations below report them as edge log events. Clients for the same
+// edge share one connection (remote's conn.go).
 func (p *Project) Client(cfg *config.Config, keys KeySource, stderr io.Writer) *remote.Client {
+	known := keys.KnownHosts
+	if known == "" {
+		known = filepath.Join(p.Dir, "generated", "known_hosts")
+	}
 	return &remote.Client{
 		Target:     cfg.SSH,
 		Port:       cfg.SSHPort,
 		Dir:        cfg.EdgeDir,
-		KnownHosts: filepath.Join(p.Dir, "generated", "known_hosts"),
+		KnownHosts: known,
 		KeyDir:     keys.KeyDir,
 		KeyDirName: keys.KeyDirName,
-		AgentSock:  keys.AgentSock,
 		Stderr:     stderr,
 	}
 }

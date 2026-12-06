@@ -12,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
@@ -38,6 +40,15 @@ func TestMain(m *testing.M) {
 	// The home compose file sets these for every ctl run.
 	os.Setenv("HEARTHGATE_WIREGUARD_IMAGE", testWireGuard)
 	os.Setenv("HEARTHGATE_NGINX_IMAGE", testNginx)
+	// CH1: ctl speaks SSH in-process. The test VPS, 198.51.100.7:22, is
+	// the fake edge when a test starts one (edgeFakeSSH); any other address,
+	// or no fake, is refused at once.
+	remote.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "198.51.100.7:22" && fakeEdgeAddr != "" {
+			return (&net.Dialer{}).DialContext(ctx, network, fakeEdgeAddr)
+		}
+		return nil, &net.OpError{Op: "dial", Net: network, Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}}
+	}
 	os.Exit(m.Run())
 }
 
@@ -379,7 +390,7 @@ func TestBundleRefusesTerminal(t *testing.T) {
 func TestManualInstallCommand(t *testing.T) {
 	dir := project(t, strings.Replace(testConfig, "address: 198.51.100.7", "address: 198.51.100.7\n  ssh_port: 2222", 1))
 	_, out := ctl(t, dir, "", "push")
-	want := "docker compose run --rm -T ctl bundle | ssh -p 2222 <user>@198.51.100.7 'mkdir -p hearthgate && cd hearthgate && tar -xzf - && { echo HEARTHGATE_PUID=$(id -u); echo HEARTHGATE_PGID=$(id -g); } > .env && docker compose up -d --remove-orphans'"
+	want := "docker compose run --rm -T ctl bundle | ssh -p 2222 <user>@198.51.100.7 'mkdir -p \"hearthgate\" && cd \"hearthgate\" && tar -xzf - && docker compose up -d --remove-orphans'"
 	if !strings.Contains(out, want) || strings.Count(out, "'") != 2 {
 		t.Errorf("manual install command is wrong or not safely quoted:\n%s", out)
 	}

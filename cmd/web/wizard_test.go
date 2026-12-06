@@ -46,7 +46,7 @@ type wizHarness struct {
 	dns   map[string][]string // hostname → answers; a missing name doesn't resolve
 	// preflight, when set, makes the connection test's findings.
 	preflight func(c *remote.Client) []project.Finding
-	hostKey   string // what a connection test adds to known_hosts
+	hostKey   string // the VPS's host key as a known_hosts line; "" fails the first contact
 }
 
 func newWizHarness(t *testing.T) *wizHarness {
@@ -83,10 +83,6 @@ func newWizHarness(t *testing.T) *wizHarness {
 		},
 		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
 			w.call("preflight " + c.Target)
-			if w.hostKey != "" {
-				// What ssh does on first contact with StrictHostKeyChecking=accept-new.
-				os.WriteFile(c.KnownHosts, []byte(w.hostKey+"\n"), 0o600)
-			}
 			var fs []project.Finding
 			if w.preflight != nil {
 				fs = w.preflight(c)
@@ -98,6 +94,13 @@ func newWizHarness(t *testing.T) *wizHarness {
 		},
 		probeHome: func(context.Context, *remote.Client, *config.Config, func(project.Finding)) []project.Finding {
 			return nil
+		},
+		capture: func(ctx context.Context, c *remote.Client) (*remote.HostKey, error) {
+			w.call("capture " + c.Target)
+			if w.hostKey == "" {
+				return nil, errors.New("ssh me@vps port 22: connection refused")
+			}
+			return fakeCapture(c, w.hostKey)
 		},
 		public: func(context.Context, *config.Config, project.Progress) { w.call("public") },
 	}

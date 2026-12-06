@@ -310,11 +310,14 @@ func (a *app) client(cfg *config.Config) *remote.Client {
 	if keyDir == "" {
 		keyDir = "/ssh"
 	}
-	return a.project().Client(cfg, proj.KeySource{
+	c := a.project().Client(cfg, proj.KeySource{
 		KeyDir:     keyDir,
 		KeyDirName: os.Getenv("HEARTHGATE_SSH_DIR_HOST"),
-		AgentSock:  os.Getenv("SSH_AUTH_SOCK"),
 	}, a.errw)
+	// CH1: x/crypto/ssh has no agent here, and the strict policy is now the
+	// zero value; ctl keeps accept-new (CE1 deletes ctl).
+	c.HostKeys = remote.HostKeysAcceptNew
+	return c
 }
 
 func (a *app) push(ctx context.Context, cfg *config.Config, files render.Files) error {

@@ -12,10 +12,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor"
 )
 
-// sshControlDir holds the edge poll's SSH control socket, on the
-// container's tmpfs /tmp (H4).
-const sshControlDir = "/tmp/hg-ssh"
-
 // metricsDir is the store's snapshot directory in web-data.
 const metricsDir = "metrics"
 
@@ -50,7 +46,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 	}
 	edge := monitor.NewEdgePoller(monitor.EdgePollConfig{
 		Project: s.ops.project(), Keys: s.ops.keys(), Lock: s.opLock,
-		ControlDir: sshControlDir, Logf: s.log.Printf,
+		Logf: s.log.Printf,
 	})
 	var smp *monitor.Sampler
 	gateway := monitor.NewGatewayStatusFile(monitor.GatewayStatusOptions{

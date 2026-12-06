@@ -2,175 +2,17 @@ package remote
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"io"
+	"net"
 	"regexp"
 	"strings"
+	"syscall"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh/knownhosts"
 )
-
-// keyNames are the private keys ctl looks for in KeyDir, in the order ssh
-// would try them.
-var keyNames = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
-
-type identity struct {
-	name      string
-	path      string // private copy that ssh reads
-	encrypted bool
-}
-
-// authState is what ctl found to sign in with. It is gathered once and used
-// both to build the ssh command and to explain a refused sign-in.
-type authState struct {
-	keys       []identity
-	unreadable []string // "id_rsa: permission denied"
-	dirMissing bool
-	dirEmpty   bool
-	dirRoot    bool // KeyDir is owned by root
-}
-
-// identities copies the usual private keys out of KeyDir with strict
-// permissions. A read-only mount of ~/.ssh can present modes or owners that
-// ssh refuses to use directly.
-func (c *Client) identities() (*authState, error) {
-	if c.loaded {
-		return c.auth, nil
-	}
-	a := &authState{}
-	c.auth, c.loaded = a, true
-	if c.KeyDir == "" {
-		a.dirMissing = true
-		return a, nil
-	}
-	entries, err := os.ReadDir(c.KeyDir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		a.dirMissing = true
-		return a, nil
-	case err != nil:
-		a.unreadable = append(a.unreadable, reason(err))
-		return a, nil
-	}
-	a.dirEmpty = len(entries) == 0
-	if uid, ok := ownerOf(c.KeyDir); ok {
-		a.dirRoot = uid == 0
-	}
-	for _, name := range keyNames {
-		data, err := os.ReadFile(filepath.Join(c.KeyDir, name))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			a.unreadable = append(a.unreadable, name+": "+reason(err))
-			continue
-		}
-		if c.tmp == "" {
-			if c.tmp, err = os.MkdirTemp("", "hearthgate-ssh-"); err != nil {
-				return nil, err
-			}
-		}
-		dst := filepath.Join(c.tmp, name)
-		if err := os.WriteFile(dst, data, 0o600); err != nil {
-			return nil, err
-		}
-		a.keys = append(a.keys, identity{name: name, path: dst, encrypted: encrypted(data)})
-	}
-	return a, nil
-}
-
-func reason(err error) string {
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
-		return pe.Err.Error()
-	}
-	return err.Error()
-}
-
-// encrypted reports whether a private key file is protected by a passphrase.
-func encrypted(data []byte) bool {
-	s := string(data)
-	const begin = "-----BEGIN OPENSSH PRIVATE KEY-----"
-	i := strings.Index(s, begin)
-	if i < 0 {
-		// PEM keys say so in a header or in the block type.
-		return strings.Contains(s, "ENCRYPTED")
-	}
-	body := s[i+len(begin):]
-	if j := strings.Index(body, "-----END"); j >= 0 {
-		body = body[:j]
-	}
-	raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
-	const magic = "openssh-key-v1\x00"
-	if err != nil || !bytes.HasPrefix(raw, []byte(magic)) {
-		return false
-	}
-	// The cipher name follows as a length-prefixed string.
-	raw = raw[len(magic):]
-	if len(raw) < 4 {
-		return false
-	}
-	n := int(binary.BigEndian.Uint32(raw))
-	if n > len(raw)-4 {
-		return false
-	}
-	return string(raw[4:4+n]) != "none"
-}
-
-func isSocket(path string) bool {
-	if path == "" {
-		return false
-	}
-	info, err := os.Stat(path)
-	return err == nil && info.Mode()&fs.ModeSocket != 0
-}
-
-// agentKeys returns how many keys the SSH agent holds, or -1 if it cannot
-// be asked.
-func (c *Client) agentKeys() int {
-	cmd := exec.Command("ssh-add", "-l")
-	cmd.Env = c.env()
-	out, err := cmd.Output()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return strings.Count(strings.TrimSpace(string(out)), "\n") + 1
-	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		return 0 // "The agent has no identities."
-	}
-	return -1
-}
-
-// fingerprint returns the key type and SHA256 fingerprint of a known_hosts
-// line, in the form ssh-keygen prints.
-func fingerprint(line string) (kind, fp string, ok bool) {
-	fields := strings.Fields(line)
-	if len(fields) < 3 || strings.HasPrefix(fields[0], "#") {
-		return "", "", false
-	}
-	blob, err := base64.StdEncoding.DecodeString(fields[2])
-	if err != nil {
-		return "", "", false
-	}
-	switch t := fields[1]; {
-	case t == "ssh-ed25519":
-		kind = "ed25519"
-	case t == "ssh-rsa":
-		kind = "rsa"
-	case strings.HasPrefix(t, "ecdsa-"):
-		kind = "ecdsa"
-	default:
-		kind = t
-	}
-	sum := sha256.Sum256(blob)
-	return kind, "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), true
-}
 
 // lineWriter hands what is written to it to fn one line at a time, cleaned.
 type lineWriter struct {
@@ -215,20 +57,21 @@ func Clean(s string) string {
 	}, s)
 }
 
-// problem is a failure ctl can explain.
+// problem is a failure the client can explain.
 type problem int
 
 const (
 	problemUnknown problem = iota
 	problemAuth
-	problemTooManyKeys
 	problemTimeout
+	problemNoAnswer
 	problemRefused
 	problemNoRoute
 	problemUnresolved
 	problemHostKeyChanged
 	problemHostKeyUnknown
 	problemClosed
+	problemDropped
 	problemNoDocker
 	problemDockerDenied
 	problemDockerDown
@@ -246,10 +89,51 @@ var (
 	rePortInUse = regexp.MustCompile(`(?:Bind for|listen (?:tcp|udp)\d?) \S*:(\d+)(?: failed: port is already allocated|: bind: address already in use)`)
 )
 
-// classify recognises a failure from ssh's exit code and what it and the
-// remote command printed. Exit code 255 is ssh's own; anything else came
-// from the command on the edge.
-func classify(code int, output string) problem {
+// classifyConn recognises why a connection failed, from the error's type
+// (CS4: no OpenSSH text to match any more).
+func classifyConn(err error) problem {
+	var keyErr *knownhosts.KeyError
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &keyErr) && len(keyErr.Want) == 0:
+		return problemHostKeyUnknown
+	case errors.As(err, &keyErr):
+		return problemHostKeyChanged
+	case errors.Is(err, errHandshakeTimeout):
+		return problemNoAnswer
+	case errors.As(err, &dnsErr):
+		return problemUnresolved
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return problemRefused
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return problemNoRoute
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return problemTimeout
+	// x/crypto has no type for these; its own words are stable.
+	case strings.Contains(err.Error(), "unable to authenticate"):
+		return problemAuth
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET),
+		strings.Contains(err.Error(), "connection reset"):
+		return problemClosed
+	}
+	return problemUnknown
+}
+
+// connError explains a failed connection, wrapping a sentinel where callers
+// need one. l is what the login offered, or nil.
+func (c *Client) connError(err error, l *login) error {
+	if l != nil {
+		c.auth = l.auth
+	}
+	if e := c.explainErr(classifyConn(err), ""); e != nil {
+		return e
+	}
+	return fmt.Errorf("ssh %s port %d: %w", c.Target, c.Port, err)
+}
+
+// classify recognises a failed command from what the edge printed.
+func classify(output string) problem {
 	has := func(subs ...string) bool {
 		for _, s := range subs {
 			if strings.Contains(output, s) {
@@ -257,32 +141,6 @@ func classify(code int, output string) problem {
 			}
 		}
 		return false
-	}
-	if code == 255 {
-		switch {
-		case has("REMOTE HOST IDENTIFICATION HAS CHANGED"):
-			return problemHostKeyChanged
-		case has("host key is known for", "requested strict checking"):
-			return problemHostKeyUnknown
-		case has("Host key verification failed"):
-			return problemHostKeyChanged
-		case has("Too many authentication failures"):
-			return problemTooManyKeys
-		case has("Permission denied ("):
-			return problemAuth
-		case has("Could not resolve hostname"):
-			return problemUnresolved
-		// Where the wording differs, the second is musl's, which the ctl image uses.
-		case has("Connection timed out", "Operation timed out"):
-			return problemTimeout
-		case has("Connection refused"):
-			return problemRefused
-		case has("No route to host", "Host is unreachable", "Network is unreachable", "Network unreachable"):
-			return problemNoRoute
-		case has("Connection closed by", "Connection reset by", "kex_exchange_identification"):
-			return problemClosed
-		}
-		return problemUnknown
 	}
 	lower := strings.ToLower(output)
 	switch {
@@ -328,7 +186,7 @@ func (c *Client) sshCommand() string {
 
 // explain turns a recognised problem into a message that says what happened
 // and what to try. It returns "" for problems it has nothing to say about.
-// output is what ssh and the remote command printed.
+// output is what the remote command printed.
 func (c *Client) explain(p problem, output string) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
@@ -338,13 +196,6 @@ func (c *Client) explain(p problem, output string) string {
 	case problemAuth:
 		c.explainAuth(&b)
 
-	case problemTooManyKeys:
-		line("%s closed the connection after too many keys were tried.", c.host())
-		line("Your SSH agent offers more keys than the VPS allows per connection.")
-		line("What to try:")
-		line("  - put the right key first: ssh-add -D, then ssh-add <the key for this VPS>")
-		line("  - or run the command without the agent: env -u SSH_AUTH_SOCK docker compose run --rm ctl ...")
-
 	case problemTimeout, problemNoRoute:
 		line("Could not reach %s on port %d: no answer.", c.host(), c.Port)
 		line("What to check:")
@@ -352,37 +203,49 @@ func (c *Client) explain(p problem, output string) string {
 		line("  - the VPS is running, and its firewall or the provider's security group allows SSH from this network")
 		line("  - `%s` works from this machine", c.sshCommand())
 
+	case problemNoAnswer:
+		line("%s accepted a connection on port %d but sent no SSH greeting within %d seconds.", c.host(), c.Port, int(timing.connect.Seconds()))
+		line("What to check:")
+		line("  - port %d is the VPS's SSH port, not another service (%s)", c.Port, settings)
+		line("  - the SSH server on the VPS is not overloaded or stuck; `%s` works from this machine", c.sshCommand())
+
 	case problemRefused:
 		line("%s is reachable, but nothing accepts SSH connections on port %d.", c.host(), c.Port)
 		line("What to check:")
-		line("  - edge.ssh_port in hearthgate.yml, if the VPS runs SSH on another port")
+		line("  - the SSH port, if the VPS runs SSH on another one (%s)", settings)
 		line("  - the SSH server is running on the VPS")
 		line("  - `%s` works from this machine", c.sshCommand())
 
 	case problemUnresolved:
 		line("The name %q could not be resolved, so there is nowhere to connect to.", c.host())
 		line("What to check:")
-		line("  - the spelling of edge.ssh (%s) in hearthgate.yml", c.Target)
-		line("  - DNS works on this machine; an IP address in edge.ssh avoids the lookup")
+		line("  - the spelling of the SSH host (%s)", settings)
+		line("  - DNS works on this machine; an IP address avoids the lookup")
 		line("  - names from ~/.ssh/config are not used: write the real host name or address")
 
 	case problemClosed:
 		line("%s accepted the connection on port %d and then closed it before signing in.", c.host(), c.Port)
 		line("What to check:")
-		line("  - port %d is really SSH, not another service (edge.ssh_port in hearthgate.yml)", c.Port)
+		line("  - port %d is really SSH, not another service (%s)", c.Port, settings)
 		line("  - the VPS is not blocking this address, for example with fail2ban after failed attempts")
 		line("  - `%s` works from this machine", c.sshCommand())
 
+	case problemDropped:
+		line("The connection to %s dropped while the command ran: the VPS stopped answering.", c.host())
+		line("The command may or may not have finished there. Hearthgate connects again for the next one.")
+		line("What to check:")
+		line("  - the VPS is running and reachable; try again in a moment")
+
 	case problemHostKeyUnknown:
-		line("Hearthgate has no saved host key for %s on port %d, so it did not connect.", c.host(), c.Port)
-		line("Run the connection test on the Edge page: it shows the VPS's host key for you to check and trust.")
-		line("This is expected after edge.address or edge.ssh_port changed.")
+		line("Hearthgate has no trusted host key for %s on port %d, so it did not connect.", c.host(), c.Port)
+		line("Run the connection test on the Edge page: it shows the VPS's host key for you to compare and trust.")
+		line("This is expected after the VPS address or the SSH port changed.")
 
 	case problemHostKeyChanged:
-		if c.EffectiveHostKeys() == HostKeysStrict {
+		if c.HostKeys == HostKeysStrict {
 			line("%s presented a different host key from the one Hearthgate trusts. Nothing was sent.", c.host())
-			line("  - If you reinstalled or replaced the VPS, this is expected: remove its old key from")
-			line("    generated/known_hosts, then run the connection test on the Edge page, which shows the new key.")
+			line("  - If you reinstalled or replaced the VPS, this is expected: on the Edge page, turn SSH access")
+			line("    off and set it up again. The connection test shows the new key for you to compare and trust.")
 			line("  - If you did not, something may be intercepting the connection. Find out before continuing.")
 			break
 		}
@@ -413,14 +276,14 @@ func (c *Client) explain(p problem, output string) string {
 	case problemNotInstalled:
 		line("The edge is not installed on %s yet: there is no bundle in %s there.", c.host(), c.Dir)
 		line("What to try:")
-		line("  - install and start it: docker compose run --rm ctl push")
-		line("  - if it is installed somewhere else, set edge.dir in hearthgate.yml to that directory")
+		line("  - install it from the Edge page")
+		line("  - if it is installed somewhere else, set the edge directory (edge.dir) to that directory")
 
 	case problemUnhealthy:
 		line("The edge's tunnel container did not come up on %s, so the rest of the stack was not started.", c.host())
 		line("The files were copied; only the start failed.")
 		line("What to try:")
-		line("  - read why, in its own words: docker compose run --rm ctl edge logs tunnel")
+		line("  - read why, in its own words: the tunnel container's logs on the Edge page")
 		line("  - the usual cause is a kernel without WireGuard: on the VPS, `uname -r` should show 5.6 or newer")
 
 	case problemNoCompose:
@@ -452,13 +315,12 @@ func (c *Client) explain(p problem, output string) string {
 	case problemSubnetOverlap:
 		line("Docker on %s could not create the hearthgate-agents network: another Docker network", c.host())
 		line("there already uses an overlapping address range.")
-		line("What to try:")
-		line("  - pick another range: set networks.agents in hearthgate.yml (for example 10.211.3.0/24), then `ctl apply`")
-		line("  - or, on the VPS, find the other network: docker network ls, then docker network inspect <name>")
+		line("Hearthgate's subnets are fixed, so the other network has to move or go.")
+		line("What to try, on the VPS:")
+		line("  - find it: docker network ls, then docker network inspect <name>")
 
 	case problemNetworkBusy:
 		line("Docker on %s could not replace a network, because containers are still attached to it.", c.host())
-		line("This happens after networks.agents changes.")
 		line("What to try, on the VPS:")
 		line("  - see what is attached: docker network inspect hearthgate-agents")
 		line("  - stop those containers, run this command again, then start them")
@@ -469,8 +331,8 @@ func (c *Client) explain(p problem, output string) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// explainAuth describes a sign-in the server refused: what ctl had to offer,
-// and the likely ways to fix it given that.
+// explainAuth describes a sign-in the server refused: what the client had to
+// offer, and the likely ways to fix it given that.
 func (c *Client) explainAuth(b *strings.Builder) {
 	line := func(format string, args ...any) { fmt.Fprintf(b, format+"\n", args...) }
 	a := c.auth
@@ -478,23 +340,23 @@ func (c *Client) explainAuth(b *strings.Builder) {
 		a = &authState{dirMissing: true}
 	}
 	dir := c.keyDirName()
-	agent := isSocket(c.AgentSock)
-	held := -1
-	if agent {
-		held = c.agentKeys()
-	}
-	offered := len(a.keys) > 0 || held > 0
 
 	line("%s refused the sign-in as %q.", c.host(), c.user())
-	if offered {
-		line("ctl offered:")
+	usable := 0
+	for _, k := range a.keys {
+		if !k.encrypted {
+			usable++
+		}
+	}
+	if usable > 0 {
+		line("Hearthgate offered:")
 	} else {
-		line("ctl had no key to offer:")
+		line("Hearthgate had no key it could offer:")
 	}
 	for _, k := range a.keys {
 		note := ""
 		if k.encrypted {
-			note = ", protected by a passphrase"
+			note = ", protected by a passphrase, so not used"
 		}
 		line("  - %s from %s%s", k.name, dir, note)
 	}
@@ -505,78 +367,29 @@ func (c *Client) explainAuth(b *strings.Builder) {
 	case a.dirEmpty:
 		line("  - the key folder %s is empty", dir)
 	default:
-		line("  - %s has no %s (keys with other names are not used)", dir, strings.Join(keyNames, ", "))
+		line("  - %s has no %s", dir, strings.Join(keyNames, ", "))
 	}
 	for _, u := range a.unreadable {
 		line("  - could not read %s", u)
 	}
-	switch {
-	case held > 0:
-		line("  - %d key(s) from your SSH agent", held)
-	case held == 0:
-		line("  - your SSH agent is running but holds no keys")
-	case agent:
-		line("  - your SSH agent did not answer")
-	default:
-		line("  - no SSH agent (SSH_AUTH_SOCK was not set where you ran docker compose)")
-	}
 
 	line("What to try:")
-	// A folder Docker had to create, or root's own, means the keys are
-	// somewhere ctl was not shown. Say so before anything else.
-	rootHome := dir == "/root/.ssh" || strings.HasPrefix(dir, "/root/")
-	if rootHome && c.Owner != 0 {
-		line("  - %s is root's folder. If you ran docker compose with sudo, run it without, or pass your own", dir)
-		line("    folder: sudo HEARTHGATE_SSH_DIR=/home/<you>/.ssh docker compose run --rm ctl ...")
-	}
-	if a.dirEmpty && a.dirRoot && c.Owner != 0 && !rootHome {
-		line("  - %s did not exist, so Docker created it, owned by root. Before making a key in it, take it", dir)
-		line("    back: sudo chown \"$(id -u):$(id -g)\" %s && chmod 700 %s", dir, dir)
-	}
-	if len(a.keys) > 0 {
+	if usable > 0 {
 		k := a.keys[0]
-		line("  - authorise the key on the VPS: %s", c.copyID(dir+"/"+k.name+".pub"))
-		line("    or add the line in %s/%s.pub to ~/.ssh/authorized_keys there, through your provider's console", dir, k.name)
-		line("  - check the user in edge.ssh (%s): it must be the account that key signs in to", c.Target)
-		for _, k := range a.keys {
-			if k.encrypted && held <= 0 {
-				line("  - %s needs its passphrase. If you were not asked for it, load the key into an agent first:", k.name)
-				line("    eval \"$(ssh-agent)\" && ssh-add %s/%s", dir, k.name)
-				break
-			}
-		}
+		line("  - authorise the key on the VPS: add its public half (%s.pub in %s) to ~/.ssh/authorized_keys", k.name, dir)
+		line("    of user %q there; the Edge page shows the line and a command that adds it", c.user())
+		line("  - check the SSH user (%s): it must be the account that key signs in to", c.Target)
 	} else {
-		if held > 0 {
-			line("  - authorise one of the agent's keys on the VPS: ssh-copy-id%s %s", c.portFlag(), c.Target)
-			line("  - check the user in edge.ssh (%s)", c.Target)
-		}
-		line("  - if you have no key yet, make one and authorise it on the VPS:")
-		line("    ssh-keygen -t ed25519 && %s", c.copyID("~/.ssh/id_ed25519.pub"))
-		line("  - if your keys are in another folder: HEARTHGATE_SSH_DIR=/path/to/keys docker compose run --rm ctl ...")
-		if held <= 0 {
-			line("  - if your key has another name: eval \"$(ssh-agent)\" && ssh-add /path/to/key, then run ctl again")
-		}
+		line("  - open the SSH setup on the Edge page: Hearthgate makes its own key there")
 	}
-	line("  - confirm that `%s` signs in from this machine without a password", c.sshCommand())
+	line("  - check that ~/.ssh and ~/.ssh/authorized_keys on the VPS belong to %q and are not writable by others", c.user())
 }
 
-func (c *Client) portFlag() string {
-	if c.Port != 22 {
-		return fmt.Sprintf(" -p %d", c.Port)
-	}
-	return ""
-}
-
-func (c *Client) copyID(pub string) string {
-	return fmt.Sprintf("ssh-copy-id -i %s%s %s", pub, c.portFlag(), c.Target)
-}
-
-// Sentinels for ssh failures that waiting cannot fix. An error returned for
+// Sentinels for SSH failures that waiting cannot fix. An error returned for
 // one of these wraps it, so callers use errors.Is rather than matching the
 // message. The sentinels' own text is never shown: the explained message is.
 var (
-	// ErrAuthRefused: the server refused the sign-in, or closed the
-	// connection after too many keys were tried.
+	// ErrAuthRefused: the server refused the sign-in.
 	ErrAuthRefused = errors.New("ssh sign-in refused")
 	// ErrHostKeyChanged: the edge presented a different host key.
 	ErrHostKeyChanged = errors.New("ssh host key changed")
@@ -602,7 +415,7 @@ func (c *Client) explainErr(p problem, output string) error {
 	}
 	var kind error
 	switch p {
-	case problemAuth, problemTooManyKeys:
+	case problemAuth:
 		kind = ErrAuthRefused
 	case problemHostKeyChanged:
 		kind = ErrHostKeyChanged

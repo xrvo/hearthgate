@@ -318,6 +318,13 @@ func orDefault(v, def int) int {
 
 func validPort(p int) bool { return p >= 1 && p <= 65535 }
 
+// ValidAddress and ValidSSHUser are the grammars of an SSH host (as
+// edge.address) and user. CH1: internal/remote checks them again before a
+// value reaches x/crypto/ssh.
+func ValidAddress(s string) bool { return len(s) <= MaxAddressLen && validAddress(s) }
+
+func ValidSSHUser(s string) bool { return reSSHUser.MatchString(s) }
+
 func validAddress(s string) bool {
 	if a, err := netip.ParseAddr(s); err == nil {
 		// A zone (fe80::1%eth0) names a local interface: it makes no sense for
