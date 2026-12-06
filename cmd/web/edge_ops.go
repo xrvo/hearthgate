@@ -301,7 +301,7 @@ func (s *server) edgeDownPost(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Install the edge files
 
-// pushSpec installs the edge files as they are in generated/edge/, waits for
+// pushSpec installs the edge files as the last Apply rendered them (CB8: edge-applied.json), waits for
 // home to connect, and marks the files copied. update retitles it "Update
 // the edge to match" (Decision 18): the files name home's images.
 func (s *server) pushSpec(update bool) opSpec {
@@ -320,7 +320,7 @@ func (s *server) pushSpec(update bool) opSpec {
 		})
 }
 
-// installEdge pushes bundle (paths relative to generated/edge/), records
+// installEdge pushes bundle (paths relative to the edge directory), records
 // that the edge has it, and waits for the tunnel.
 func (s *server) installEdge(ctx context.Context, cfg *config.Config, c *remote.Client, bundle render.Files, p project.Progress) (opResult, error) {
 	es := s.edge()
@@ -328,7 +328,6 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Config, c *remote.
 	if err := es.steps.push(ctx, c, cfg, files, p); err != nil {
 		return opResult{Link: "/edge"}, fmt.Errorf("the edge didn't take its files: %v", err)
 	}
-	s.ops.markPushed(files)
 	if _, err := s.markEdgeCopied(bundle, bundle.Paths(), markedByPush); err != nil {
 		s.log.Printf("saving %s: %v", fileEdgeCopied, err)
 	}
@@ -389,7 +388,6 @@ func (s *server) inspectEdge(ctx context.Context, cfg *config.Config, c *remote.
 	} else {
 		fs = edgeStateFindings(cfg, st, bundle, berr == nil)
 		if berr == nil && st.Installed && len(project.Differing(bundle, st.Files)) == 0 {
-			s.ops.markPushed(withEdgePrefix(bundle))
 			s.markEdgeCopied(bundle, bundle.Paths(), markedByPoll)
 		}
 	}
@@ -437,7 +435,7 @@ func edgeStateFindings(cfg *config.Config, st *project.EdgeState, bundle render.
 		add(project.HopNone, project.StatusSkip, "cannot compare the edge with home until the edge files are generated")
 	case len(differ) > 0:
 		add(project.HopNone, project.StatusFail,
-			fmt.Sprintf("the edge is out of date: %s there from generated/edge (%s)", filesDiffer(len(differ)), strings.Join(differ, ", ")),
+			fmt.Sprintf("the edge is out of date: %s there from the last Apply (%s)", filesDiffer(len(differ)), strings.Join(differ, ", ")),
 			"send it the current files: Install the edge files, under Remote control")
 	default:
 		add(project.HopNone, project.StatusOK, "the edge has the configuration generated at home")
@@ -560,10 +558,10 @@ func (s *server) configFindings() []project.Finding {
 	out := []project.Finding{{Status: project.StatusOK, Message: "hearthgate.yml is valid"}}
 	if n := len(pd.changes); n > 0 {
 		return append(out, project.Finding{Status: project.StatusFail,
-			Message: fmt.Sprintf("generated files do not match hearthgate.yml (%s)", filesDiffer(n)),
+			Message: fmt.Sprintf("home or edge files do not match hearthgate.yml (%s)", filesDiffer(n)),
 			Hints:   []string{"review and apply the difference: open the pending changes in the top bar"}})
 	}
-	return append(out, project.Finding{Status: project.StatusOK, Message: "generated files match hearthgate.yml"})
+	return append(out, project.Finding{Status: project.StatusOK, Message: "home and edge files match hearthgate.yml"})
 }
 
 func (s *server) edgeCheckPost(w http.ResponseWriter, r *http.Request) {

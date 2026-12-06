@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -81,13 +82,7 @@ func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
 	if ssh {
 		doc = strings.Replace(doc, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n", 1)
 	}
-	cfg, err := config.Parse([]byte(doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (&project.Project{Dir: e.dir}).Init(cfg, nil); err != nil {
-		t.Fatal(err)
-	}
+	setUpS3(t, h.s, doc)
 	if err := os.WriteFile(filepath.Join(e.dir, "hearthgate.yml"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -250,15 +245,11 @@ func (e *edgeHarness) savedState() *state.State {
 // The edge files the page lists are the renderer's, with its modes.
 func TestEdgeFilesMatchTheRenderer(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	cfg, err := readConfig(e.dir)
+	pd, err := e.s.ops.compute()
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := (&project.Project{Dir: e.dir}).Render(cfg, e.savedState())
-	if err != nil {
-		t.Fatal(err)
-	}
-	edge := files.WithPrefix(render.EdgeDir)
+	edge := pd.plan.Files.WithPrefix(render.EdgePrefix)
 	var want, got []string
 	for _, p := range edge.Paths() {
 		want = append(want, p+" "+edge[p].Mode.String())
@@ -268,6 +259,28 @@ func TestEdgeFilesMatchTheRenderer(t *testing.T) {
 	}
 	slices.Sort(got)
 	wantStrings(t, "edge files", got, want)
+	// What the wizard kept is what Apply renders now.
+	kept, err := e.s.readEdgeFiles()
+	if err != nil || kept.Hash() != edge.Hash() {
+		t.Errorf("edge-applied.json differs from the render: %v", err)
+	}
+}
+
+// setApplied replaces one kept edge file, as a new Apply would.
+func (e *edgeHarness) setApplied(path string, content []byte) {
+	e.t.Helper()
+	files, err := e.s.readEdgeFiles()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	all := render.Files{}
+	for p, f := range files {
+		all[render.EdgePrefix+p] = f
+	}
+	all[render.EdgePrefix+path] = render.File{Content: content, Mode: render.EdgeFileMode}
+	if err := e.s.saveEdgeApplied(all); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 // Plan A Verification: the edge file view hides keys by default.
@@ -275,7 +288,7 @@ func TestEdgeKeysHiddenByDefault(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	st := e.savedState()
 	secrets := []string{htmlText(st.EdgePrivate), htmlText(st.Preshared), htmlText(st.HomePrivate)}
-	for _, q := range []string{"", "?file=tunnel/wg0.conf", "?file=docker-compose.yml&keys=1", "?keys=1"} {
+	for _, q := range []string{"", "?file=wireguard/wg0.conf", "?file=compose.yml&keys=1", "?keys=1"} {
 		body := e.page(q)
 		for _, k := range secrets {
 			if strings.Contains(body, k) {
@@ -283,18 +296,18 @@ func TestEdgeKeysHiddenByDefault(t *testing.T) {
 			}
 		}
 	}
-	body := e.page("?file=tunnel/wg0.conf")
+	body := e.page("?file=wireguard/wg0.conf")
 	if !strings.Contains(body, "PrivateKey = &lt;redacted") || !strings.Contains(body, "Show the keys") {
 		t.Errorf("wg0.conf isn't shown redacted with a Show the keys link:\n%s", body)
 	}
-	body = e.page("?file=tunnel/wg0.conf&keys=1")
+	body = e.page("?file=wireguard/wg0.conf&keys=1")
 	if !strings.Contains(body, htmlText(st.EdgePrivate)) || !strings.Contains(body, htmlText(st.Preshared)) {
 		t.Error("Show the keys doesn't show the edge's keys")
 	}
 	if strings.Contains(body, htmlText(st.HomePrivate)) {
 		t.Error("the home private key is shown")
 	}
-	if w := e.get("/edge?file=tunnel/wg0.conf&keys=1", e.token); w.Header().Get("Cache-Control") != "no-store" {
+	if w := e.get("/edge?file=wireguard/wg0.conf&keys=1", e.token); w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("Cache-Control %q", w.Header().Get("Cache-Control"))
 	}
 	// A file name from the request reaches nothing but the allowlist.
@@ -302,78 +315,77 @@ func TestEdgeKeysHiddenByDefault(t *testing.T) {
 		t.Error("an unknown file was opened")
 	}
 	// Without a session: sign in first, keys or not.
-	for _, p := range []string{"/edge?file=tunnel/wg0.conf&keys=1", "/edge/bundle"} {
+	for _, p := range []string{"/edge?file=wireguard/wg0.conf&keys=1", "/edge/bundle"} {
 		wantRedirect(t, e.get(p, ""), "/login")
 	}
 }
 
-// Plan A Verification: the bundle download matches `ctl bundle`.
-func TestEdgeBundleMatchesCtlBundle(t *testing.T) {
+// The download is project.BundleEdge of the kept edge files: the four files
+// at their modes, under their directories.
+func TestEdgeBundleIsTheKeptFiles(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	w := e.get("/edge/bundle", e.token)
 	wantStatus(t, w, http.StatusOK)
 	if ct, cd := w.Header().Get("Content-Type"), w.Header().Get("Content-Disposition"); ct != "application/gzip" || !strings.Contains(cd, `filename="hearthgate-edge.tar.gz"`) {
 		t.Errorf("headers %q %q", ct, cd)
 	}
-	// What cmd/ctl's cmdBundle does: render, then project.Bundle at the time.
-	cfg, err := readConfig(e.dir)
+	pd, err := e.s.ops.compute()
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := (&project.Project{Dir: e.dir}).Render(cfg, e.savedState())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := project.Bundle(files, e.s.now())
+	want, err := project.BundleEdge(pd.plan.Files, e.s.now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(w.Body.Bytes(), want) {
-		t.Errorf("the download (%d bytes) differs from ctl bundle (%d bytes)", w.Body.Len(), len(want))
+		t.Errorf("the download (%d bytes) differs from BundleEdge (%d bytes)", w.Body.Len(), len(want))
 	}
 }
 
 // Plan A Verification: edge-copied.json marks exactly the files that changed.
 func TestEdgeCopiedMarksExactlyTheChangedFiles(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	all := []string{"docker-compose.yml", "proxy/nginx.conf", "tunnel/firewall.sh", "tunnel-init/90-hearthgate-boot", "tunnel/wg0.conf"}
+	all := []string{"compose.yml", "wireguard/wg0.conf", "wireguard/edge-noflush.rules", "nginx/nginx.conf"}
 	wantStrings(t, "never copied", e.stale(), all)
+	if body := e.page(""); !strings.Contains(body, "The edge needs updating") || !strings.Contains(body, "docker compose up -d --remove-orphans") {
+		t.Errorf("a first install doesn't say the edge needs updating, with up -d:\n%s", body)
+	}
 
 	// A form from before a change marks nothing.
 	old := e.bundleHash()
-	nginx := filepath.Join(e.dir, "generated", "edge", "proxy", "nginx.conf")
-	orig, _ := os.ReadFile(nginx)
-	os.WriteFile(nginx, append(append([]byte(nil), orig...), "# changed\n"...), 0o644)
+	files, _ := e.s.readEdgeFiles()
+	orig := files["nginx/nginx.conf"].Content
+	e.setApplied("nginx/nginx.conf", append(append([]byte(nil), orig...), "# changed\n"...))
 	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {old}}), "/edge?msg=moved")
 	wantStrings(t, "after a stale form", e.stale(), all)
 
 	wantRedirect(t, e.post("/edge/copied", url.Values{"hash": {e.bundleHash()}}), "/edge?msg=copied")
-	wantStrings(t, "after I've copied them", e.stale(), nil)
+	wantStrings(t, "after Mark it done", e.stale(), nil)
 	var rec edgeCopied
-	if data, err := os.ReadFile(filepath.Join(e.s.state.Name(), fileEdgeCopied)); err != nil || json.Unmarshal(data, &rec) != nil || len(rec.Files) != 5 {
+	if data, err := os.ReadFile(filepath.Join(e.s.state.Name(), fileEdgeCopied)); err != nil || json.Unmarshal(data, &rec) != nil || len(rec.Files) != 4 {
 		t.Fatalf("edge-copied.json: %v %+v", err, rec)
 	}
-	if body := e.page(""); strings.Contains(body, "Changed: copy it") {
+	if body := e.page(""); strings.Contains(body, "Changed: copy it") || strings.Contains(body, "The edge needs updating") {
 		t.Error("the page still shows a changed file")
 	}
 
-	// One file changes: exactly that one is marked.
-	os.WriteFile(nginx, orig, 0o644)
-	wantStrings(t, "after nginx.conf changed", e.stale(), []string{"proxy/nginx.conf"})
+	// One file changes: exactly that one is marked, with its commands.
+	e.setApplied("nginx/nginx.conf", orig)
+	wantStrings(t, "after nginx.conf changed", e.stale(), []string{"nginx/nginx.conf"})
 	body := e.page("")
-	if strings.Count(body, "Changed: copy it") != 1 || !strings.Contains(body, "1 edge file changed") {
-		t.Errorf("the page doesn't mark exactly one file:\n%s", body)
+	if strings.Count(body, "Changed: copy it") != 1 || !strings.Contains(body, "1 edge file changed") ||
+		!strings.Contains(body, "docker compose exec -T nginx nginx -s reload") || strings.Contains(body, "docker compose up -d") {
+		t.Errorf("the page doesn't mark exactly one file with its commands:\n%s", body)
 	}
-
-	// A push (generated/edge.pushed names the bundle) marks them all.
-	after, _ := e.s.readEdgeFiles()
-	e.s.ops.markPushed(withEdgePrefix(after))
-	wantStrings(t, "after a push", e.stale(), nil)
 
 	// Hostile content in edge-copied.json is ignored, not trusted.
 	os.WriteFile(filepath.Join(e.s.state.Name(), fileEdgeCopied), []byte(`{"files":{"../x":{"sha256":"zz"}}}`), 0o600)
-	os.Remove(filepath.Join(e.dir, "generated", "edge.pushed"))
 	wantStrings(t, "after a corrupt record", e.stale(), all)
+	// A damaged edge-applied.json is no edge files, and says so.
+	os.WriteFile(filepath.Join(e.s.state.Name(), fileEdgeApplied), []byte(`{"edge_hash":"x","files":{}}`), 0o600)
+	if _, err := e.s.readEdgeFiles(); !errors.Is(err, errEdgeAppliedDamaged) || e.s.lastEdgeHash() != "" {
+		t.Errorf("a damaged record: %v", err)
+	}
 }
 
 // Plan A: SSH turns on only after a passed "Test connection" whose host key
@@ -596,17 +608,14 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	}
 	wantStrings(t, "calls", e.callList(), []string{"compose restart " + edgeTestTarget, "compose up " + edgeTestTarget, "compose down " + edgeTestTarget})
 
-	// Install the edge files: the files on disk, then edge.pushed and the marks.
+	// Install the edge files: the kept files, then the marks.
 	e.calls = nil
 	if r := e.postOp("/edge/push", nil); !r.OK || r.Kind != "edge-push" {
 		t.Fatalf("push: %+v", r)
 	}
 	wantStrings(t, "calls", e.callList(), []string{"push " + edgeTestTarget, "wait-tunnel"})
-	if len(e.pushed.WithPrefix(render.EdgeDir)) != 5 {
+	if len(e.pushed.WithPrefix(render.EdgeDir)) != 4 {
 		t.Errorf("pushed %v", e.pushed.Paths())
-	}
-	if strings.TrimSpace(e.readFile("generated/edge.pushed")) != e.bundleHash() {
-		t.Error("edge.pushed doesn't name the bundle")
 	}
 	wantStrings(t, "stale after a push", e.stale(), nil)
 
@@ -621,7 +630,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	}
 	wantStrings(t, "calls", e.callList(), []string{"public", "query", "probe-home"})
 	body := e.page("")
-	for _, want := range []string{"nginx container is not running", "the edge is out of date: 5 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
+	for _, want := range []string{"nginx container is not running", "the edge is out of date: 4 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the status lacks %q", want)
 		}
@@ -650,7 +659,8 @@ func TestEdgeWithoutSSH(t *testing.T) {
 		wantStatus(t, e.post(p, url.Values{"confirm": {"stop"}, "service": {"wireguard"}}), http.StatusConflict)
 	}
 	body := e.page("")
-	for _, want := range []string{"Locked: needs SSH access", "Set up SSH access", "Edge files", "Download all four as a .tar.gz", "mkdir -p ~/hearthgate/tunnel ~/hearthgate/proxy"} {
+	for _, want := range []string{"Locked: needs SSH access", "Set up SSH access", "Edge files", "Download all four as a .tar.gz",
+		"mkdir -p -m 700 ~/hearthgate &amp;&amp; mkdir -p -m 755 ~/hearthgate/wireguard ~/hearthgate/nginx", "tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
@@ -667,7 +677,7 @@ func TestEdgeWithoutSSH(t *testing.T) {
 	if len(e.store.events) == 0 || e.store.events[len(e.store.events)-1].Operation != "check" {
 		t.Errorf("events: %+v", e.store.events)
 	}
-	// "I've installed it: run the checks" marks the files, then checks.
+	// "Mark it done and run the checks" marks the files, then checks.
 	r = e.postOp("/edge/copied", url.Values{"hash": {e.bundleHash()}, "check": {"1"}})
 	if r.Kind != "check" {
 		t.Errorf("ran %q", r.Kind)

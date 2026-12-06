@@ -1,6 +1,7 @@
 // Ticket P4: the Edge page (plan A § Steps 4 and Decisions 17, 18, 23; plan
 // B Decision 23). This file holds the page itself, the edge files with their
-// download, and edge-copied.json. SSH setup is in edge_ssh.go; the
+// download, edge-applied.json (CB8: the edge files the last Apply rendered)
+// and edge-copied.json. SSH setup is in edge_ssh.go; the
 // operations (start, stop, restart, install, logs, checks) are in
 // edge_ops.go, each one a P1 operation.
 //
@@ -9,7 +10,7 @@
 // (live with SSH, locked and offering "Set up SSH access" without), the edge
 // files (without SSH), and the tunnel keys.
 //
-// Security (plan A § Security model changes): tunnel/wg0.conf holds the
+// Security (plan A § Security model changes): wireguard/wg0.conf holds the
 // edge's private key and the preshared key. The page hides them unless the
 // request asks for them (keys=1); every response is no-store (W2), and the
 // bundle download needs a session like every other route. Nothing from the
@@ -26,8 +27,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -46,22 +45,21 @@ func init() {
 	addRoute("POST", "/edge/copied", (*server).edgeCopiedPost)
 }
 
-// edgeFile is one file of the edge bundle, as the page lists it. The paths
-// and modes are render's (TestEdgeFilesMatchTheRenderer checks them).
+// edgeFile is one of the four edge files, as the page lists it. The paths
+// are render's keys minus render.EdgePrefix, each at render.EdgeFileMode
+// (TestEdgeFilesMatchTheRenderer checks them).
 type edgeFile struct {
-	Path   string // relative to generated/edge/ and to edge.dir on the VPS
+	Path   string // relative to the edge directory on the VPS
 	What   string
 	Mode   fs.FileMode
 	Secret bool // holds the edge's keys: hidden until "Show the keys"
 }
 
 var edgeFiles = []edgeFile{
-	{"docker-compose.yml", "The two containers, their images and ports", 0o644, false},
-	{"proxy/nginx.conf", "Passes 443 through to home, untouched", 0o644, false},
-	{"tunnel/firewall.sh", "Default-deny firewall, loaded before the tunnel comes up", 0o644, false},
-	// E1: the script the tunnel runs at each start to tell the proxy.
-	{"tunnel-init/90-hearthgate-boot", "Tells the proxy each time the tunnel restarts", 0o755, false},
-	{"tunnel/wg0.conf", "The edge’s WireGuard key and the preshared key", 0o600, true},
+	{"compose.yml", "The two containers, their images, ports and network", render.EdgeFileMode, false},
+	{"wireguard/wg0.conf", "The edge’s WireGuard key, home’s public key and the preshared key", render.EdgeFileMode, true},
+	{"wireguard/edge-noflush.rules", "Forwards 443, 80 and the agent ports through edge nginx", render.EdgeFileMode, false},
+	{"nginx/nginx.conf", "Passes 443 and 80 through to home with the visitor’s address, and relays each agent’s port", render.EdgeFileMode, false},
 }
 
 func edgeFileByPath(p string) (edgeFile, bool) {
@@ -73,50 +71,121 @@ func edgeFileByPath(p string) (edgeFile, bool) {
 	return edgeFile{}, false
 }
 
-// maxEdgeFile caps what is read of one generated edge file.
-const maxEdgeFile = 1 << 20
+// ---------------------------------------------------------------------------
+// edge-applied.json (CB8): the edge files the last Apply, or the wizard,
+// rendered. Hearthgate writes edge files nowhere else at home: this is what
+// the Edge page shows and packs, what the next render's edge files are
+// compared with (Compare's edgeHas), and, with their edge hash, what the
+// probe compares 45899's answer with. 0600: wg0.conf holds the edge's key.
 
-// errNoEdgeFiles: generated/edge/ is missing a file; the project isn't set
-// up (or not applied) yet.
-var errNoEdgeFiles = errors.New("the edge files haven't been generated yet")
+const fileEdgeApplied = "edge-applied.json"
 
-// readEdgeFiles returns the edge bundle as it is on disk in generated/edge/
-// (what home runs against and what the user copies), keyed by path relative
-// to generated/edge/, with render's modes. It reads through an os.Root, so no
-// link leads it out of generated/edge/.
-func (s *server) readEdgeFiles() (render.Files, error) {
-	root, err := os.OpenRoot(filepath.Join(s.dir, filepath.FromSlash(render.EdgeDir)))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, errNoEdgeFiles
-		}
-		return nil, err
-	}
-	defer root.Close()
-	out := render.Files{}
-	for _, f := range edgeFiles {
-		h, err := root.Open(f.Path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, errNoEdgeFiles
-		}
-		if err != nil {
-			return nil, err
-		}
-		data, err := io.ReadAll(io.LimitReader(h, maxEdgeFile+1))
-		h.Close()
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > maxEdgeFile {
-			return nil, errors.New("generated/edge/" + f.Path + " is too large")
-		}
-		out[f.Path] = render.File{Content: data, Mode: f.Mode}
-	}
-	return out, nil
+// maxEdgeApplied caps what is read of edge-applied.json.
+const maxEdgeApplied = 1 << 20
+
+type edgeAppliedRecord struct {
+	EdgeHash string            `json:"edge_hash"`   // render.EdgeHash, as nginx.conf returns it on 45899
+	Files    map[string]string `json:"files"`       // by path in the edge directory
+	At       time.Time         `json:"at,omitzero"` // when it was written
 }
 
-// withEdgePrefix returns bundle (paths relative to generated/edge/) as
-// generated files, the form project.Push and markPushed take.
+// errNoEdgeFiles: there is no edge-applied.json yet; the project isn't set
+// up yet.
+var errNoEdgeFiles = errors.New("the edge files haven't been generated yet")
+
+// errEdgeAppliedDamaged: edge-applied.json can't be read back.
+var errEdgeAppliedDamaged = errors.New("the kept edge files (edge-applied.json) are damaged: apply again, or generate again from the setup")
+
+// loadEdgeApplied reads edge-applied.json: the four edge files, keyed by path
+// in the edge directory at render.EdgeFileMode, and their edge hash.
+func (s *server) loadEdgeApplied() (render.Files, string, error) {
+	if s.state == nil {
+		return nil, "", errNoEdgeFiles
+	}
+	f, err := s.state.Open(fileEdgeApplied)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, "", errNoEdgeFiles
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxEdgeApplied+1))
+	if err != nil {
+		return nil, "", err
+	}
+	var rec edgeAppliedRecord
+	if len(data) > maxEdgeApplied || json.Unmarshal(data, &rec) != nil || !reSHA256.MatchString(rec.EdgeHash) ||
+		len(rec.Files) != len(edgeFiles) {
+		return nil, "", errEdgeAppliedDamaged
+	}
+	out := render.Files{}
+	for _, ef := range edgeFiles {
+		c, ok := rec.Files[ef.Path]
+		if !ok {
+			return nil, "", errEdgeAppliedDamaged
+		}
+		out[ef.Path] = render.File{Content: []byte(c), Mode: ef.Mode}
+	}
+	return out, rec.EdgeHash, nil
+}
+
+// readEdgeFiles returns the edge files as the last Apply rendered them (what
+// the VPS should run and the user copies), keyed by path in the edge
+// directory, at render's modes.
+func (s *server) readEdgeFiles() (render.Files, error) {
+	files, _, err := s.loadEdgeApplied()
+	return files, err
+}
+
+// saveEdgeApplied keeps the edge files of files (render's keys) and their
+// edge hash in edge-applied.json.
+func (s *server) saveEdgeApplied(files render.Files) error {
+	edge := files.WithPrefix(render.EdgePrefix)
+	hash := edgeHashOf(edge)
+	if hash == "" {
+		return errors.New("nginx.conf carries no edge hash")
+	}
+	rec := edgeAppliedRecord{EdgeHash: hash, Files: map[string]string{}, At: s.now().UTC()}
+	for _, ef := range edgeFiles {
+		f, ok := edge[ef.Path]
+		if !ok {
+			return fmt.Errorf("no %s was rendered", ef.Path)
+		}
+		rec.Files[ef.Path] = string(f.Content)
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.state, fileEdgeApplied, append(data, '\n'), 0o600)
+}
+
+// edgeHas is Compare's edgeHas: the edge files as last applied, by render's
+// keys. Without edge-applied.json it is empty, so every edge file is pending.
+func (s *server) edgeHas() map[string][]byte {
+	out := map[string][]byte{}
+	if files, err := s.readEdgeFiles(); err == nil {
+		for p, f := range files {
+			out[render.EdgePrefix+p] = f.Content
+		}
+	}
+	return out
+}
+
+// edgeHashOf is the edge hash edge's nginx.conf (by path in the edge
+// directory) returns on 45899: the one RenderAll computed, or "".
+func edgeHashOf(edge render.Files) string {
+	conf := edge[strings.TrimPrefix(render.EdgeNginxConf, render.EdgePrefix)].Content
+	_, rest, ok := bytes.Cut(conf, []byte(render.EdgeAnswerPrefix))
+	if !ok || len(rest) < 64 || !reSHA256.Match(rest[:64]) {
+		return ""
+	}
+	return string(rest[:64])
+}
+
+// withEdgePrefix returns bundle (paths in the edge directory) as the old
+// generated files, the form the interim project.Push takes until CH2.
 func withEdgePrefix(bundle render.Files) render.Files {
 	out := render.Files{}
 	for p, f := range bundle {
@@ -199,7 +268,7 @@ func (s *server) saveEdgeCopied(rec edgeCopied) error {
 	return writeFileAtomic(s.state, fileEdgeCopied, append(data, '\n'), 0o600)
 }
 
-// markEdgeCopied marks paths of bundle (relative to generated/edge/) as on
+// markEdgeCopied marks paths of bundle (relative to the edge directory) as on
 // the VPS, with their content in bundle, and records the event. It returns
 // the paths it marked: those whose mark changed. P8 calls it too.
 func (s *server) markEdgeCopied(bundle render.Files, paths []string, by string) ([]string, error) {
@@ -233,14 +302,9 @@ func (s *server) markEdgeCopied(bundle render.Files, paths []string, by string) 
 }
 
 // edgeStale lists the files of bundle the VPS doesn't have, as far as
-// Hearthgate can tell, in edgeFiles order. When generated/edge.pushed names
-// this very bundle (an SSH push, P1's or ctl's, installed it), every file
-// is on the VPS, and the marks are brought up to date.
+// Hearthgate can tell, in edgeFiles order: the edge needs updating until
+// they are marked (by the user, a push, the poll or what home observes).
 func (s *server) edgeStale(bundle render.Files) []string {
-	if s.pushedHash() == bundle.Hash() {
-		s.markEdgeCopied(bundle, bundle.Paths(), markedByPush)
-		return nil
-	}
 	edgeCopiedMu.Lock()
 	rec := s.loadEdgeCopied()
 	edgeCopiedMu.Unlock()
@@ -262,8 +326,8 @@ func (s *server) staleEdgeCount(cfg *config.Config) int {
 	}
 	// A render asks several times (the banner, the nav badge) and every live
 	// client re-renders on each store change, so the answer is kept for up to
-	// staleCountTTL, and dropped at once when an edge file, edge.pushed or the
-	// copied record changes (size or mtime).
+	// staleCountTTL, and dropped at once when the applied or the copied
+	// record changes (size or mtime).
 	sig := s.edgeSignature()
 	staleCountMu.Lock()
 	c, ok := staleCountCache[s.dir]
@@ -297,37 +361,18 @@ var (
 // edgeSignature is the size and mtime of what staleEdgeCount depends on.
 func (s *server) edgeSignature() string {
 	var b strings.Builder
-	add := func(name string, fi os.FileInfo, err error) {
+	for _, name := range []string{fileEdgeApplied, fileEdgeCopied} {
+		if s.state == nil {
+			break
+		}
+		fi, err := s.state.Stat(name)
 		if err != nil {
 			fmt.Fprintf(&b, "%s:-;", name)
-			return
+			continue
 		}
 		fmt.Fprintf(&b, "%s:%d:%d;", name, fi.Size(), fi.ModTime().UnixNano())
 	}
-	gen := filepath.Join(s.dir, "generated")
-	for _, f := range edgeFiles {
-		fi, err := os.Stat(filepath.Join(s.dir, filepath.FromSlash(render.EdgeDir), filepath.FromSlash(f.Path)))
-		add(f.Path, fi, err)
-	}
-	fi, err := os.Stat(filepath.Join(gen, "edge.pushed"))
-	add("pushed", fi, err)
-	if s.state != nil {
-		fi, err := s.state.Stat(fileEdgeCopied)
-		add("copied", fi, err)
-	}
 	return b.String()
-}
-
-// pushedHash reads generated/edge.pushed: the hash of the bundle the last
-// SSH push installed, or "".
-func (s *server) pushedHash() string {
-	f, err := os.OpenInRoot(filepath.Join(s.dir, "generated"), "edge.pushed")
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	data, _ := io.ReadAll(io.LimitReader(f, 256))
-	return strings.TrimSpace(string(data))
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +381,7 @@ func (s *server) pushedHash() string {
 // edgeMessages are the notes a redirect back to /edge may show (?msg=):
 // only these, never text from the request.
 var edgeMessages = map[string]struct{ Class, Text string }{
-	"copied":       {"ok", "Marked the edge files copied."},
+	"copied":       {"ok", "Marked the edge updated."},
 	"moved":        {"warn", "The edge files changed since you opened this page, so nothing was marked. Here they are as they stand now."},
 	"ssh-on":       {"ok", "SSH access is on: saved edge.ssh to hearthgate.yml. The remote control panel is live."},
 	"ssh-off":      {"ok", "SSH access is off: removed edge.ssh from hearthgate.yml. Hearthgate no longer connects to the VPS; the key stays, so turning it back on needs only a new test."},
@@ -389,12 +434,13 @@ type edgeFileView struct {
 	Content             string
 }
 
-// edgeCommands is the manual install, on the VPS.
+// edgeCommands are the manual path's commands, run on the VPS.
 type edgeCommands struct {
-	Mkdir   string
-	Chmod   string
-	Up      string
-	Extract string
+	Dir     string   // the edge directory: ~/edge.dir, or edge.dir when absolute
+	Mkdir   string   // the directories at their modes, before copying by hand
+	Chmod   string   // the modes again, after copying by hand
+	Extract string   // with the download
+	Run     []string // in Dir: what the files waiting need, or the install's `up -d`
 }
 
 func (v edgeView) HasStale() bool { return len(v.Stale) > 0 }
@@ -415,18 +461,17 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	for _, p := range cfg.Publish {
 		v.Hosts = append(v.Hosts, p.Hostname)
 	}
-	v.Commands = manualCommands(cfg)
-
 	bundle, err := s.readEdgeFiles()
 	if err != nil {
 		v.FilesErr = edgeFilesError(err)
 	} else {
 		v.Stale = s.edgeStale(bundle)
+		v.Commands = manualCommands(cfg, v.Stale)
 		v.Hash = bundle.Hash()
 		open := q.Get("file")
 		showKeys := q.Get("keys") == "1"
 		for _, f := range edgeFiles {
-			fv := edgeFileView{Path: f.Path, VPSPath: "~/" + cfg.EdgeDir + "/" + f.Path, What: f.What, Secret: f.Secret}
+			fv := edgeFileView{Path: f.Path, VPSPath: edgeDirShown(cfg) + "/" + f.Path, What: f.What, Secret: f.Secret}
 			fv.Changed = contains(v.Stale, f.Path)
 			if open == f.Path {
 				fv.Open = true
@@ -461,41 +506,70 @@ func contains(list []string, s string) bool {
 
 func edgeConfigError(err error) string {
 	if errors.Is(err, fs.ErrNotExist) {
-		return "There is no generated/hearthgate.yml yet. Finish the setup first."
+		return "There is no hearthgate.yml yet. Finish the setup first."
 	}
 	return sentence("hearthgate.yml can't be read: " + err.Error())
 }
 
 func edgeFilesError(err error) string {
 	if errors.Is(err, errNoEdgeFiles) {
-		return "The edge files haven't been generated yet. Finish the setup, or apply the pending changes."
+		return "The edge files haven't been generated yet. Finish the setup first."
 	}
 	return sentence("the edge files can't be read: " + err.Error())
 }
 
-// manualCommands are the commands to install the edge by hand, run on the
-// VPS: edge.dir is validated by config.Parse.
-func manualCommands(cfg *config.Config) edgeCommands {
-	dir := "~/" + cfg.EdgeDir
+// edgeDirShown is the edge directory as the commands on the VPS name it:
+// edge.dir under the user's home, or as is when absolute. edge.dir is
+// validated by config.Parse; it is only shown, never run.
+func edgeDirShown(cfg *config.Config) string {
+	if strings.HasPrefix(cfg.EdgeDir, "/") {
+		return cfg.EdgeDir
+	}
+	return "~/" + cfg.EdgeDir
+}
+
+// manualCommands are the commands for the manual path, run on the VPS, with
+// stale the files waiting (edgeStale): Run is what their changes need
+// (render.FileAction, each action once), or `up -d` when none waits, as for
+// an install, which `up -d` covers whole. The modes are render's: the
+// directory 0700, its subdirectories 0755, every file 0644.
+func manualCommands(cfg *config.Config, stale []string) edgeCommands {
+	dir := edgeDirShown(cfg)
+	var cs project.Changes
+	for _, p := range stale {
+		cs = append(cs, project.Change{Path: render.EdgePrefix + p, Action: render.FileAction[render.EdgePrefix+p]})
+	}
+	if len(cs) == 0 {
+		cs = project.Changes{{Path: render.EdgeCompose, Action: render.FileAction[render.EdgeCompose]}}
+	}
+	var files []string
+	for _, f := range edgeFiles {
+		files = append(files, f.Path)
+	}
 	return edgeCommands{
-		Mkdir:   "mkdir -p " + dir + "/tunnel " + dir + "/proxy",
-		Chmod:   "cd " + dir + " && chmod 600 tunnel/wg0.conf",
-		Up:      "docker compose up -d --remove-orphans",
-		Extract: "mkdir -p " + dir + " && tar -xzf hearthgate-edge.tar.gz -C " + dir,
+		Dir:     dir,
+		Mkdir:   fmt.Sprintf("mkdir -p -m 700 %[1]s && mkdir -p -m 755 %[1]s/wireguard %[1]s/nginx", dir),
+		Chmod:   "cd " + dir + " && chmod 644 " + strings.Join(files, " "),
+		Extract: fmt.Sprintf("mkdir -p -m 700 %[1]s && tar -xpzf hearthgate-edge.tar.gz -C %[1]s", dir),
+		Run:     commands(cs),
 	}
 }
 
-// edgeBundle is the download: the edge files as a gzipped tarball, the same
-// bytes `ctl bundle` writes for the same files and time.
+// edgeBundle is the download: the edge files as one gzipped tarball
+// (project.BundleEdge), at their modes, to unpack in the edge directory.
 func (s *server) edgeBundle(w http.ResponseWriter, r *http.Request) {
 	bundle, err := s.readEdgeFiles()
 	if err != nil {
 		s.message(w, r, http.StatusConflict, "No edge files", edgeFilesError(err))
 		return
 	}
-	archive, err := project.Bundle(withEdgePrefix(bundle), s.now())
+	files := render.Files{}
+	for p, f := range bundle {
+		files[render.EdgePrefix+p] = f
+	}
+	archive, err := project.BundleEdge(files, s.now())
 	if err != nil {
-		s.log.Printf("packing the edge bundle: %v", err)
+		s.log.Printf("packing the edge files: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -504,9 +578,9 @@ func (s *server) edgeBundle(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(archive))
 }
 
-// edgeCopiedPost is "I've copied them" (and, with check=1, "I've installed
-// it: run the checks"). It marks the files the page showed, by their hash:
-// when they changed since, nothing is marked.
+// edgeCopiedPost is "Mark it done" (and, with check=1, "Mark it done and
+// run the checks"): the user has updated the edge. It marks the files the
+// page showed, by their hash: when they changed since, nothing is marked.
 func (s *server) edgeCopiedPost(w http.ResponseWriter, r *http.Request) {
 	bundle, err := s.readEdgeFiles()
 	if err != nil {
@@ -519,7 +593,7 @@ func (s *server) edgeCopiedPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.markEdgeCopied(bundle, bundle.Paths(), markedByUser); err != nil {
 		s.log.Printf("saving %s: %v", fileEdgeCopied, err)
-		s.message(w, r, http.StatusInternalServerError, "Not saved", "The mark couldn't be saved in the web-data volume.")
+		s.message(w, r, http.StatusInternalServerError, "Not saved", "The mark couldn't be saved in Hearthgate's data volume.")
 		return
 	}
 	if r.PostFormValue("check") == "1" {

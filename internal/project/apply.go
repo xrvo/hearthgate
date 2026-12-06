@@ -55,16 +55,6 @@ func (cs Changes) Touches(prefix string) bool {
 	return false
 }
 
-// Edge and Home are for the generated/ pipeline's paths; for Compare's
-// changes use Touches(render.EdgePrefix) and Touches(render.HomePrefix).
-
-// Edge reports whether the edge bundle changed: the edge needs it pushed, or
-// installed by hand.
-func (cs Changes) Edge() bool { return cs.Touches(render.EdgeDir) }
-
-// Home reports whether the home gateway's files changed.
-func (cs Changes) Home() bool { return cs.Touches(render.HomeDir) }
-
 // Render renders both stacks from cfg and the keys in st, for the edge images
 // from EdgeImages. It writes nothing.
 func (p *Project) Render(cfg *config.Config, st *state.State) (render.Files, error) {

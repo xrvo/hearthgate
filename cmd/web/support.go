@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -196,9 +195,15 @@ func (s *server) supportEntries(r *http.Request) []supportEntry {
 		}
 	}
 
-	for _, d := range s.supportFileDirs() {
+	for _, d := range supportOutDirs {
 		for _, e := range readSupportDir(d.Dir) {
 			add(d.Prefix+e.Path, "A rendered file", e.Content)
+		}
+	}
+	// CB8: the edge files are kept in edge-applied.json, not on disk.
+	if edge, err := s.readEdgeFiles(); err == nil {
+		for _, p := range edge.Paths() {
+			add("files/edge/"+p, "A rendered edge file, as the last Apply made it", edge[p].Content)
 		}
 	}
 
@@ -226,21 +231,6 @@ func (s *server) supportRoots() []*os.Root {
 		}
 	}
 	return roots
-}
-
-// supportFileDirs are the directories whose files are the rendered ones:
-// plan B's generated/home and generated/edge (until CB7 renders into /out),
-// and S3's /out. CB7: drop the generated/ entries, and when the
-// edge files are no longer on disk, add RenderAll's edge files as entries
-// under files/edge/; scrubSupport takes their keys out.
-func (s *server) supportFileDirs() []supportDir {
-	var dirs []supportDir
-	if s.dir != "" {
-		dirs = append(dirs,
-			supportDir{"files/home/", filepath.Join(s.dir, project.GeneratedDir, "home")},
-			supportDir{"files/edge/", filepath.Join(s.dir, project.GeneratedDir, "edge")})
-	}
-	return append(dirs, supportOutDirs...)
 }
 
 func readSupportFile(roots []*os.Root, name string) ([]byte, bool) {

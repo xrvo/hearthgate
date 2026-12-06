@@ -383,9 +383,7 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
 	c := newConfigHarness(t, configTestDoc)
 	// Set up, so Review can work out what is pending.
-	if _, err := (&project.Project{Dir: c.s.dir}).Init(parseOK(t, configTestDoc), nil); err != nil {
-		t.Fatal(err)
-	}
+	setUpS3(t, c.s, configTestDoc)
 	c.writeConfig(configTestDoc)
 	c.adopt()
 	e := c.s.configEdit()

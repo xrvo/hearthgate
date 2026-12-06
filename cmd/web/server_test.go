@@ -48,9 +48,14 @@ func newHarness(t *testing.T, pages ...route) *harness {
 	if err != nil || text == "" {
 		t.Fatalf("atStart: %q, %v", text, err)
 	}
-	s, err := newServer(Startup{Context: context.Background(), Dir: t.TempDir(), State: state, Code: code, Log: io.Discard})
+	s, err := newServer(Startup{Context: context.Background(), Dir: t.TempDir(), Out: t.TempDir(), State: state, Code: code, Log: io.Discard})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, d := range []string{"wireguard", "caddy"} { // CB8: the home volumes, as the image makes them
+		if err := os.Mkdir(filepath.Join(s.out, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { s.Close() })
 	h := &harness{t: t, s: s, code: text, clock: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)}

@@ -164,7 +164,7 @@ func (w *wizHarness) fillTo(stop string) {
 		form url.Values
 		next string
 	}{
-		{"vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}}, "hostname"},
+		{"vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}}, "hostname"},
 		{"hostname", url.Values{"host": {wizHost}, "target": {"immich-server:2283"}}, "certificates"},
 		{"certificates", url.Values{"ca": {w.s.wizard().d.CA}}, "review"},
 	}
@@ -275,33 +275,32 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	w := newWizHarness(t)
 
 	// Step 1.
-	r := w.save("vps", url.Values{"addr": {""}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+	r := w.save("vps", url.Values{"addr": {""}, "wg-port": {"51820"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
 	if !strings.Contains(r.Body.String(), "Enter the VPS") {
 		t.Errorf("no message for the missing address:\n%s", r.Body)
 	}
-	r = w.save("vps", url.Values{"addr": {"not an address!"}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+	r = w.save("vps", url.Values{"addr": {"not an address!"}, "wg-port": {"51820"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
 	if !strings.Contains(r.Body.String(), "is not a valid IP address or hostname") {
 		t.Errorf("config.Parse's message is lost:\n%s", r.Body)
 	}
-	r = w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"0"}, "https-port": {"70000"}, "http-port": {"x"}})
+	r = w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"0"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
-	if n := strings.Count(r.Body.String(), "has to be a number from 1 to 65535"); n != 3 {
-		t.Errorf("%d port messages, want 3:\n%s", n, r.Body)
+	if n := strings.Count(r.Body.String(), "has to be a number from 1 to 65535"); n != 1 {
+		t.Errorf("%d port messages, want 1:\n%s", n, r.Body)
 	}
 	if !strings.Contains(r.Body.String(), "<details open>") {
 		t.Error("Advanced stays closed over its own problem")
 	}
-	r = w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"8443"}, "http-port": {"8443"}})
-	wantStatus(t, r, http.StatusUnprocessableEntity)
-	if !strings.Contains(r.Body.String(), "edge.https_port and edge.http_port must differ") {
-		t.Errorf("HTTPS equal to HTTP is accepted:\n%s", r.Body)
+	// CB8: 443 and 80 are fixed; the step asks for neither.
+	if body := w.page("?step=vps"); strings.Contains(body, "https-port") || !strings.Contains(body, "443/tcp, 80/tcp") {
+		t.Errorf("the VPS step still asks for the web ports:\n%s", body)
 	}
 	if !w.s.setupNeeded() {
 		t.Error("a step wrote hearthgate.yml")
 	}
-	wantRedirect(t, w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}}), "/setup?step=hostname")
+	wantRedirect(t, w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}}), "/setup?step=hostname")
 
 	// Step 2 can't be skipped to review, and its own checks name the field.
 	wantRedirect(t, w.get("/setup?step=review", w.token), "/setup?step=hostname")
@@ -336,8 +335,8 @@ func TestWizardStepsValidateByField(t *testing.T) {
 func TestWizardHostileAnswersWriteNothing(t *testing.T) {
 	for _, v := range hostileValues {
 		w := newWizHarness(t)
-		w.save("vps", url.Values{"addr": {v}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
-		w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}, "https-port": {"443"}, "http-port": {"80"}})
+		w.save("vps", url.Values{"addr": {v}, "wg-port": {"51820"}})
+		w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}})
 		w.save("hostname", url.Values{"host": {v}, "target": {v}})
 		r := w.post("/setup/generate", url.Values{"step": {"review"}})
 		if r.Code == http.StatusSeeOther {
@@ -433,7 +432,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	w.s.wizard().d.Email = ""
 	review := w.page("?step=review")
 	for _, want := range []string{"address: " + wizAddr, wizHost + ": immich-server:2283", "Managed by the Hearthgate web UI",
-		"generated/state.json"} {
+		"<span class=\"kbd\">state.json</span>", "looks up the VPS address"} {
 		if !strings.Contains(review, want) {
 			t.Errorf("review: no %q\n%s", want, review)
 		}
@@ -462,22 +461,31 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if edits := (configPending{w.s}).Edits(); len(edits) != 0 {
 		t.Errorf("the wizard's own save is pending: %v", edits)
 	}
-	// Keys, home and edge files.
-	for _, p := range []string{"state.json", "generated/edge/docker-compose.yml", "generated/edge/tunnel/wg0.conf",
-		"generated/edge/tunnel/firewall.sh", "generated/edge/proxy/nginx.conf"} {
-		if _, err := os.Stat(filepath.Join(w.s.dir, p)); err != nil {
+	// Both key pairs, the resolved address, home's files in their volumes
+	// and the edge files kept (CB8).
+	for _, p := range []string{filepath.Join(w.s.dir, "state.json"), filepath.Join(w.s.dir, "vps-ip.json"),
+		filepath.Join(w.s.state.Name(), fileEdgeApplied), filepath.Join(w.s.out, "wireguard", "wg0.conf"),
+		filepath.Join(w.s.out, "wireguard", "home-noflush.rules"), filepath.Join(w.s.out, "caddy", "caddy.json")} {
+		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
-	if matches, _ := filepath.Glob(filepath.Join(w.s.dir, "generated", "home", "*")); len(matches) == 0 {
-		t.Error("no home files")
+	if files, err := w.s.readEdgeFiles(); err != nil || len(files) != 4 || w.s.lastEdgeHash() == "" {
+		t.Errorf("edge files: %v %v", files.Paths(), err)
+	}
+	// Home's WireGuard needs one restart, and the result says why.
+	if !slices.Equal(run.Result.Next, []string{"docker compose restart wireguard"}) || run.Result.NextWhy != whyRestartFirst {
+		t.Errorf("result: %+v", run.Result)
+	}
+	if p := w.page("?step=install"); !strings.Contains(p, "Restart home’s WireGuard once.") || !strings.Contains(p, "docker compose restart wireguard") {
+		t.Errorf("the install step doesn't ask for the restart:\n%s", p)
 	}
 	// CB2: there is no .env, and nothing advises about one.
 	if _, err := os.Stat(filepath.Join(w.s.dir, ".env")); !os.IsNotExist(err) {
 		t.Errorf(".env: %v", err)
 	}
-	if len(run.Result.Next) != 0 {
-		t.Errorf("advice after generating: %+v", run.Result)
+	if strings.Contains(strings.Join(run.Result.Next, " "), ".env") || strings.Contains(run.Result.Text, ".env") {
+		t.Errorf("advice about .env after generating: %+v", run.Result)
 	}
 	if st, err := state.Load(filepath.Join(w.s.dir, "state.json")); err != nil || st == nil {
 		t.Errorf("state: %v", err)
@@ -555,7 +563,7 @@ func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Edge files lost: Generate again renders them from the same keys.
-	if err := os.RemoveAll(filepath.Join(w.s.dir, "generated", "edge")); err != nil {
+	if err := w.s.state.Remove(fileEdgeApplied); err != nil {
 		t.Fatal(err)
 	}
 	if p := w.page(""); !strings.Contains(p, "Generating didn’t finish.") {

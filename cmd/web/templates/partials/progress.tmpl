@@ -32,7 +32,10 @@ none. Data: opsView. */}}
 <p class="op-result">{{.Text}}</p>
 {{- end}}
 {{- if .Next}}
-<p class="op-next">Run {{range $i, $c := .Next}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+<p class="op-next">At home, in the folder with Hearthgate’s compose file, run {{range $i, $c := .Next}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.{{with .NextWhy}} {{.}}{{end}}</p>
+{{- end}}
+{{- if .EdgeNext}}
+<p class="op-next">On the VPS, in <code>{{.EdgeDir}}</code>, run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
 {{- end}}
 {{- if eq .Link "/edge"}}
 <p><a href="/edge">Go to the Edge page</a></p>

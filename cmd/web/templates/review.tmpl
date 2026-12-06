@@ -1,8 +1,10 @@
-{{/* Ticket P1: Review, opened from the pending-changes tray. Data:
-reviewData. The diffs come redacted from internal/project (no keys). */}}
+{{/* Ticket P1: Review, opened from the pending-changes tray; CB8: the S3
+files, the command each change needs and a warning when one restarts a
+tunnel. Data: reviewData. The diffs come redacted from internal/project (no
+keys). */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Review changes</h1>
-<p class="ink2">What applying hearthgate.yml changes. Home reloads its files by itself; {{if .SSH}}the edge gets its new files over SSH{{else}}changed edge files are for you to copy to the VPS{{end}}.</p></div>
+<p class="ink2">What applying hearthgate.yml changes. Hearthgate writes home’s files into their volumes; changed edge files are for you to copy to the VPS, with the commands they need.</p></div>
 {{- if .Moved}}
 <p class="notice warn" role="alert">The changes moved since you opened this page, so nothing was applied. Here they are as they stand now.</p>
 {{- end}}
@@ -21,29 +23,34 @@ reviewData. The diffs come redacted from internal/project (no keys). */}}
 </section>
 {{- end}}
 {{- if .Nothing}}
-<div class="card cardp"><p>Nothing to apply: the generated files match hearthgate.yml.</p></div>
+<div class="card cardp"><p>Nothing to apply: the home and edge files match hearthgate.yml.</p></div>
 {{- else}}
+{{- if .Tunnel}}
+<p class="notice warn" role="status">One of these changes restarts WireGuard, which drops the tunnel, and every site behind it, for a few seconds.</p>
+{{- end}}
 <div class="review-sides">
 <section class="card cardp side-home">
 <h2 class="trust">Home</h2>
 {{- range .Home}}
-<p class="small"><span class="mono">{{.Path}}</span> <span class="mono muted">+{{.Added}} −{{.Removed}}</span></p>
+<p class="small"><span class="mono small">{{.Path}}</span> <span class="mono muted">+{{.Added}} −{{.Removed}}</span><br><span class="muted">{{.Need}}</span></p>
 {{- else}}
 <p class="small muted">No change at home.</p>
 {{- end}}
-{{- if .Home}}
-<p class="hint">The home gateway reloads these by itself.</p>
+{{- if .HomeNext}}
+<p class="hint">Then, at home, in the folder with Hearthgate’s compose file: {{range $i, $c := .HomeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}. Hearthgate can’t restart home’s WireGuard itself.</p>
+{{- else if .Home}}
+<p class="hint">Caddy loads its file by itself: once written, it is applied.</p>
 {{- end}}
 </section>
 <section class="card cardp side-edge">
 <h2 class="trust">Edge</h2>
 {{- range .Edge}}
-<p class="small"><span class="mono">{{.Path}}</span> <span class="mono muted">+{{.Added}} −{{.Removed}}</span></p>
+<p class="small"><span class="mono small">{{.Path}}</span> <span class="mono muted">+{{.Added}} −{{.Removed}}</span><br><span class="muted">{{.Need}}</span></p>
 {{- else}}
 <p class="small muted">No change on the edge.</p>
 {{- end}}
-{{- if .Edge}}
-<p class="hint">{{if .SSH}}Applying installs them on the VPS over SSH and restarts the edge stack.{{else}}SSH access is off: after applying, copy them to the VPS from the Edge page.{{end}}</p>
+{{- if .EdgeNext}}
+<p class="hint">{{if .SSH}}SSH can’t send them yet: {{else}}SSH access is off: {{end}}after applying, copy them to the VPS from the Edge page, then in <code>{{.EdgeDir}}</code> run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
 {{- end}}
 </section>
 </div>

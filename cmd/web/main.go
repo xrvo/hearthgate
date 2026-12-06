@@ -60,6 +60,9 @@ type Startup struct {
 	// Dir is the project's data directory (/data): hearthgate.yml,
 	// state.json and, until CB7, generated/.
 	Dir string
+	// CB8: Out holds the home volumes (wireguard/, caddy/) Apply writes
+	// into; empty means project.OutDir.
+	Out string
 	// State is the same volume, opened as a root so no name escapes it.
 	// The password hash lives in it as filePassword.
 	State *os.Root
@@ -226,7 +229,7 @@ func serve(ctx context.Context, o options) int {
 		build = func(Startup) (UI, error) { return missingUI{}, nil }
 	}
 	ui, err := build(Startup{
-		Context: stopping, Dir: o.dir, State: state, Code: code,
+		Context: stopping, Dir: o.dir, Out: o.vol.Out, State: state, Code: code,
 		Fingerprint: fp, OwnCert: !madeByWeb(cert.Leaf), Version: version, Log: o.errw,
 	})
 	if err != nil {

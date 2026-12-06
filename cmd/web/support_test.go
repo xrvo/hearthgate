@@ -21,6 +21,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/keys"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
@@ -72,16 +73,23 @@ func supportFixture(t *testing.T, c *configHarness, st *fake.Store) (secrets []s
 	b, _ = s3.Encode()
 	writeTestFile(t, filepath.Join(data, "state.json"), string(b))
 
-	// Rendered files, plan B's and S3's, and a stray copy of the keys.
-	writeTestFile(t, filepath.Join(gen, "home", "tunnel", "wg0.conf"), wgConf(t, planB, planB))
-	writeTestFile(t, filepath.Join(gen, "edge", "tunnel", "wg0.conf"), wgConf(t, planB, planB))
-	writeTestFile(t, filepath.Join(gen, "home", "notes.txt"), "keys "+s3.HomePrivate+","+s3.Preshared+" "+string(b))
+	// Rendered files, home's and the kept edge ones (CB8), and a stray copy
+	// of the keys.
+	edge := render.Files{render.EdgeNginxConf: {Content: []byte("return \"" + render.EdgeAnswer(strings.Repeat("a", 64)) + "\";\n")}}
+	for _, k := range []string{render.EdgeCompose, render.EdgeRules} {
+		edge[k] = render.File{Content: []byte("# " + k + "\n")}
+	}
+	edge[render.EdgeWireGuardConf] = render.File{Content: []byte(wgConf(t, planB, planB))}
+	if err := c.s.saveEdgeApplied(edge); err != nil {
+		t.Fatal(err)
+	}
 	out := t.TempDir()
 	old := supportOutDirs
 	supportOutDirs = []supportDir{{"files/home/wireguard/", filepath.Join(out, "wireguard")}, {"files/home/caddy/", filepath.Join(out, "caddy")}}
 	t.Cleanup(func() { supportOutDirs = old })
 	writeTestFile(t, filepath.Join(out, "wireguard", "wg0.conf"), wgConf(t, s3, s3))
 	writeTestFile(t, filepath.Join(out, "caddy", "caddy.json"), "{}\n")
+	writeTestFile(t, filepath.Join(out, "caddy", "notes.txt"), "keys "+s3.HomePrivate+","+s3.Preshared+" "+string(b))
 
 	// The SSH key and the UI's TLS key, as PEM.
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -188,8 +196,8 @@ func TestSupportBundleHoldsNoKeyMaterial(t *testing.T) {
 	}
 
 	for _, p := range []string{"README.txt", "version.txt", "settings/hearthgate.yml", "status.json", "activity.json",
-		"files/home/tunnel/wg0.conf", "files/edge/tunnel/wg0.conf", "files/home/wireguard/wg0.conf", "files/home/caddy/caddy.json",
-		"files/home/notes.txt", "data/update-check.json", "data/edge-onedge.json"} {
+		"files/edge/wireguard/wg0.conf", "files/edge/nginx/nginx.conf", "files/home/wireguard/wg0.conf", "files/home/caddy/caddy.json",
+		"files/home/caddy/notes.txt", "data/update-check.json", "data/edge-onedge.json"} {
 		if _, ok := files[p]; !ok {
 			t.Errorf("no %s in the bundle; it holds %v", p, keysOf(files))
 		}

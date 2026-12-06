@@ -5,10 +5,11 @@ package main
 //
 //   - handshake: the tunnel completes a handshake after wg0.conf's keys
 //     changed. Only an edge holding the new keys can answer home's new ones.
-//   - port: a visitor-style probe gets through on the new edge.https_port, so
-//     the edge's docker-compose.yml publishes it.
-//   - agent: the gateway reaches a new agent's port through the tunnel, which
-//     takes the edge's nginx.conf listener and its firewall.sh rule.
+//   - agent: Hearthgate reaches a new agent's port through the tunnel, which
+//     takes the edge's nginx.conf listener.
+//
+// CB8: the edge always serves 443 and 80, so no port change shows; the
+// rules file is static.
 //
 // With an SSH poll, a file whose checksum on the edge is the bundle's is
 // marked too (by "poll"). Everything else waits for "I've copied them".
@@ -41,7 +42,6 @@ import (
 // Who marked a file when home observed its effect (monitor.Event.By).
 const (
 	seenByHandshake = "handshake"
-	seenByPort      = "port"
 	seenByAgent     = "agent"
 )
 
@@ -49,17 +49,17 @@ const (
 // "seen", the rest (the user, a push, the poll) "copied".
 func edgeMarkKind(by string) monitor.EventKind {
 	switch by {
-	case seenByHandshake, seenByPort, seenByAgent:
+	case seenByHandshake, seenByAgent:
 		return monitor.EventEdgeFilesSeen
 	}
 	return monitor.EventEdgeFilesCopied
 }
 
+// CB8: the S3 edge files (edgeFiles).
 const (
-	pathCompose  = "docker-compose.yml"
-	pathNginx    = "proxy/nginx.conf"
-	pathFirewall = "tunnel/firewall.sh"
-	pathWG       = "tunnel/wg0.conf"
+	pathCompose = "compose.yml"
+	pathNginx   = "nginx/nginx.conf"
+	pathWG      = "wireguard/wg0.conf"
 )
 
 // runEdgeMarks checks after every store change that carries a sample, until
@@ -202,7 +202,6 @@ func (m *edgeMarker) check() {
 	}
 
 	m.mark(bundle, m.byHandshake(bundle, waiting, set, now), seenByHandshake)
-	m.mark(bundle, m.byPort(bundle, waiting, set, now), seenByPort)
 	m.mark(bundle, m.byAgent(bundle, waiting, set, now), seenByAgent)
 }
 
@@ -252,9 +251,7 @@ func (m *edgeMarker) changedAt(p string, now time.Time) time.Time {
 
 var (
 	reKeyLine   = regexp.MustCompile(`(?m)^(?:PrivateKey|PublicKey|PresharedKey)\s*=.*\n?`)
-	reHTTPSPort = regexp.MustCompile(`"(\d+):443"`)
-	reNginxPort = regexp.MustCompile(`(?m)^\s*listen\s+[0-9.]+:(\d+);`)
-	reFWPort    = regexp.MustCompile(`(?m)-d \S+ -p tcp --dport (\d+) -j ACCEPT`)
+	reNginxPort = regexp.MustCompile(`(?m)^\s*listen\s+(?:[0-9.]+:)?(\d+);`) // CB8: S3 listens on the port alone
 )
 
 // onlyKeysChanged: the keys of two wg0.conf texts differ and nothing else does.
@@ -262,14 +259,6 @@ func onlyKeysChanged(was, now []byte) bool {
 	return string(reKeyLine.ReplaceAll(was, nil)) == string(reKeyLine.ReplaceAll(now, nil)) &&
 		string(reKeyLine.Find(was)) != "" &&
 		!slices.EqualFunc(reKeyLine.FindAll(was, -1), reKeyLine.FindAll(now, -1), func(a, b []byte) bool { return string(a) == string(b) })
-}
-
-func firstPort(re *regexp.Regexp, b []byte) int {
-	if m := re.FindSubmatch(b); m != nil {
-		n, _ := strconv.Atoi(string(m[1]))
-		return n
-	}
-	return 0
 }
 
 func portSet(re *regexp.Regexp, b []byte) []int {
@@ -324,29 +313,6 @@ func (m *edgeMarker) byHandshake(bundle render.Files, waiting []string, set moni
 	return []string{pathWG}
 }
 
-func (m *edgeMarker) byPort(bundle render.Files, waiting []string, set monitor.Settings, now time.Time) []string {
-	was, known := m.onEdge[pathCompose]
-	if !slices.Contains(waiting, pathCompose) || !known {
-		return nil
-	}
-	port := firstPort(reHTTPSPort, bundle[pathCompose].Content)
-	if port == 0 || port == firstPort(reHTTPSPort, was) {
-		return nil
-	}
-	cfg, err := readConfig(m.s.dir)
-	if err != nil || cfg.HTTPSPort != port { // the probe dials the configured port
-		return nil
-	}
-	since := m.changedAt(pathCompose, now)
-	for _, pub := range cfg.Publish {
-		p, ok := m.s.store.LatestProbe(pub.Hostname)
-		if ok && p.Up && p.At.After(since) && !set.Stale(monitor.SourceProbe, p.At, now) {
-			return []string{pathCompose}
-		}
-	}
-	return nil
-}
-
 func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.Settings, now time.Time) []string {
 	g, ok := m.freshGateway(set, now)
 	if !ok || !g.TunnelUp() || monitor.Stale(g.AgentsAt, now, monitor.AgentProbeInterval) { // CM2
@@ -356,7 +322,7 @@ func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.
 	for _, f := range []struct {
 		path string
 		re   *regexp.Regexp
-	}{{pathNginx, reNginxPort}, {pathFirewall, reFWPort}} {
+	}{{pathNginx, reNginxPort}} {
 		was, known := m.onEdge[f.path]
 		if !slices.Contains(waiting, f.path) || !known {
 			continue
