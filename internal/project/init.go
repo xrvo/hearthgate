@@ -56,3 +56,37 @@ func (p *Project) Init(cfg *config.Config, progress Progress) (render.Files, err
 	}
 	return files, nil
 }
+
+// Setup is Init for the S3 pipeline (CB7): with the project lock held, it
+// generates the tunnel keys, resolves the VPS address and renders the seven
+// files (Prepare), then saves the keys, vps-ip.json and the home files
+// (ApplyPlan). It returns the plan; its edge files are for SSH or
+// BundleEdge. It refuses with ErrInitialized when the keys already exist, and
+// saves nothing if generating, resolving or rendering fails, or if a home
+// file can't be written.
+//
+// Setup reports StepKeys, StepRender, StepSave and StepWrite.
+func (p *Project) Setup(ctx context.Context, s *config.Settings, progress Progress) (*Plan, error) {
+	unlock, err := p.Lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if p.HasState() {
+		return nil, ErrInitialized
+	}
+	progress.Emit(Event{Kind: EventStep, Step: StepKeys, Title: "Generate the tunnel keys"})
+	st, err := state.New()
+	if err != nil {
+		return nil, err
+	}
+	progress.Emit(Event{Kind: EventStep, Step: StepRender, Title: "Resolve the VPS address and render both stacks"})
+	plan, err := p.Prepare(ctx, s, st)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.applyPlanLocked(plan, nil, true, progress); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}

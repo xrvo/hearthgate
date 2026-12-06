@@ -8,8 +8,10 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,7 +88,9 @@ type Images struct {
 	Nginx     string
 }
 
-// Render produces every generated file for both sides. There is no .env
+// Render produces every generated file for both sides, in the layout before
+// design S3 (generated/home/, generated/edge/). The web UI and ctl still use
+// it; CB8 moves them to RenderAll and deletes it with its templates. There is no .env
 // (plan C decision 12): the networks are fixed in compose.
 //
 // Each container gets a directory of its own, mounted read-only, so that the
@@ -165,4 +169,101 @@ func (files Files) Hash() string {
 		h.Write(files[p].Content)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// CB7: the S3 edge compose file and the whole S3 file set.
+
+// reImage is an image reference: no space, quote, '#' or newline can reach
+// the compose file.
+var reImage = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}$`)
+
+type edgeComposeData struct {
+	Images
+	WireGuardPort, ListenPort int
+	HTTPPort, HTTPSPort       int
+	ForwardFirst, ForwardLast int
+	WireGuardIP, NginxIP      string
+	Network, Subnet, Range    string
+}
+
+func renderEdgeCompose(in Input) (Files, error) {
+	if in.Settings == nil {
+		return nil, errors.New("render edge compose: no settings")
+	}
+	if _, err := in.Settings.Encode(); err != nil {
+		return nil, fmt.Errorf("render edge compose: %w", err)
+	}
+	port := in.Settings.Edge.WireGuardPort
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("render edge compose: edge.wireguard_port %d is not a valid port", port)
+	}
+	for _, image := range []string{in.Images.WireGuard, in.Images.Nginx} {
+		if !reImage.MatchString(image) {
+			return nil, fmt.Errorf("render edge compose: %q is not a valid image reference", image)
+		}
+	}
+	d := edgeComposeData{
+		Images:        in.Images,
+		WireGuardPort: port,
+		ListenPort:    config.DefaultWireGuardPort,
+		HTTPPort:      config.PublicHTTPPort,
+		HTTPSPort:     config.PublicHTTPSPort,
+		ForwardFirst:  config.ForwardPortFirst,
+		ForwardLast:   config.ForwardPortLast,
+		WireGuardIP:   config.EdgeWireGuardIP,
+		NginxIP:       config.EdgeNginxIP,
+		Network:       config.EdgeNetwork,
+		Subnet:        config.EdgeSubnet,
+		Range:         config.EdgeRange,
+	}
+	var buf bytes.Buffer
+	if err := templates.ExecuteTemplate(&buf, TmplEdgeCompose, d); err != nil {
+		return nil, fmt.Errorf("render %s: %w", EdgeCompose, err)
+	}
+	return Files{EdgeCompose: {Content: buf.Bytes(), Mode: EdgeFileMode}}, nil
+}
+
+// renderAll renders the seven files. Each renderer checks its own inputs
+// first: in.EdgeIP must already be the resolved IP (RenderHomeTunnel refuses
+// anything config.ValidEndpointIP refuses).
+func renderAll(in Input) (Files, error) {
+	files := Files{}
+	merge := func(f Files, err error) error {
+		if err != nil {
+			return err
+		}
+		for k, v := range f {
+			files[k] = v
+		}
+		return nil
+	}
+	if err := merge(RenderHomeTunnel(in)); err != nil {
+		return nil, err
+	}
+	if err := merge(RenderCaddy(in)); err != nil {
+		return nil, err
+	}
+	if err := merge(RenderEdgeTunnel(in)); err != nil {
+		return nil, err
+	}
+	if err := merge(RenderEdgeCompose(in)); err != nil {
+		return nil, err
+	}
+	// nginx.conf with no hash, so the hash covers it without covering itself,
+	// then again with the hash of all four edge files.
+	if err := merge(RenderEdgeNginx(in, "")); err != nil {
+		return nil, err
+	}
+	if err := merge(RenderEdgeNginx(in, EdgeHash(files))); err != nil {
+		return nil, err
+	}
+	for k := range files {
+		if _, ok := FileAction[k]; !ok {
+			return nil, fmt.Errorf("render: unexpected file %s", k)
+		}
+	}
+	if len(files) != len(FileAction) {
+		return nil, fmt.Errorf("render: %d files rendered, want %d", len(files), len(FileAction))
+	}
+	return files, nil
 }

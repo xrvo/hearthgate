@@ -24,6 +24,11 @@ type Project struct {
 	// ConfigPath is a hearthgate.yml named with ctl's -config, read and
 	// written as given. Empty means Dir/hearthgate.yml.
 	ConfigPath string
+	// CB7: Out holds the home volumes (wireguard/, caddy/) ApplyPlan writes
+	// into; empty means OutDir. Resolve looks up edge.address for Prepare;
+	// nil means net.DefaultResolver.
+	Out     string
+	Resolve Lookup
 }
 
 // Answers is what a first setup asks for: enough for a working tunnel with
