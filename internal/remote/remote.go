@@ -79,6 +79,16 @@ func validDir(d string) bool {
 // can still go inside a pair of single quotes (InstallScript).
 func quotedDir(d string) string { return `"` + d + `"` }
 
+// QuoteDir is quotedDir for a script built outside this package that runs
+// in the edge directory (project's edge poll): it refuses a directory that
+// fails the grammar instead of quoting it. CH3: added.
+func QuoteDir(d string) (string, error) {
+	if !validDir(d) {
+		return "", fmt.Errorf("edge directory %q may only contain letters, digits, '/', '_', '.', '-', and no '..'", d)
+	}
+	return quotedDir(d), nil
+}
+
 // check refuses a client whose target, port or directory would not be safe
 // to use: the user, host and port must pass the settings grammar
 // (formats.md: ssh.user, ssh.host as edge.address, ssh.port) and the

@@ -280,10 +280,10 @@ func (c *Client) explain(p problem, output string) string {
 		line("  - if it is installed somewhere else, set the edge directory (edge.dir) to that directory")
 
 	case problemUnhealthy:
-		line("The edge's tunnel container did not come up on %s, so the rest of the stack was not started.", c.host())
+		line("The edge's wireguard container did not come up on %s, so the rest of the stack was not started.", c.host())
 		line("The files were copied; only the start failed.")
 		line("What to try:")
-		line("  - read why, in its own words: the tunnel container's logs on the Edge page")
+		line("  - read why, in its own words: the wireguard container's logs on the Edge page")
 		line("  - the usual cause is a kernel without WireGuard: on the VPS, `uname -r` should show 5.6 or newer")
 
 	case problemNoCompose:

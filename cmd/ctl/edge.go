@@ -22,7 +22,7 @@ Commands:
   restart   Restart the edge stack
   status    Show whether the edge is running, connected and up to date
   logs      Show the edge's logs. Flags: -f to follow, -tail N; optionally
-            name one service: tunnel or proxy
+            name one service: wireguard or nginx
 `
 
 type edgeOpts struct {
@@ -176,8 +176,8 @@ func (a *app) reportEdge(ctx context.Context, r *reporter, cfg *config.Config, b
 	}
 
 	switch age, err := st.HandshakeAge(); {
-	case !st.Running["tunnel"]:
-		r.skip("tunnel: not checked while the tunnel container is stopped")
+	case !st.Running["wireguard"]:
+		r.skip("tunnel: not checked while the wireguard container is stopped")
 	case err != nil:
 		r.fail("tunnel: %v", err)
 		r.hint(proj.TunnelHints(cfg)...)

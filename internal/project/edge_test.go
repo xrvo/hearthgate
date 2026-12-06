@@ -25,8 +25,8 @@ func TestParseEdgeState(t *testing.T) {
 	// CRLF, a binary-mode "*" marker, a line that is not a checksum, a
 	// service the edge does not run, and a section the parser does not know.
 	st = ParseEdgeState("::files\nabc123  docker-compose.yml\r\ndef456 *nginx.conf\nXYZ  evil.conf\n" +
-		"::running\ntunnel\nmalware\n::later\nproxy\n::tunnel\nKEY=\t1700000000\nnow\n1700000042\n")
-	if !st.Installed || !st.Running["tunnel"] || st.Running["proxy"] || st.Running["malware"] {
+		"::running\nwireguard\nmalware\n::later\nnginx\n::tunnel\nKEY=\t1700000000\nnow\n1700000042\n")
+	if !st.Installed || !st.Running["wireguard"] || st.Running["nginx"] || st.Running["malware"] {
 		t.Errorf("running = %v", st.Running)
 	}
 	if len(st.Files) != 2 || st.Files["docker-compose.yml"] != "abc123" || st.Files["nginx.conf"] != "def456" {
@@ -39,19 +39,57 @@ func TestParseEdgeState(t *testing.T) {
 		t.Error("garbage handshake output was accepted")
 	}
 	if _, err := (&EdgeState{}).HandshakeAge(); err == nil {
-		t.Error("a tunnel container that did not answer counted as connected")
+		t.Error("a wireguard container that did not answer counted as connected")
 	}
 }
 
 func TestEdgeStateScript(t *testing.T) {
-	s := EdgeStateScript("hearthgate", []string{"docker-compose.yml", "tunnel/wg0.conf"})
+	s, err := EdgeStateScript("hearthgate-edge", []string{"compose.yml", "wireguard/wg0.conf"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
-		"cd hearthgate 2>/dev/null || { echo ::absent; exit 0; }\n",
-		"sha256sum /dev/null docker-compose.yml tunnel/wg0.conf 2>/dev/null\n",
+		"cd \"hearthgate-edge\" 2>/dev/null || { echo ::absent; exit 0; }\n",
+		"test -f compose.yml || { echo ::absent; exit 0; }\n",
+		"sha256sum /dev/null compose.yml wireguard/wg0.conf 2>/dev/null\n",
+		"docker compose exec -T wireguard sh -c",
 		"date +%s",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "tunnel sh") || strings.Contains(s, "docker-compose.yml") {
+		t.Errorf("script still names the old stack:\n%s", s)
+	}
+}
+
+// CH3: no value reaches the poll's shell line unchecked. A hostile edge.dir
+// or bundle path makes no script, and the fake edge runs nothing.
+func TestEdgeStateScriptRefusesHostile(t *testing.T) {
+	for _, dir := range []string{"", "a b", "x;reboot", "$(id)", "`id`", "a\"b", "a'b", "-rf", "../etc", "a/../b", "a\nb", strings.Repeat("a", 129)} {
+		if s, err := EdgeStateScript(dir, nil); err == nil {
+			t.Errorf("dir %q made a script:\n%s", dir, s)
+		}
+		f := &fakeEdge{}
+		cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: dir}
+		if _, err := PollEdge(context.Background(), f, cfg, nil); err == nil || len(f.scripts) != 0 {
+			t.Errorf("PollEdge with dir %q: %v, ran %q", dir, err, f.scripts)
+		}
+	}
+	for _, p := range []string{"", "a b", "x;reboot", "$(id)", "`id`", "-n", "/etc/shadow", "../x", "a/../../x", "a\nb", "a|b", "*", strings.Repeat("a", 256)} {
+		if s, err := EdgeStateScript("hearthgate-edge", []string{"compose.yml", p}); err == nil {
+			t.Errorf("path %q made a script:\n%s", p, s)
+		}
+		f := &fakeEdge{}
+		cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: "hearthgate-edge"}
+		if _, err := QueryEdge(context.Background(), f, cfg, []string{p}); err == nil || len(f.scripts) != 0 {
+			t.Errorf("QueryEdge with path %q: %v, ran %q", p, err, f.scripts)
+		}
+	}
+	for _, p := range []string{"compose.yml", "nginx/nginx.conf", "wireguard/edge-noflush.rules", "a.b/c_d-e"} {
+		if _, err := EdgeStateScript("dir/sub.d_x-y", []string{p}); err != nil {
+			t.Errorf("path %q refused: %v", p, err)
 		}
 	}
 }
@@ -84,12 +122,12 @@ func (f *fakeEdge) Compose(context.Context, string) ([]byte, error) {
 
 func TestQueryEdge(t *testing.T) {
 	cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: "hearthgate"}
-	f := &fakeEdge{out: "::files\n::running\nproxy\n"}
-	st, err := QueryEdge(context.Background(), f, cfg, []string{"docker-compose.yml"})
-	if err != nil || !st.Installed || !st.Running["proxy"] {
+	f := &fakeEdge{out: "::files\n::running\nnginx\nproxy\n"}
+	st, err := QueryEdge(context.Background(), f, cfg, []string{"compose.yml"})
+	if err != nil || !st.Installed || !st.Running["nginx"] || st.Running["proxy"] {
 		t.Fatalf("QueryEdge = %+v, %v", st, err)
 	}
-	if len(f.scripts) != 1 || f.scripts[0] != EdgeStateScript("hearthgate", []string{"docker-compose.yml"}) {
+	if want, _ := EdgeStateScript("hearthgate", []string{"compose.yml"}); len(f.scripts) != 1 || f.scripts[0] != want {
 		t.Errorf("ran %q", f.scripts)
 	}
 
@@ -106,7 +144,7 @@ func TestValidateLogs(t *testing.T) {
 	for _, ok := range []struct {
 		service string
 		tail    int
-	}{{"", 0}, {"tunnel", 50}, {"proxy", MaxLogTail}} {
+	}{{"", 0}, {"wireguard", 50}, {"nginx", MaxLogTail}} {
 		if err := ValidateLogs(ok.service, ok.tail); err != nil {
 			t.Errorf("ValidateLogs(%q, %d) = %v", ok.service, ok.tail, err)
 		}
@@ -114,7 +152,7 @@ func TestValidateLogs(t *testing.T) {
 	for _, bad := range []struct {
 		service string
 		tail    int
-	}{{"proxy; rm -rf /", 5}, {"caddy", 5}, {"", -1}, {"", MaxLogTail + 1}} {
+	}{{"nginx; rm -rf /", 5}, {"tunnel", 5}, {"proxy", 5}, {"wireguard ", 5}, {"caddy", 5}, {"", -1}, {"", MaxLogTail + 1}} {
 		if err := ValidateLogs(bad.service, bad.tail); err == nil {
 			t.Errorf("ValidateLogs(%q, %d) accepted", bad.service, bad.tail)
 		}

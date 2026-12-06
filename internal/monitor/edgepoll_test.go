@@ -21,14 +21,14 @@ import (
 // The edge's answer: well-formed sections, with hostile lines mixed in. Only
 // the numbers and enums may come out of it.
 const edgePollAnswer = "::files\n" +
-	"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  docker-compose.yml\n" +
+	"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  compose.yml\n" +
 	"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ../../etc/passwd\n" +
-	"abc123  tunnel/wg0.conf\n" +
-	"::running\ntunnel\n<script>alert(1)</script>\n" +
+	"abc123  wireguard/wg0.conf\n" +
+	"::running\nwireguard\n<script>alert(1)</script>\n" +
 	"::tunnel\nKEY=\t1700000000\nnow\n1700000042\n" +
 	"::containers\n" +
-	"proxy true 2026-11-20T10:00:00Z 3 nginx:1.30-alpine\n" +
-	"tunnel false 0001-01-01T00:00:00Z 0 \x1b]0;pwned\x07<img/src=x>\n" +
+	"nginx true 2026-11-20T10:00:00Z 3 nginx:1.30-alpine\n" +
+	"wireguard false 0001-01-01T00:00:00Z 0 \x1b]0;pwned\x07<img/src=x>\n" +
 	"evil true 2026-11-20T10:00:00Z 0 nginx:1\n" +
 	"::loadavg\n0.50 0.25 0.10 1/99 123\n" +
 	"::meminfo\nMemTotal: 1000 kB\nMemAvailable: 400 kB\n" +
@@ -98,13 +98,16 @@ func newEdgePollEnv(t *testing.T, mode string) *edgePollEnv {
 
 func (e *edgePollEnv) poll(t *testing.T) (monitor.EdgeSample, error) {
 	t.Helper()
-	return e.poller.Poll(context.Background(), e.cfg, []string{"docker-compose.yml", "tunnel/wg0.conf"})
+	return e.poller.Poll(context.Background(), e.cfg, []string{"compose.yml", "wireguard/wg0.conf"})
 }
 
 func wantPolls(t *testing.T, srv *remotetest.Server, n int) {
 	t.Helper()
 	cmds := srv.Commands()
-	want := project.EdgePollScript("hearthgate", []string{"docker-compose.yml", "tunnel/wg0.conf"})
+	want, err := project.EdgePollScript("hearthgate", []string{"compose.yml", "wireguard/wg0.conf"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(cmds) != n {
 		t.Fatalf("%d commands ran, want %d", len(cmds), n)
 	}
@@ -127,12 +130,12 @@ func TestEdgePollSample(t *testing.T) {
 		t.Errorf("at %v, installed %v", s.At, s.Installed)
 	}
 	// Only requested paths with a full checksum.
-	if len(s.Files) != 1 || s.Files["docker-compose.yml"] == "" {
+	if len(s.Files) != 1 || s.Files["compose.yml"] == "" {
 		t.Errorf("files = %v", s.Files)
 	}
 	want := []monitor.EdgeContainer{
-		{Service: "proxy", Running: true, Started: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), Restarts: 3, Image: "nginx:1.30-alpine"},
-		{Service: "tunnel"},
+		{Service: "nginx", Running: true, Started: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC), Restarts: 3, Image: "nginx:1.30-alpine"},
+		{Service: "wireguard"},
 	}
 	if len(s.Containers) != 2 || s.Containers[0] != want[0] || s.Containers[1] != want[1] {
 		t.Errorf("containers = %+v", s.Containers)

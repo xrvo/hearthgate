@@ -346,7 +346,7 @@ var edgeMessages = map[string]struct{ Class, Text string }{
 	"bad-user":     {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},
 	"stop-first":   {"warn", "Confirm stopping the edge first. Nothing was changed."},
 	"follow-other": {"warn", "Another session is following the edge’s logs. It stops when that session stops it, signs out, or after 10 minutes."},
-	"no-service":   {"warn", "Pick the tunnel or the proxy container."},
+	"no-service":   {"warn", "Pick the wireguard or the nginx container."},
 }
 
 type edgeNote struct{ Class, Text string }

@@ -139,7 +139,7 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFin
 		}
 	}
 	switch {
-	case p.Running["tunnel"]:
+	case p.Running["wireguard"]: // CH3: the S3 service name
 		fs.add(Finding{Status: StatusOK, Message: "the edge is already running there and holds its ports"})
 	case !p.CanList:
 		fs.add(Finding{Status: StatusSkip, Message: "could not list the ports in use on the VPS (no ss or netstat there)"})
@@ -171,18 +171,23 @@ func portPattern(busy []string) string {
 	return strings.Join(ports, "|")
 }
 
-// ProbeHome tries, from inside the edge's tunnel namespace, to open ports on
-// the home gateway. Only 443 and 80 may answer (Caddy behind the PROXY
-// wrapper; CB10), which is the gateway hop seen from the edge (HopGateway);
-// anything else open is a hole in the home firewall,
-// a finding about the setup rather than the path (HopNone). onFinding, when
-// set, gets each Finding as it is made.
+// ProbeHome tries, from inside the edge's wireguard container (the tunnel's
+// namespace), to open ports on home's end of the tunnel. Only 443 and 80 may
+// answer (Caddy behind the PROXY wrapper; CB10), which is the gateway hop
+// seen from the edge (HopGateway); anything else open is a hole in the home
+// firewall, a finding about the setup rather than the path (HopNone).
+// onFinding, when set, gets each Finding as it is made.
+//
+// Nothing from the settings reaches the edge's shell as text: the address
+// is config.TunnelHomeIP (a constant), and the ports are ints printed with
+// %d, the agents' ones checked against 1–65535 first.
 func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
 	open := map[int]bool{443: true, 80: true}
-	closed := map[int]bool{22: true, 53: true, 2019: true}
+	// 45899 is the path probe's port at the edge (CM2), never home's.
+	closed := map[int]bool{22: true, 53: true, 2019: true, config.EdgeHashPort: true}
 	for _, ag := range cfg.Agents {
-		if !open[ag.Listen] {
+		if !open[ag.Listen] && ag.Listen >= 1 && ag.Listen <= 65535 {
 			closed[ag.Listen] = true
 		}
 	}
@@ -191,9 +196,12 @@ func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding
 		ports = append(ports, p)
 	}
 	sort.Ints(ports)
-	list := strings.Trim(strings.Join(strings.Fields(fmt.Sprint(ports)), " "), "[]")
-
-	probe := fmt.Sprintf(`exec -T tunnel sh -c 'for p in %s; do if nc -z -w 3 %s $p >/dev/null 2>&1; then echo "$p open"; else echo "$p closed"; fi; done'`, list, cfg.HomeIP)
+	list := make([]string, len(ports))
+	for i, p := range ports {
+		list[i] = strconv.Itoa(p)
+	}
+	probe := fmt.Sprintf(`exec -T wireguard sh -c 'for p in %s; do if nc -z -w 3 %s $p >/dev/null 2>&1; then echo "$p open"; else echo "$p closed"; fi; done'`,
+		strings.Join(list, " "), config.TunnelHomeIP)
 	out, err := c.Compose(ctx, probe)
 	if err != nil {
 		fs.add(Finding{Status: StatusFail, Message: "could not probe the home gateway from the edge", Detail: err.Error()})

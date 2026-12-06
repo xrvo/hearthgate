@@ -183,7 +183,7 @@ func TestExplainOtherProblems(t *testing.T) {
 		problemDockerDenied:   {"not allowed to use Docker", "sudo usermod -aG docker ubuntu"},
 		problemDockerDown:     {"daemon is not running", "systemctl"},
 		problemNoCompose:      {"no Compose plugin", "docker-compose-plugin"},
-		problemUnhealthy:      {"tunnel container did not come up", "WireGuard"},
+		problemUnhealthy:      {"wireguard container did not come up", "WireGuard"},
 		problemNotInstalled:   {"not installed on vps.example yet"},
 		problemOldCompose:     {"too old", "2.17"},
 		problemSubnetOverlap:  {"overlapping address range"},

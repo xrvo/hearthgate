@@ -55,8 +55,9 @@ df -Pk . 2>/dev/null
 
 // EdgePollScript is EdgeStateScript with the edge poll's sections: one
 // command returns everything Decision B5 lists. dir and paths are as for
-// EdgeStateScript, from the config and the renderer, never from the edge.
-func EdgePollScript(dir string, paths []string) string {
+// EdgeStateScript, from the config and the renderer, never from the edge,
+// and are checked the same way.
+func EdgePollScript(dir string, paths []string) (string, error) {
 	return edgeStateScript(dir, paths, pollSections)
 }
 
@@ -67,7 +68,11 @@ func PollEdge(ctx context.Context, c CheckRemote, cfg *config.Config, paths []st
 	if cfg.SSH == "" {
 		return nil, errEdgeNoSSH
 	}
-	out, err := c.Run(ctx, EdgePollScript(cfg.EdgeDir, paths), nil)
+	script, err := EdgePollScript(cfg.EdgeDir, paths)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, script, nil)
 	if err != nil {
 		return nil, err
 	}

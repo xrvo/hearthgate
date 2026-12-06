@@ -90,7 +90,7 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 
 <div class="edge-logs">
 <div class="sechead"><h3 class="h3">Logs</h3>
-<form method="post" action="/edge/logs" class="seg">{{template "csrf" $.Data}}<button type="submit" name="service" value="tunnel"{{if $.Data.Busy}} disabled{{end}}>tunnel</button><button type="submit" name="service" value="proxy"{{if $.Data.Busy}} disabled{{end}}>proxy</button></form>
+<form method="post" action="/edge/logs" class="seg">{{template "csrf" $.Data}}<button type="submit" name="service" value="wireguard"{{if $.Data.Busy}} disabled{{end}}>wireguard</button><button type="submit" name="service" value="nginx"{{if $.Data.Busy}} disabled{{end}}>nginx</button></form>
 </div>
 {{- with .Logs}}
 <p class="small muted">The last {{len .Lines}} lines of the {{.Service}} container, read {{.Ago}}{{if .Dropped}}; {{.Dropped}} older lines dropped{{end}}.</p>

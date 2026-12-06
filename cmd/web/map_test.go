@@ -47,7 +47,7 @@ func TestMapPartialScenarios(t *testing.T) {
 		"dns-elsewhere": {"DNS for vault.example.com needs a look.", "DNS points elsewhere", "point its DNS record at 203.0.113.5"},
 		"cert-expiring": {"vault.example.com’s certificate needs a look.", "1 certificate not renewing", "certificate not renewing"},
 		"edge-stopped": {
-			"The edge is the first broken hop.", "containers are not running: proxy, tunnel", "Try this: start the edge stack", "Containers stopped",
+			"The edge is the first broken hop.", "containers are not running: nginx, wireguard", "Try this: start the edge stack", "Containers stopped",
 			`mnode edge s-bad status-critical first`, "no connection",
 		},
 	}

@@ -125,8 +125,8 @@ func TestEdgeMonitoringWithSSH(t *testing.T) {
 	now := e.s.now()
 	st.AddEdge(monitor.EdgeSample{At: now.Add(-2 * time.Minute), Installed: true,
 		Containers: []monitor.EdgeContainer{
-			{Service: "proxy", Running: true, Started: now.Add(-3 * time.Hour), Restarts: 2, Image: "nginx:9.98-alpine"},
-			{Service: "tunnel", Running: false, Restarts: 0, Image: "linuxserver/wireguard:1.0.0"},
+			{Service: "nginx", Running: true, Started: now.Add(-3 * time.Hour), Restarts: 2, Image: "nginx:9.98-alpine"},
+			{Service: "wireguard", Running: false, Restarts: 0, Image: "linuxserver/wireguard:1.0.0"},
 		},
 		Load1: 0.14, Load5: 0.2, Load15: 0.1,
 		MemTotal: 2_000_000_000, MemAvailable: 1_000_000_000,
@@ -148,7 +148,7 @@ func TestEdgeMonitoringWithSSH(t *testing.T) {
 	wantAll(t, "no poll", e2.page(""), "Not polled yet")
 	e3, st3 := newMonHarness(t, true)
 	st3.AddEdge(monitor.EdgeSample{At: e3.s.now(), Installed: false})
-	wantAll(t, "not installed", e3.page(""), "has no docker-compose.yml yet")
+	wantAll(t, "not installed", e3.page(""), "has no compose.yml yet")
 }
 
 func (e *edgeHarness) followLines() (lines []string, active bool) {
@@ -189,7 +189,7 @@ func TestEdgeFollowCap(t *testing.T) {
 		e.logLines = append(e.logLines, "line "+strings.Repeat("y", 300))
 	}
 	e.logLines = append(e.logLines, "<b>last</b>")
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"proxy"}}), "/edge")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge")
 	waitFor(t, "lines", func() bool { l, _ := e.followLines(); return len(l) > 0 })
 	e.post("/edge/follow/stop", nil)
 	e.s.follow().wg.Wait()
@@ -227,7 +227,7 @@ func TestEdgeFollowHostileLinesAreEscaped(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
 	e.logLines = []string{"<script>alert(1)</script><img src=x onerror=alert(2)>", "\x1b[31mred\x1b[0m \x1b]0;t\x07ok"}
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"tunnel"}}), "/edge")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"wireguard"}}), "/edge")
 	waitFor(t, "lines", func() bool { l, _ := e.followLines(); return len(l) > 0 })
 	e.post("/edge/follow/stop", nil)
 	e.s.follow().wg.Wait()
@@ -254,7 +254,7 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 		t.Fatal("lock taken")
 	}
 	sess1, sess2 := e.newSession(), e.newSession()
-	e.s.follow().start(e.s, "tunnel", sess1)
+	e.s.follow().start(e.s, "wireguard", sess1)
 	time.Sleep(100 * time.Millisecond)
 	if n := len(e.callList()); n != 0 {
 		t.Errorf("SSH ran %d times while an operation held the lock: %v", n, e.callList())
@@ -286,13 +286,13 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 	e.s.edge().steps.logs = func(context.Context, *remote.Client, *config.Config, string, int, project.Progress) error {
 		return context.DeadlineExceeded
 	}
-	e.s.follow().start(e.s, "proxy", e.newSession())
+	e.s.follow().start(e.s, "nginx", e.newSession())
 	e.s.follow().wg.Wait()
 	wantAll(t, "error", e.region("edge-follow"), "Following stopped: ")
 
 	// Without SSH the route is refused and no run starts.
 	off, _ := newMonHarness(t, false)
-	if w := off.post("/edge/follow", url.Values{"service": {"tunnel"}}); w.Code == 303 && strings.Contains(w.Header().Get("Location"), "/edge") && off.s.follow().cur != nil {
+	if w := off.post("/edge/follow", url.Values{"service": {"wireguard"}}); w.Code == 303 && strings.Contains(w.Header().Get("Location"), "/edge") && off.s.follow().cur != nil {
 		t.Error("followed without SSH")
 	}
 	if off.s.follow().cur != nil {
@@ -333,7 +333,7 @@ func TestEdgeFollowRoundTimesOut(t *testing.T) {
 		return ctx.Err()
 	}
 	done := make(chan error, 1)
-	go func() { _, err := e.s.followRead(context.Background(), "tunnel"); done <- err }()
+	go func() { _, err := e.s.followRead(context.Background(), "wireguard"); done <- err }()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -360,7 +360,7 @@ func TestEdgeFollowCutRoundIsNotStored(t *testing.T) {
 		return nil // like project.EdgeLogs: no error on cancel
 	}
 	sess := e.newSession()
-	e.s.follow().start(e.s, "tunnel", sess)
+	e.s.follow().start(e.s, "wireguard", sess)
 	<-started
 	e.s.follow().stop(sess)
 	e.s.follow().wg.Wait()
@@ -375,10 +375,10 @@ func TestEdgeFollowOwnerOnly(t *testing.T) {
 	e, _ := newMonHarness(t, true)
 	e.logLines = []string{"one"}
 	a, b := e.newSession(), e.newSession()
-	if !e.s.follow().start(e.s, "tunnel", a) {
+	if !e.s.follow().start(e.s, "wireguard", a) {
 		t.Fatal("start refused")
 	}
-	if e.s.follow().start(e.s, "proxy", b) {
+	if e.s.follow().start(e.s, "nginx", b) {
 		t.Error("another session replaced the run")
 	}
 	if e.s.follow().stop(b) {
@@ -387,24 +387,24 @@ func TestEdgeFollowOwnerOnly(t *testing.T) {
 	if _, active := e.followLines(); !active {
 		t.Error("the run was stopped")
 	}
-	if e.s.follow().cur.service != "tunnel" {
+	if e.s.follow().cur.service != "wireguard" {
 		t.Error("the run was replaced")
 	}
-	if !e.s.follow().start(e.s, "proxy", a) {
+	if !e.s.follow().start(e.s, "nginx", a) {
 		t.Error("the owner could not replace its run")
 	}
 	if !e.s.follow().stop(a) {
 		t.Error("the owner could not stop")
 	}
 	e.s.follow().wg.Wait()
-	if !e.s.follow().start(e.s, "tunnel", b) {
+	if !e.s.follow().start(e.s, "wireguard", b) {
 		t.Error("a session could not start after the run ended")
 	}
 	e.s.follow().stop(b)
 	e.s.follow().wg.Wait()
 
 	// A session that is already gone ends its run at once.
-	e.s.follow().start(e.s, "tunnel", "gone")
+	e.s.follow().start(e.s, "wireguard", "gone")
 	e.s.follow().wg.Wait()
 	if _, active := e.followLines(); active {
 		t.Error("a run for a dead session kept going")
@@ -416,16 +416,16 @@ func TestEdgeFollowOwnerOnly(t *testing.T) {
 func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"proxy"}}), "/edge")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge")
 	cur := e.s.follow().cur
 	cur.mu.Lock()
 	cur.owner = "someone-else"
 	cur.mu.Unlock()
 	wantRedirect(t, e.post("/edge/follow/stop", nil), "/edge?msg=follow-other")
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"tunnel"}}), "/edge?msg=follow-other")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"wireguard"}}), "/edge?msg=follow-other")
 	h := e.region("edge-follow")
 	wantAll(t, "other session", h, "Another session is following")
-	if strings.Contains(h, "Stop following") || strings.Contains(h, `value="tunnel"`) {
+	if strings.Contains(h, "Stop following") || strings.Contains(h, `value="wireguard"`) {
 		t.Error("buttons shown to a session that does not own the Follow")
 	}
 	cur.cancel(errFollowStopped)

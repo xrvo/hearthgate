@@ -147,7 +147,7 @@ func (a *app) cmdCheck(ctx context.Context) error {
 		if files != nil {
 			bundle = files.WithPrefix(render.EdgeDir)
 		}
-		if st := a.reportEdge(ctx, r, cfg, bundle); st != nil && st.Running["tunnel"] {
+		if st := a.reportEdge(ctx, r, cfg, bundle); st != nil && st.Running["wireguard"] {
 			a.probeHome(ctx, r, cfg)
 		}
 	}
