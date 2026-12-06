@@ -23,7 +23,7 @@ type edgeData struct {
 	TunnelBits                 int
 	WireGuardIP, NginxIP       string
 	ListenPort                 int // inside the edge WireGuard container
-	HTTPSPort                  int
+	HTTPSPort, HTTPPort        int
 	ForwardPorts               string // iptables --dport range
 	ChainPre, ChainPost        string
 	RulesPath                  string
@@ -42,6 +42,7 @@ func newEdgeData() edgeData {
 		NginxIP:      config.EdgeNginxIP,
 		ListenPort:   config.DefaultWireGuardPort,
 		HTTPSPort:    config.PublicHTTPSPort,
+		HTTPPort:     config.PublicHTTPPort,
 		ForwardPorts: fmt.Sprintf("%d:%d", config.ForwardPortFirst, config.ForwardPortLast),
 		ChainPre:     ChainPre,
 		ChainPost:    ChainPost,

@@ -33,11 +33,11 @@ type homeWireGuardData struct {
 // homeRulesData is what s3-home-noflush.rules.tmpl reads: config constants
 // only.
 type homeRulesData struct {
-	Pre, Post                string
-	TunnelEdge, TunnelHome   string
-	DMZHome, Caddy           string
-	Mgmt, MgmtHome           string
-	HTTPS, FwdFirst, FwdLast int
+	Pre, Post                      string
+	TunnelEdge, TunnelHome         string
+	DMZHome, Caddy                 string
+	Mgmt, MgmtHome                 string
+	HTTPS, HTTP, FwdFirst, FwdLast int
 }
 
 // RenderHomeTunnel renders HomeWireGuardConf and HomeRules (CB3). Every value
@@ -114,7 +114,7 @@ func homeRules() homeRulesData {
 		TunnelEdge: config.TunnelEdgeIP, TunnelHome: config.TunnelHomeIP,
 		DMZHome: config.DMZHomeIP, Caddy: config.DMZCaddyIP,
 		Mgmt: config.MgmtSubnet, MgmtHome: config.MgmtHomeIP,
-		HTTPS:    config.PublicHTTPSPort,
+		HTTPS: config.PublicHTTPSPort, HTTP: config.PublicHTTPPort,
 		FwdFirst: config.ForwardPortFirst, FwdLast: config.ForwardPortLast,
 	}
 }

@@ -264,17 +264,20 @@ func TestHomeRulesAllowOnlyTheTwoPaths(t *testing.T) {
 		"-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
 		"-A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
 		"-A FORWARD -i wg0 -s 10.210.0.1 -d 10.210.1.3 -p tcp --dport 443 -m conntrack --ctstate DNAT -j ACCEPT",
+		"-A FORWARD -i wg0 -s 10.210.0.1 -d 10.210.1.3 -p tcp --dport 80 -m conntrack --ctstate DNAT -j ACCEPT",
 		"-A FORWARD -o wg0 -s 10.210.2.0/24 -d 10.210.0.1 -p tcp --dport 45800:45899 -m conntrack --ctstate DNAT -j ACCEPT",
 		"-A OUTPUT -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
 	}
 	if strings.Join(accepts, "\n") != strings.Join(wantAccepts, "\n") {
 		t.Errorf("filter accepts:\n%s\nwant:\n%s", strings.Join(accepts, "\n"), strings.Join(wantAccepts, "\n"))
 	}
-	if len(dnats) != 2 ||
-		!strings.Contains(dnats[0], "-s "+config.TunnelEdgeIP+" -d "+config.TunnelHomeIP+" ") ||
+	if len(dnats) != 3 ||
+		!strings.Contains(dnats[0], "-s "+config.TunnelEdgeIP+" -d "+config.TunnelHomeIP+" -p tcp --dport 443 ") ||
 		!strings.HasSuffix(dnats[0], "--to-destination "+config.DMZCaddyIP+":443") ||
-		!strings.Contains(dnats[1], "-s "+config.MgmtSubnet+" -d "+config.MgmtHomeIP+" -p tcp --dport 45800:45899 ") ||
-		!strings.HasSuffix(dnats[1], "--to-destination "+config.TunnelEdgeIP) {
+		!strings.Contains(dnats[1], "-s "+config.TunnelEdgeIP+" -d "+config.TunnelHomeIP+" -p tcp --dport 80 ") ||
+		!strings.HasSuffix(dnats[1], "--to-destination "+config.DMZCaddyIP+":80") ||
+		!strings.Contains(dnats[2], "-s "+config.MgmtSubnet+" -d "+config.MgmtHomeIP+" -p tcp --dport 45800:45899 ") ||
+		!strings.HasSuffix(dnats[2], "--to-destination "+config.TunnelEdgeIP) {
 		t.Errorf("DNATs %q", dnats)
 	}
 	if !strings.HasSuffix(string(files[HomeRules].Content), "-A OUTPUT -o wg0 -j DROP\nCOMMIT\n") {

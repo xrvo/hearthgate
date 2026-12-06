@@ -172,17 +172,21 @@ func portPattern(busy []string) string {
 }
 
 // ProbeHome tries, from inside the edge's tunnel namespace, to open ports on
-// the home gateway. Only 443 may answer, which is the gateway hop seen from
-// the edge (HopGateway); anything else open is a hole in the home firewall,
+// the home gateway. Only 443 and 80 may answer (Caddy behind the PROXY
+// wrapper; CB10), which is the gateway hop seen from the edge (HopGateway);
+// anything else open is a hole in the home firewall,
 // a finding about the setup rather than the path (HopNone). onFinding, when
 // set, gets each Finding as it is made.
 func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
-	closed := map[int]bool{22: true, 53: true, 80: true, 2019: true}
+	open := map[int]bool{443: true, 80: true}
+	closed := map[int]bool{22: true, 53: true, 2019: true}
 	for _, ag := range cfg.Agents {
-		closed[ag.Listen] = true
+		if !open[ag.Listen] {
+			closed[ag.Listen] = true
+		}
 	}
-	ports := []int{443}
+	ports := []int{443, 80}
 	for p := range closed {
 		ports = append(ports, p)
 	}
@@ -199,16 +203,16 @@ func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding
 	for _, p := range ports {
 		got, seen := results[p]
 		f := Finding{Status: StatusFail}
-		if p == 443 {
+		if open[p] {
 			f.Hop = HopGateway
 		}
 		switch {
 		case !seen:
 			f.Message = fmt.Sprintf("port %d: no probe result", p)
-		case p == 443 && got == "open":
-			f.Status, f.Message = StatusOK, "edge reaches the home gateway on 443"
-		case p == 443:
-			f.Message = "edge cannot reach the home gateway on 443"
+		case open[p] && got == "open":
+			f.Status, f.Message = StatusOK, fmt.Sprintf("edge reaches the home gateway on %d", p)
+		case open[p]:
+			f.Message = fmt.Sprintf("edge cannot reach the home gateway on %d", p)
 			f.Hints = []string{"if the tunnel check above failed, fix that first", "otherwise start or restart the home stack: " + composeUp, caddyLogs}
 		case got == "closed":
 			f.Status, f.Message = StatusOK, fmt.Sprintf("home port %d is closed to the edge", p)

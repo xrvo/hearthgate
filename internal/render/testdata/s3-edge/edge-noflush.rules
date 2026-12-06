@@ -8,8 +8,9 @@
 :HG-POST - [0:0]
 -A PREROUTING -j HG-PRE
 -A POSTROUTING -j HG-POST
-# nginx -> home :443 through the tunnel. Home only accepts 10.210.0.1 from this peer.
+# nginx -> home :443 and :80 through the tunnel. Home only accepts 10.210.0.1 from this peer.
 -A HG-PRE -s 10.211.0.3 -d 10.211.0.2 -p tcp --dport 443 -j DNAT --to-destination 10.210.0.2:443
+-A HG-PRE -s 10.211.0.3 -d 10.211.0.2 -p tcp --dport 80 -j DNAT --to-destination 10.210.0.2:80
 -A HG-POST -o wg0 -j SNAT --to-source 10.210.0.1
 # Home's agent range -> nginx, which relays each port to its agent. SNAT so nginx answers through us.
 -A HG-PRE -i wg0 -s 10.210.0.2 -d 10.210.0.1 -p tcp --dport 45800:45899 -j DNAT --to-destination 10.211.0.3
@@ -25,5 +26,6 @@ COMMIT
 # Only flows our DNAT rules created cross: agents and nginx can send nothing else into wg0.
 -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A FORWARD -s 10.211.0.3 -d 10.210.0.2 -o wg0 -p tcp --dport 443 -m conntrack --ctstate DNAT -j ACCEPT
+-A FORWARD -s 10.211.0.3 -d 10.210.0.2 -o wg0 -p tcp --dport 80 -m conntrack --ctstate DNAT -j ACCEPT
 -A FORWARD -i wg0 -s 10.210.0.2 -d 10.211.0.3 -p tcp --dport 45800:45899 -m conntrack --ctstate DNAT -j ACCEPT
 COMMIT
