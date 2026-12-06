@@ -1,6 +1,6 @@
 // Package fake has test doubles for every interface in internal/monitor's
-// contract: Clock, Probe, GatewayStatus, EdgePoll, Store and
-// Control. Any ticket can use them before the real implementation is merged.
+// contract: Clock, Probe, GatewayStatus (and the Dialer under it), EdgePoll,
+// Store and Control. Any ticket can use them before the real implementation is merged.
 //
 // Every fake is safe for concurrent use and its zero value is ready to use,
 // except Clock, which starts from NewClock.

@@ -147,16 +147,16 @@ func TestProbe(t *testing.T) {
 
 func TestGatewayStatus(t *testing.T) {
 	var g fake.GatewayStatus
-	if _, err := g.Read(ctx(t)); !errors.Is(err, fake.ErrNoStatusFile) {
+	if _, err := g.Read(ctx(t)); !errors.Is(err, fake.ErrNotSet) {
 		t.Fatalf("Read before Set: %v", err)
 	}
-	g.Set(monitor.GatewaySample{WG0Up: true, Agents: []monitor.AgentPort{{Port: 51821, Open: true}}}, nil)
+	g.Set(monitor.GatewaySample{Status: monitor.TunnelUp, Agents: []monitor.AgentPort{{Status: monitor.AgentUp}}}, nil)
 	s, err := g.Read(ctx(t))
-	if err != nil || !s.WG0Up || len(s.Agents) != 1 {
+	if err != nil || !s.TunnelUp() || len(s.Agents) != 1 {
 		t.Fatalf("Read = %+v, %v", s, err)
 	}
-	s.Agents[0].Open = false
-	if again, _ := g.Read(ctx(t)); !again.Agents[0].Open {
+	s.Agents[0].Status = monitor.AgentDown
+	if again, _ := g.Read(ctx(t)); again.Agents[0].Status != monitor.AgentUp {
 		t.Fatal("Read shares its Agents slice")
 	}
 	if g.Reads() != 3 {
@@ -208,7 +208,7 @@ func TestStoreLatestAndWatch(t *testing.T) {
 		t.Fatalf("LatestProbe = %+v, %v", s, ok)
 	}
 
-	st.AddGateway(monitor.GatewaySample{WG0Up: true})
+	st.AddGateway(monitor.GatewaySample{Status: monitor.TunnelUp})
 	st.AddEdge(monitor.EdgeSample{Installed: true})
 	st.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelUp})
 	want := monitor.ChangeGateway | monitor.ChangeEdge | monitor.ChangeEvents
@@ -216,7 +216,7 @@ func TestStoreLatestAndWatch(t *testing.T) {
 	for got != want {
 		got |= <-changes
 	}
-	if g, ok := st.LatestGateway(); !ok || !g.WG0Up {
+	if g, ok := st.LatestGateway(); !ok || !g.TunnelUp() {
 		t.Fatal("LatestGateway lost the sample")
 	}
 	if e, ok := st.LatestEdge(); !ok || !e.Installed {

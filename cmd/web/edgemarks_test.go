@@ -89,15 +89,27 @@ func (h *marksHarness) wantNoSeen() {
 	}
 }
 
-// gateway adds a gateway sample taken now, whose last handshake was ago
-// before it and whose agents were probed agentsAgo before it.
+// gateway adds a probe round that found the tunnel up ago before now, with
+// its agents probed agentsAgo before that.
 func (h *marksHarness) gateway(ago, agentsAgo time.Duration, agents ...monitor.AgentPort) {
-	now := h.now()
-	g := monitor.GatewaySample{At: now, Written: now, WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: ago}
+	g := monitor.GatewaySample{At: h.now().Add(-ago), Status: monitor.TunnelUp}
 	if agents != nil {
-		g.AgentsAt, g.Agents = now.Add(-agentsAgo), agents
+		g.AgentsAt = g.At.Add(-agentsAgo)
+		for _, a := range agents {
+			a.At = g.AgentsAt
+			g.Agents = append(g.Agents, a)
+		}
 	}
 	h.fs.AddGateway(g)
+}
+
+// agentPort is an agent's port, answering or not.
+func agentPort(port int, up bool) monitor.AgentPort {
+	a := monitor.AgentPort{PathProbe: monitor.PathProbe{Port: port, Result: monitor.PathOpen}, Status: monitor.AgentUp}
+	if !up {
+		a.Result, a.Status = monitor.PathClosed, monitor.AgentDown
+	}
+	return a
 }
 
 func swapKey(s string) string {
@@ -110,30 +122,28 @@ func TestEdgeMarksHandshakeAfterAKeyChange(t *testing.T) {
 	h.m.check()
 	wantStrings(t, "key change waiting", h.stale(), []string{pathWG})
 
-	// The tunnel's last handshake was before the change: the old keys.
+	// The tunnel was last probed before the change: the old keys.
 	h.advance(10 * time.Second)
 	h.gateway(30*time.Second, 0)
 	h.m.check()
 	h.wantNoSeen()
 
-	// A stale sample (the watcher stopped) shows nothing, even with a
-	// fresh-looking handshake age.
+	// A stale round (monitoring stopped) shows nothing, even with the
+	// tunnel up; nor does one that couldn't probe.
 	h.advance(5 * time.Minute)
-	h.fs.AddGateway(monitor.GatewaySample{At: h.now().Add(-5 * time.Minute), Written: h.now().Add(-5 * time.Minute),
-		WG0Up: true, HasHandshake: true, HandshakeAge: time.Second})
+	h.fs.AddGateway(monitor.GatewaySample{At: h.now().Add(-time.Minute), Status: monitor.TunnelUp})
 	h.m.check()
 	h.wantNoSeen()
-	g := monitor.GatewaySample{At: h.now(), Written: h.now().Add(-time.Minute), Stale: true, WG0Up: true, HasHandshake: true}
-	h.fs.AddGateway(g)
+	h.fs.AddGateway(monitor.GatewaySample{At: h.now(), Status: monitor.TunnelUnknown})
 	h.m.check()
 	h.wantNoSeen()
 
 	// Tunnel down: no.
-	h.fs.AddGateway(monitor.GatewaySample{At: h.now(), Written: h.now(), WG0Up: false, HasHandshake: true, HandshakeAge: time.Second})
+	h.fs.AddGateway(monitor.GatewaySample{At: h.now(), Status: monitor.TunnelDown})
 	h.m.check()
 	h.wantNoSeen()
 
-	// A handshake after the change, with the tunnel up: wg0.conf only.
+	// The tunnel answering after the change: wg0.conf only.
 	h.gateway(2*time.Second, 0)
 	h.m.check()
 	h.wantSeen(seenByHandshake, pathWG)
@@ -252,25 +262,25 @@ func TestEdgeMarksNewAgentAnswering(t *testing.T) {
 
 	// Not answering, or answering other ports: no.
 	h.advance(10 * time.Second)
-	h.gateway(time.Second, 0, monitor.AgentPort{Port: 9000, Open: false})
+	h.gateway(time.Second, 0, agentPort(9000, false))
 	h.m.check()
-	h.gateway(time.Second, 0, monitor.AgentPort{Port: 9001, Open: true})
+	h.gateway(time.Second, 0, agentPort(9001, true))
 	h.m.check()
 	h.wantNoSeen()
 
 	// Answering, but probed before the change.
-	h.gateway(time.Second, time.Minute, monitor.AgentPort{Port: 9000, Open: true})
+	h.gateway(time.Second, time.Minute, agentPort(9000, true))
 	h.m.check()
 	h.wantNoSeen()
 
 	// Answering from an agent probe that has gone stale.
 	h.advance(20 * time.Minute)
-	h.gateway(time.Second, 16*time.Minute, monitor.AgentPort{Port: 9000, Open: true})
+	h.gateway(time.Second, 16*time.Minute, agentPort(9000, true))
 	h.m.check()
 	h.wantNoSeen()
 
 	// Answering and fresh: the two files the agent needs, nothing else.
-	h.gateway(time.Second, time.Second, monitor.AgentPort{Port: 9000, Open: true})
+	h.gateway(time.Second, time.Second, agentPort(9000, true))
 	h.m.check()
 	h.wantSeen(seenByAgent, pathNginx, pathFirewall)
 	wantStrings(t, "after the agent answered", h.stale(), nil)
@@ -288,7 +298,7 @@ func TestEdgeMarksAgentOnlyForPureAdditions(t *testing.T) {
 	})
 	h.m.check()
 	h.advance(10 * time.Second)
-	h.gateway(time.Second, time.Second, monitor.AgentPort{Port: 9001, Open: true})
+	h.gateway(time.Second, time.Second, agentPort(9001, true))
 	h.m.check()
 	// nginx.conf gained 9001 and lost nothing relative to the marked file,
 	// so it is marked; firewall.sh (9000) isn't answered and waits.
@@ -300,7 +310,7 @@ func TestEdgeMarksAgentOnlyForPureAdditions(t *testing.T) {
 	h.addAgent("9000")
 	h.m.check()
 	h.advance(time.Minute)
-	h.gateway(time.Second, time.Second, monitor.AgentPort{Port: 9000, Open: true})
+	h.gateway(time.Second, time.Second, agentPort(9000, true))
 	h.m.check()
 	h.wantSeen(seenByAgent, pathNginx, pathFirewall)
 	h.edit(pathNginx, func(s string) string {
@@ -308,7 +318,7 @@ func TestEdgeMarksAgentOnlyForPureAdditions(t *testing.T) {
 	})
 	h.m.check()
 	h.advance(time.Minute)
-	h.gateway(time.Second, time.Second, monitor.AgentPort{Port: 9002, Open: false})
+	h.gateway(time.Second, time.Second, agentPort(9002, false))
 	h.m.check()
 	if n := len(h.seen()); n != 1 {
 		t.Fatalf("%d seen events, want 1", n)

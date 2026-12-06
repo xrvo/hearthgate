@@ -285,7 +285,7 @@ func TestWizardManualPath(t *testing.T) {
 func TestWatchItems(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	cfg := &config.Config{EdgeAddress: wizAddr, HTTPSPort: 443, EdgeDir: "hearthgate", TLSCA: config.CALetsEncrypt}
-	up := monitor.GatewaySample{Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 4 * time.Second}
+	up := monitor.GatewaySample{At: now.Add(-4 * time.Second), Status: monitor.TunnelUp}
 	answering := monitor.ProbeSample{Hostname: wizHost, Connect: 38 * time.Millisecond, DNS: monitor.DNSEdge}
 	served := answering
 	served.Up, served.CertExpiry = true, now.Add(60*24*time.Hour)
@@ -314,16 +314,16 @@ func TestWatchItems(t *testing.T) {
 		{"install failed", watchInput{SSH: true, Install: wizInstallState{Seen: true, Text: "The edge didn’t take its files."}}, "install=fail edge=run tunnel=wait cert=wait",
 			map[string]string{"install": "The edge didn’t take its files."}},
 		{"edge answers", watchInput{HasPro: true, Probe: noTunnel, EdgeSince: now.Add(-20 * time.Second)}, "edge=ok tunnel=run cert=wait",
-			map[string]string{"edge": "answered in 38 ms, probed from home", "tunnel": "waiting for the home gateway’s status"}},
-		{"edge answers, gateway reports no handshake", watchInput{HasPro: true, Probe: noTunnel, HasGW: true, GW: monitor.GatewaySample{Written: now, WG0Up: true},
+			map[string]string{"edge": "answered in 38 ms, probed from home", "tunnel": "waiting for the first probe through the tunnel"}},
+		{"edge answers, the tunnel doesn't", watchInput{HasPro: true, Probe: noTunnel, HasGW: true, GW: monitor.GatewaySample{At: now, Status: monitor.TunnelDown},
 			EdgeSince: now.Add(-20 * time.Second)}, "edge=ok tunnel=run cert=wait", map[string]string{"tunnel": "waiting for the first handshake"}},
-		{"no handshake for long", watchInput{HasPro: true, Probe: noTunnel, HasGW: true, GW: monitor.GatewaySample{Written: now, WG0Up: true},
+		{"no handshake for long", watchInput{HasPro: true, Probe: noTunnel, HasGW: true, GW: monitor.GatewaySample{At: now, Status: monitor.TunnelDown},
 			EdgeSince: now.Add(-3 * time.Minute)}, "edge=ok tunnel=fail cert=wait", map[string]string{"tunnel": "no handshake 3 min after the edge started answering"}},
-		{"an old handshake", watchInput{HasPro: true, Probe: noTunnel, HasGW: true,
-			GW: monitor.GatewaySample{Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 10 * time.Minute}, EdgeSince: now.Add(-20 * time.Second)},
+		{"no tunnel interface at home", watchInput{HasPro: true, Probe: noTunnel, HasGW: true,
+			GW: monitor.GatewaySample{At: now, Status: monitor.TunnelNoInterface}, EdgeSince: now.Add(-20 * time.Second)},
 			"edge=ok tunnel=run cert=wait", nil},
 		{"tunnel up", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, EdgeSince: now.Add(-time.Minute), TunnelSince: now.Add(-10 * time.Second)},
-			"edge=ok tunnel=ok cert=run", map[string]string{"tunnel": "handshake 4 s ago, read from the home gateway", "cert": "the first visit: Caddy is getting one"}},
+			"edge=ok tunnel=ok cert=run", map[string]string{"tunnel": "the edge answered through the tunnel 4 s ago", "cert": "the first visit: Caddy is getting one"}},
 		{"all done", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up}, "edge=ok tunnel=ok cert=ok",
 			map[string]string{"cert": "issued by Let’s Encrypt, expires in 60 days"}},
 		{"all done, self-signed", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up, Cfg: &config.Config{EdgeAddress: wizAddr, HTTPSPort: 443, EdgeDir: "x", TLSCA: config.CAInternal}},
@@ -376,9 +376,9 @@ func TestWizardWatchesFromTheStore(t *testing.T) {
 	if !strings.Contains(html, "answered in 40 ms, probed from home") || strings.Contains(html, "Open the dashboard") {
 		t.Errorf("edge step:\n%s", html)
 	}
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
 	html = w.page("?step=install&how=manual")
-	if !strings.Contains(html, "handshake 3 s ago") || strings.Contains(html, "Open the dashboard") {
+	if !strings.Contains(html, "the edge answered through the tunnel 0 s ago") || strings.Contains(html, "Open the dashboard") {
 		t.Errorf("tunnel step:\n%s", html)
 	}
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
@@ -418,13 +418,13 @@ func TestWizardTunnelProblemOffersToKeepWatching(t *testing.T) {
 	now := w.s.now()
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Connect: 40 * time.Millisecond,
 		Finding: &project.Finding{Hop: project.HopTunnel, Status: project.StatusFail}})
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelDown})
 	w.page("?step=install&how=manual") // the edge is seen answering
 	w.advance(3 * time.Minute)
 	now = w.s.now()
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Connect: 40 * time.Millisecond,
 		Finding: &project.Finding{Hop: project.HopTunnel, Status: project.StatusFail}})
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelDown})
 	html := w.page("?step=install&how=manual")
 	for _, want := range []string{"Home hasn’t connected to the edge", "51820/udp", "Keep watching", "Skip for now"} {
 		if !strings.Contains(html, want) {
@@ -544,7 +544,7 @@ func TestWizardClosesWhenTheChecklistIsDone(t *testing.T) {
 	now := w.s.now()
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
 		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
 	w.page("?step=install&how=manual") // starts the watch
 	deadline := time.Now().Add(5 * time.Second)
 	for w.s.wizardMarked() {
@@ -567,7 +567,7 @@ func TestWizardStaysOpenOnSamplesFromBeforeGenerate(t *testing.T) {
 	now := w.s.now()
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
 		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
 	wz := w.s.wizard()
 	wz.mu.Lock()
 	wz.genEnd = now.Add(time.Second) // Generate finished after those samples
@@ -629,7 +629,7 @@ func TestWizardSettleNeedsSamplesAfterGenerate(t *testing.T) {
 	now := w.s.now()
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
 		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 3 * time.Second})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
 	bundle, err := w.s.readEdgeFiles()
 	if err != nil {
 		t.Fatal(err)

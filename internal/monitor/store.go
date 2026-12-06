@@ -8,8 +8,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // Limits that keep a hostile or buggy source from growing the store.
@@ -225,26 +223,10 @@ func (s *HistoryStore) AddProbe(smp ProbeSample) {
 	s.Notify(ChangeProbe)
 }
 
-// tunnelUp is the tunnel hop's state for one reading: the interface is up,
-// the file is fresh and the handshake, aged to now, is recent.
-func tunnelUp(g GatewaySample) bool {
-	if g.Stale || !g.WG0Up || !g.HasHandshake {
-		return false
-	}
-	return handshakeAgeNow(g) <= project.MaxHandshakeAge
-}
-
-func handshakeAgeNow(g GatewaySample) time.Duration {
-	age := g.HandshakeAge
-	if !g.Written.IsZero() && g.At.After(g.Written) {
-		age += g.At.Sub(g.Written)
-	}
-	return age
-}
-
-// AddGateway keeps g as the latest and adds it to the tunnel series. A stale
-// reading counts as the tunnel not being up, and adds no handshake age or
-// byte counts.
+// AddGateway keeps g as the latest and adds it to the tunnel series: a
+// round whose tunnel isn't up (GatewaySample.TunnelUp) counts against it.
+// CM2: the probes carry no handshake age or byte counts, so those series
+// only hold history from before plan C.
 func (s *HistoryStore) AddGateway(g GatewaySample) {
 	now := s.clock.Now()
 	g.Agents = slices.Clone(g.Agents)
@@ -252,38 +234,11 @@ func (s *HistoryStore) AddGateway(g GatewaySample) {
 	s.pruneLocked(now, false)
 	s.latestGateway = &g
 	if !s.tooFuture(now, g.At) {
-		var rx, tx uint64
-		haveDelta := false
-		if !g.Stale {
-			if s.haveCtrs {
-				// A decrease means the interface was recreated and the
-				// counters restarted: what is there now is all new.
-				rx, tx = g.RxBytes, g.TxBytes
-				if g.RxBytes >= s.lastRx {
-					rx = g.RxBytes - s.lastRx
-				}
-				if g.TxBytes >= s.lastTx {
-					tx = g.TxBytes - s.lastTx
-				}
-				haveDelta = true
-			}
-			s.lastRx, s.lastTx, s.haveCtrs = g.RxBytes, g.TxBytes, true
-		}
-		up := tunnelUp(g)
-		age := float32(handshakeAgeNow(g).Seconds())
+		up := g.TunnelUp()
 		update(s, now, &s.gateway, g.At, func(sl *gatewaySlot) {
 			inc16(&sl.N)
 			if up {
 				inc16(&sl.Up)
-			}
-			if g.HasHandshake && !g.Stale {
-				inc16(&sl.AgeN)
-				sl.MaxAge = max(sl.MaxAge, age)
-			}
-			if haveDelta {
-				inc16(&sl.DN)
-				sl.Rx += rx
-				sl.Tx += tx
 			}
 		})
 	}

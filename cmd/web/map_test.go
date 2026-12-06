@@ -31,7 +31,8 @@ func TestMapPartialScenarios(t *testing.T) {
 	now := time.Date(2026, 11, 25, 14, 30, 20, 0, time.UTC)
 	want := map[string][]string{
 		"healthy": {
-			`class="link s-ok status-good"`, "41 ms round trip", "handshake", `data-stale-after="35"`,
+			`class="link s-ok status-good"`, "41 ms round trip", `<span class="val">up <span class="age"`, // CM2: the tunnel link reads the 45899 probe, not a handshake
+			`data-stale-after="30"`,
 			"Running · up 6 d 4 h", `href="/hostnames/docs.example.com"`, "gateway:45876",
 		},
 		"tunnel-down": {
@@ -93,7 +94,7 @@ func TestMapPartialGreysStaleNumbers(t *testing.T) {
 		`<span class="val stale">38 ms round trip <span class="age stale"`,
 		`class="link s-unknown status-none"`,
 		"No recent samples",
-		"status file was last written",
+		"the tunnel was last probed", // CM2
 	} {
 		if !strings.Contains(html, w) {
 			t.Errorf("no %q in\n%s", w, html)

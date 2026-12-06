@@ -319,7 +319,7 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		if g, ok := o.s.store.LatestGateway(); ok && g.Written.After(since) {
+		if g, ok := o.s.store.LatestGateway(); ok && g.At.After(since) { // CM2: a probe round since the write
 			p.Emit(project.Event{Kind: project.EventLog, Step: step, Text: "The home gateway has reported since the write."})
 			return
 		}

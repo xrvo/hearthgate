@@ -95,15 +95,15 @@ type MapState struct {
 	// Caption says where the map's states come from, or that they are old.
 	Caption string
 	// Waiting is set when no source has recorded anything yet; Stalled when
-	// some have, but no probe and no status file reading is fresh (the
+	// some have, but no probe of a hostname or of the tunnel is fresh (the
 	// sampler has stopped).
 	Waiting, Stalled bool
 
 	Visitors MapNode // where the public path starts: nothing measured, always off
 	EdgeLink MapLink // visitors → edge: the public HTTPS port
 	Edge     MapNode // the VPS: containers (SSH) or the probe's view of it
-	Tunnel   MapLink // edge ↔ home: WireGuard, from the gateway's status file
-	Home     MapNode // the home gateway: firewall and certificates
+	Tunnel   MapLink // edge ↔ home: WireGuard, from Hearthgate's probe of gateway:45899
+	Home     MapNode // the home gateway: certificates
 	AppLink  MapLink // home → apps
 	Apps     []MapApp
 	// AgentLink is home pulling from the agents on the edge; Agents are
@@ -259,7 +259,7 @@ func (b *mapBuilder) build() MapState {
 		b.probes = append(b.probes, hostProbe{pub: p, s: s, ok: ok, fresh: ok && !Stale(s.At, b.now, b.probeEvery)})
 	}
 	b.gw, b.gwOK = b.r.LatestGateway()
-	b.gwFresh = b.gwOK && !b.gw.Stale && !Stale(b.gw.Written, b.now, b.gwEvery)
+	b.gwFresh = b.gwOK && !Stale(b.gw.At, b.now, b.gwEvery)
 	if b.cfg.SSH != "" {
 		b.edge, b.edgeOK = b.r.LatestEdge()
 	}
@@ -277,8 +277,7 @@ func (b *mapBuilder) build() MapState {
 	b.markFirst(&m)
 
 	// The edge poll runs every few minutes at most, so it alone can't tell
-	// a stalled sampler from a running one: the probes and the status file
-	// decide.
+	// a stalled sampler from a running one: the probes decide.
 	anyData, anyFresh := b.gwOK || b.edgeOK, b.gwFresh
 	for _, p := range b.probes {
 		anyData, anyFresh = anyData || p.ok, anyFresh || p.fresh
@@ -484,67 +483,64 @@ func (b *mapBuilder) edgeNode(link MapLink) MapNode {
 	return n
 }
 
-// tunnel is WireGuard between the edge and home, from the status file.
+// tunnel is WireGuard between the edge and home, from Hearthgate's probe of
+// gateway:45899 (CM2). CR1 words the messages.
 func (b *mapBuilder) tunnel() MapLink {
 	l := MapLink{Label: "WireGuard"}
 	if !b.gwOK {
-		l.State, l.Value = MapUnknown, MapValue{Text: "no status from the gateway yet"}
+		l.State, l.Value = MapUnknown, MapValue{Text: "not probed yet"}
 		return l
 	}
 	g := b.gw
-	staleAt := g.Written.Add(StaleAfter * b.gwEvery)
-	handshakeAt := g.Written.Add(-g.HandshakeAge)
-	var why string
-	switch {
-	case !g.WG0Up:
-		l.State, why = MapBad, "wg0 is down at home"
-		l.Value = b.valueSince("wg0 down", g.Written, staleAt)
-	case !g.HasHandshake:
-		l.State, why = MapBad, "home has never completed a handshake with the edge"
-		l.Value = b.valueSince("never connected", g.Written, staleAt)
-	case b.now.Sub(handshakeAt) > project.MaxHandshakeAge:
-		l.State = MapBad
-		why = "the last handshake was " + spanText(b.now.Sub(handshakeAt)) + " ago"
-		l.Value = b.valueSince("last handshake", handshakeAt, staleAt)
+	value := func(text string) MapValue { return b.value(text, g.At, b.gwEvery) }
+	var problem *mapProblem
+	switch g.Status {
+	case TunnelUp:
+		l.State, l.Value = MapOK, value("up")
+	case TunnelOldFiles:
+		l.State, l.Value = MapWarn, value("up, older edge files")
+		problem = &mapProblem{state: MapWarn, hop: project.HopEdge,
+			msg:  "the edge answers through the tunnel, but not with the files Hearthgate last generated",
+			hint: "copy or install the edge files the Edge page shows"}
+	case TunnelDown, TunnelNoInterface:
+		l.State, l.Value = MapBad, value("down")
+		hint := ""
+		if h := project.TunnelHints(b.cfg); len(h) > 0 {
+			hint = h[0]
+		}
+		if g.Status == TunnelNoInterface {
+			l.Value = value("no tunnel interface at home")
+			hint = "check home WireGuard's log, then restart it: docker compose restart wireguard"
+		}
+		problem = &mapProblem{state: MapBad, hop: project.HopTunnel,
+			msg: "the tunnel between the edge and home is down: " + TunnelWhy(g.Status), hint: hint}
 	default:
-		l.State = MapOK
-		l.Value = b.valueSince("handshake", handshakeAt, staleAt)
+		l.State, l.Value = MapUnknown, value("can't probe")
+		problem = &mapProblem{state: MapWarn, hop: project.HopTunnel,
+			msg:  "Hearthgate can't probe " + config.GatewayAlias + ", so the tunnel's state is unknown",
+			hint: "check that home WireGuard is running: docker compose ps"}
 	}
 	if !b.gwFresh {
 		l.State = MapUnknown
 		l.Value.Stale = true
 		b.problems = append(b.problems, mapProblem{state: MapWarn, hop: project.HopTunnel,
-			msg:  "the gateway's status file was last written " + spanText(b.now.Sub(g.Written)) + " ago, so the tunnel's state is unknown",
-			hint: "check that the gateway container is running: docker compose ps"})
+			msg:  "the tunnel was last probed " + spanText(b.now.Sub(g.At)) + " ago, so its state is unknown",
+			hint: "check that Hearthgate's monitoring runs: docker compose logs hearthgate"})
 		return l
 	}
-	if l.State == MapBad {
-		hint := ""
-		if h := project.TunnelHints(b.cfg); len(h) > 0 {
-			hint = h[0]
-		}
-		b.problems = append(b.problems, mapProblem{state: MapBad, hop: project.HopTunnel,
-			msg: "the tunnel between the edge and home is down: " + why, hint: hint})
+	if problem != nil {
+		b.problems = append(b.problems, *problem)
 	}
 	return l
 }
 
-// home is the gateway: its firewall and the certificates Caddy serves.
+// home is the gateway: the certificates Caddy serves. CM2: nothing at home
+// reports its firewall any more.
 func (b *mapBuilder) home() MapNode {
 	n := MapNode{Title: "Home gateway"}
-	fw := MapChip{State: MapUnknown, Label: "firewall"}
 	if b.gwOK {
-		n.Value = b.valueSince("status", b.gw.Written, b.gw.Written.Add(StaleAfter*b.gwEvery))
-		if b.gwFresh {
-			if b.gw.FirewallLoaded {
-				fw.State = MapOK
-			} else {
-				fw = MapChip{State: MapBad, Label: "firewall not loaded"}
-				b.problems = append(b.problems, mapProblem{state: MapWarn, hop: project.HopGateway,
-					msg:  "the gateway's default-deny firewall is not loaded",
-					hint: "restart the home stack: docker compose up -d"})
-			}
-		} else {
+		n.Value = b.value("probed", b.gw.At, b.gwEvery)
+		if !b.gwFresh {
 			n.Value.Stale = true
 		}
 	}
@@ -580,7 +576,7 @@ func (b *mapBuilder) home() MapNode {
 	case fresh > 0:
 		cert = MapChip{State: MapUnknown, Label: "no certificate seen"}
 	}
-	n.Chips = []MapChip{fw, cert}
+	n.Chips = []MapChip{cert}
 
 	gwState := MapUnknown
 	switch {
@@ -589,11 +585,11 @@ func (b *mapBuilder) home() MapNode {
 	case b.gwFresh:
 		gwState, n.Line = MapOK, "Caddy ends TLS here"
 	case b.gwOK:
-		n.Line = "Status file is old"
+		n.Line = "Last probe is old"
 	default:
-		n.Line = "No status yet"
+		n.Line = "Not probed yet"
 	}
-	n.State = worst(gwState, fw.State, cert.State)
+	n.State = worst(gwState, cert.State)
 	return n
 }
 
@@ -656,50 +652,65 @@ func (b *mapBuilder) appLink() MapLink {
 	return MapLink{State: MapUnknown}
 }
 
-// agents matches the gateway's port probes to the configured agents.
+// agents matches the probes of the agents' ports to the configured agents
+// (CM2).
 func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 	l := MapLink{Label: "home pulls"}
 	if len(b.cfg.Agents) == 0 {
 		l.State, l.Value = MapOff, MapValue{Text: "no agents yet"}
 		return nil, l
 	}
-	open := map[int]bool{}
-	seen := map[int]bool{}
+	probes := map[int]AgentPort{}
 	at := time.Time{}
 	if b.gwOK {
 		at = b.gw.AgentsAt
 		for _, p := range b.gw.Agents {
-			seen[p.Port], open[p.Port] = true, p.Open
+			probes[p.Port] = p
 		}
 	}
-	fresh := b.gwFresh && !at.IsZero() && !Stale(at, b.now, AgentProbeInterval)
 	var out []MapAgent
 	var states []MapStatus
-	answering, closed := 0, 0
+	answering, failing := 0, 0
 	for _, ag := range b.cfg.Agents {
 		a := MapAgent{Name: ag.Name, Target: ag.Target.String(), Port: ag.Listen}
+		p, seen := probes[ag.Listen]
+		fresh := b.gwFresh && seen && !Stale(p.At, b.now, AgentProbeInterval)
+		var problem string
 		switch {
-		case at.IsZero() || !seen[ag.Listen]:
+		case !seen || p.Status == AgentUnknown:
 			a.State, a.Value = MapUnknown, MapValue{Text: "not probed yet"}
-		case open[ag.Listen]:
-			a.State, a.Value = MapOK, b.value("answering", at, AgentProbeInterval)
+			if seen && !p.At.IsZero() {
+				a.Value = b.value("can't probe", p.At, AgentProbeInterval)
+			}
+		case p.Status == AgentUp:
+			a.State, a.Value = MapOK, b.value("answering", p.At, AgentProbeInterval)
 			answering++
-		default:
-			a.State, a.Value = MapBad, b.value("not answering", at, AgentProbeInterval)
-			closed++
+		case p.Status == AgentNoTunnel:
+			a.State, a.Value = MapUnknown, b.value("no tunnel", p.At, AgentProbeInterval)
+		case p.Status == AgentNotOnEdge:
+			a.State, a.Value = MapWarn, b.value("not on the edge", p.At, AgentProbeInterval)
+			failing++
+			problem = fmt.Sprintf("edge nginx has no server for agent %s on port %d", ag.Name, ag.Listen)
+		default: // AgentDown
+			a.State, a.Value = MapBad, b.value("not answering", p.At, AgentProbeInterval)
+			failing++
+			problem = fmt.Sprintf("agent %s does not answer from home on port %d", ag.Name, ag.Listen)
 		}
-		if !fresh && a.State != MapUnknown {
+		if !fresh && a.Value.HasAge() {
 			a.State = MapUnknown
 			a.Value.Stale = true
 		}
-		if fresh && a.State == MapBad {
-			b.problems = append(b.problems, mapProblem{state: MapWarn, hop: project.HopNone,
-				msg:  fmt.Sprintf("agent %s does not answer from home on port %d", ag.Name, ag.Listen),
-				hint: fmt.Sprintf("check that %s is running on the edge, next to the edge stack", a.Target)})
+		if fresh && problem != "" {
+			hint := fmt.Sprintf("check that %s is running on the edge, next to the edge stack", a.Target)
+			if p.Status == AgentNotOnEdge {
+				hint = "copy or install the edge files the Edge page shows"
+			}
+			b.problems = append(b.problems, mapProblem{state: MapWarn, hop: project.HopNone, msg: problem, hint: hint})
 		}
 		states = append(states, a.State)
 		out = append(out, a)
 	}
+	fresh := b.gwFresh && !at.IsZero() && !Stale(at, b.now, AgentProbeInterval)
 	l.State = worst(states...)
 	switch {
 	case l.State == MapUnknown:
@@ -707,8 +718,8 @@ func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 		if !at.IsZero() {
 			l.Value = b.value("probed", at, AgentProbeInterval)
 		}
-	case closed > 0:
-		l.Value = b.value(fmt.Sprintf("%d not answering", closed), at, AgentProbeInterval)
+	case failing > 0:
+		l.Value = b.value(fmt.Sprintf("%d not answering", failing), at, AgentProbeInterval)
 	default:
 		l.Value = b.value(plural(answering, "agent")+" answering", at, AgentProbeInterval)
 	}

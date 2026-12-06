@@ -224,7 +224,7 @@ func SaveSettings(root *os.Root, s Settings) error {
 const EdgeAskedCadence = 15 * time.Minute
 
 // Cadence returns how often src runs under s: the probe and the edge poll
-// as set, the status file every GatewayStatusInterval. An edge poll that runs
+// as set, the probes through home WireGuard every GatewayStatusInterval. An edge poll that runs
 // only when asked counts as EdgeAskedCadence. An unknown src is 0.
 func (s Settings) Cadence(src Source) time.Duration {
 	switch src {

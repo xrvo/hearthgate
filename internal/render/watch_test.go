@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/keys"
-	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
 )
@@ -418,17 +416,8 @@ func TestWatcherStatusFile(t *testing.T) {
 		t.Errorf("time %d not within the run (%d..%d)", w, start, now)
 	}
 
-	got, err := monitor.ParseGatewayStatus(data, time.Unix(int64(w), 0), []int{18080, 45876})
-	if err != nil {
-		t.Fatalf("the parser rejects the status file: %v\n%s", err, s)
-	}
-	if !got.WG0Up || !got.FirewallLoaded || !got.HasHandshake || got.HandshakeAge != time.Duration(w-1795582990)*time.Second ||
-		got.RxBytes != 364 || got.TxBytes != 692 || got.AgentsAt.IsZero() {
-		t.Errorf("parsed %+v from:\n%s", got, s)
-	}
-	if !slices.Equal(got.Agents, []monitor.AgentPort{{Port: 18080, Open: true}, {Port: 45876, Open: false}}) {
-		t.Errorf("agents %+v from:\n%s", got.Agents, s)
-	}
+	// CM2: the UI no longer reads the status file (it probes from mgmt), so
+	// there is no parser to check it against.
 	wantCalls(t, r.calls(), "nc -z -w 3 10.210.0.1 18080", "nc -z -w 3 10.210.0.1 45876")
 }
 
@@ -446,9 +435,6 @@ func TestWatcherStatusWithoutAgentsOrTunnel(t *testing.T) {
 	}
 	if !strings.Contains(log, "the firewall did not load; kept the old rules and tunnel") {
 		t.Errorf("log:\n%s", log)
-	}
-	if _, err := monitor.ParseGatewayStatus(data, time.Unix(start, 0), nil); err != nil {
-		t.Errorf("the parser rejects it: %v", err)
 	}
 }
 

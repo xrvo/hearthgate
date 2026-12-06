@@ -72,8 +72,8 @@ func TestMapHealthy(t *testing.T) {
 	if m.EdgeLink.Value.Text != "41 ms round trip" {
 		t.Errorf("edge link %q (median TLS of 38, 41, 44 ms)", m.EdgeLink.Value.Text)
 	}
-	if v := m.Tunnel.Value; v.Text != "handshake" || v.Age != "9 s ago" || v.Stale || v.StaleAfterAttr() != 35 {
-		// handshake 4 s + 5 s before now; stale 30 s after the file was written, 35 s after the handshake.
+	if v := m.Tunnel.Value; v.Text != "up" || v.Age != "3 s ago" || v.Stale || v.StaleAfterAttr() != 30 {
+		// probed 3 s before now; stale three 10 s probes later.
 		t.Errorf("tunnel value %+v (stale after %d)", v, v.StaleAfterAttr())
 	}
 	if m.Visitors.State != monitor.MapOff || m.Visitors.Value.Text != "" {
@@ -82,7 +82,7 @@ func TestMapHealthy(t *testing.T) {
 	if m.Edge.Line != "Running · up 6 d 4 h" || len(m.Edge.Chips) != 2 {
 		t.Errorf("edge %+v", m.Edge)
 	}
-	if got := m.Home.Chips; len(got) != 2 || got[0].State != monitor.MapOK || got[1].Label != "3 certificates" {
+	if got := m.Home.Chips; len(got) != 1 || got[0].State != monitor.MapOK || got[0].Label != "3 certificates" {
 		t.Errorf("home chips %+v", got)
 	}
 	if len(m.Agents) != 1 || m.Agents[0].State != monitor.MapOK || m.Agents[0].Port != 45876 {
@@ -105,16 +105,16 @@ func TestMapScenarios(t *testing.T) {
 		{
 			name: "tunnel-down", broken: project.HopTunnel, hint: project.TunnelHints(cfg)[0], firstNode: "tunnel",
 			check: func(t *testing.T, m monitor.MapState) {
-				if m.Tunnel.State != monitor.MapBad || m.Tunnel.Value.Text != "last handshake" || m.Tunnel.Value.Age != "4 min ago" {
+				if m.Tunnel.State != monitor.MapBad || m.Tunnel.Value.Text != "down" || m.Tunnel.Value.Age != "3 s ago" {
 					t.Errorf("tunnel %+v", m.Tunnel)
 				}
-				if !strings.Contains(m.Broken.Message, "4 min 16 s ago") {
+				if !strings.Contains(m.Broken.Message, "probe of gateway:45899 got no answer") {
 					t.Errorf("message %q", m.Broken.Message)
 				}
 				if a := app(t, m, "photos.example.com"); a.State != monitor.MapBad || a.Value.Text != "tunnel down" || a.First {
 					t.Errorf("photos %+v", a)
 				}
-				if m.AppLink.State != monitor.MapOff || m.AgentLink.State != monitor.MapBad {
+				if m.AppLink.State != monitor.MapOff || m.AgentLink.State != monitor.MapUnknown || m.Agents[0].Value.Text != "no tunnel" {
 					t.Errorf("app link %s, agent link %s", m.AppLink.State, m.AgentLink.State)
 				}
 				if m.Edge.State != monitor.MapOK {
@@ -156,7 +156,7 @@ func TestMapScenarios(t *testing.T) {
 				if a := app(t, m, "vault.example.com"); a.State != monitor.MapWarn || a.Value.Text != "certificate not renewing" {
 					t.Errorf("vault %+v", a)
 				}
-				if c := m.Home.Chips[1]; c.State != monitor.MapWarn || c.Label != "1 certificate not renewing" || m.Home.State != monitor.MapWarn {
+				if c := m.Home.Chips[0]; c.State != monitor.MapWarn || c.Label != "1 certificate not renewing" || m.Home.State != monitor.MapWarn {
 					t.Errorf("home %+v", m.Home)
 				}
 			},
@@ -231,7 +231,7 @@ func TestMapStale(t *testing.T) {
 	if !m.Stalled || m.Broken != nil || !strings.Contains(m.Caption, "old") {
 		t.Errorf("stalled %v broken %+v caption %q", m.Stalled, m.Broken, m.Caption)
 	}
-	if m.Warning == nil || m.Warning.Hop != project.HopTunnel || !strings.Contains(m.Warning.Message, "status file") {
+	if m.Warning == nil || m.Warning.Hop != project.HopTunnel || !strings.Contains(m.Warning.Message, "last probed") {
 		t.Errorf("warning %+v", m.Warning)
 	}
 	check := func(name string, s monitor.MapStatus, v monitor.MapValue) {
@@ -267,9 +267,9 @@ func TestMapStale(t *testing.T) {
 	if m.Tunnel.State != monitor.MapOK || m.Tunnel.Value.Stale {
 		t.Errorf("tunnel at +25 s: %+v", m.Tunnel)
 	}
-	m = scenarioMap(t, "healthy", mapNow.Add(27*time.Second))
+	m = scenarioMap(t, "healthy", mapNow.Add(28*time.Second))
 	if m.Tunnel.State != monitor.MapUnknown || !m.Tunnel.Value.Stale {
-		t.Errorf("tunnel at +27 s (file written 31 s ago): %+v", m.Tunnel)
+		t.Errorf("tunnel at +28 s (probed 31 s ago): %+v", m.Tunnel)
 	}
 }
 

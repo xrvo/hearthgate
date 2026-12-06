@@ -35,7 +35,6 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
-	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
@@ -305,7 +304,7 @@ func addedPorts(re *regexp.Regexp, was, now []byte) ([]int, bool) {
 // freshGateway returns the latest gateway sample when it is current.
 func (m *edgeMarker) freshGateway(set monitor.Settings, now time.Time) (monitor.GatewaySample, bool) {
 	g, ok := m.s.store.LatestGateway()
-	if !ok || g.Stale || set.Stale(monitor.SourceGateway, g.At, now) {
+	if !ok || set.Stale(monitor.SourceGateway, g.At, now) {
 		return g, false
 	}
 	return g, true
@@ -316,12 +315,10 @@ func (m *edgeMarker) byHandshake(bundle render.Files, waiting []string, set moni
 	if !slices.Contains(waiting, pathWG) || !known || !onlyKeysChanged(was, redactKeys(bundle[pathWG].Content)) {
 		return nil
 	}
+	// CM2: a probe through the tunnel that got an answer after the change
+	// stands for a handshake with the new keys.
 	g, ok := m.freshGateway(set, now)
-	if !ok || !g.WG0Up || !g.HasHandshake {
-		return nil
-	}
-	age := g.HandshakeAge + now.Sub(g.Written)
-	if age > project.MaxHandshakeAge || !g.Written.Add(-g.HandshakeAge).After(m.changedAt(pathWG, now)) {
+	if !ok || !g.TunnelUp() || !g.At.After(m.changedAt(pathWG, now)) {
 		return nil
 	}
 	return []string{pathWG}
@@ -352,7 +349,7 @@ func (m *edgeMarker) byPort(bundle render.Files, waiting []string, set monitor.S
 
 func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.Settings, now time.Time) []string {
 	g, ok := m.freshGateway(set, now)
-	if !ok || !g.WG0Up || monitor.Stale(g.AgentsAt, now, monitor.AgentProbeInterval) {
+	if !ok || !g.TunnelUp() || monitor.Stale(g.AgentsAt, now, monitor.AgentProbeInterval) { // CM2
 		return nil
 	}
 	var out []string
@@ -370,7 +367,7 @@ func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.
 		}
 		answering := true
 		for _, port := range added {
-			if !slices.ContainsFunc(g.Agents, func(a monitor.AgentPort) bool { return a.Port == port && a.Open }) {
+			if !slices.ContainsFunc(g.Agents, func(a monitor.AgentPort) bool { return a.Port == port && a.Status == monitor.AgentUp }) {
 				answering = false
 			}
 		}

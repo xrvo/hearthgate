@@ -11,9 +11,8 @@
 //   - Events (B7), Settings and Control (the sampler, as the UI sees it);
 //   - OpLock, the one operation lock shared by the UI's operations and the
 //     edge poll;
-//   - the file format read from the home stack: the gateway's status file
-//     (B3). The prose spec is spikes/formats.md in the plan folder; the
-//     constants here are the same spec in Go.
+//   - the probes of the path through home WireGuard (CM2, pathprobe.go and
+//     pathloop.go). The prose spec is spikes/formats.md in the plan folder.
 //
 // Every source has a fake in internal/monitor/fake for tests.
 //
@@ -36,12 +35,11 @@ import (
 // Cadences and limits shared by the sampler (M7), the home-stack writers (H1,
 // H2) and whatever shows freshness (V2, the pages).
 const (
-	// GatewayStatusInterval is how often the gateway's watcher rewrites the
-	// status file (H2), and how often the sampler reads it (M7).
-	GatewayStatusInterval = 10 * time.Second
-	// AgentProbeInterval is how often the gateway's watcher probes each agent
-	// port with `nc -z` (H2). Between probes it rewrites the last result.
-	AgentProbeInterval = 5 * time.Minute
+	// GatewayStatusInterval is how often the sampler probes gateway:45899
+	// (CM2): the tunnel status.
+	GatewayStatusInterval = PathTunnelInterval
+	// AgentProbeInterval is how often each agent's port is probed (CM2).
+	AgentProbeInterval = PathAgentInterval
 	// DNSCacheTTL is how long the probe reuses a DNS answer (M5).
 	DNSCacheTTL = 5 * time.Minute
 	// ProbeTimeout bounds each step of one probe (M5).
@@ -168,58 +166,40 @@ type ProbeSample struct {
 }
 
 // ---------------------------------------------------------------------------
-// GatewayStatus (B3): implemented by M3, read by M7 every GatewayStatusInterval.
+// GatewayStatus (CM2): implemented by PathProber, read by M7 every
+// GatewayStatusInterval.
 
-// GatewayStatus reads the gateway's status file (format: StatusFile*
-// constants below and spikes/formats.md). The file comes from a container the
-// edge can talk to, so the implementation treats it as hostile.
-// Implementations are safe for concurrent use.
+// GatewayStatus probes the path through home WireGuard from Hearthgate's
+// mgmt address, as a hub reaches its agents: gateway:45899 on every Read,
+// each agent's port every AgentProbeInterval. Implementations are safe for
+// concurrent use.
 type GatewayStatus interface {
-	// Read returns the current status. It returns an error, and no sample,
-	// when the file is missing, over StatusFileMaxSize, or invalid as the
-	// spec defines it. A valid but old file is a sample with Stale set.
+	// Read returns the latest probes. It returns an error, and no sample,
+	// only when ctx ends; a probe that couldn't run is a PathError in the
+	// sample.
 	Read(ctx context.Context) (GatewaySample, error)
 }
 
-// GatewaySample is the home gateway's view of the tunnel, read from the
-// status file. Produced by M3; recorded by M7; read through
-// Reader.LatestGateway (V2's map: the tunnel hop and the agents).
+// GatewaySample is one round of probes through home WireGuard. Produced by
+// PathProber; recorded by M7; read through Reader.LatestGateway (the map's
+// tunnel hop and agents, the Edge page's tiles).
 type GatewaySample struct {
-	At      time.Time // when the UI read the file, from the Clock
-	Written time.Time // the file's own `time`: when the gateway wrote it
-	// Stale is set when Written is more than StaleAfter ×
-	// GatewayStatusInterval before At: the watcher has stopped.
-	Stale bool
+	At     time.Time    // when the probe of gateway:45899 started, from the Clock
+	Tunnel PathProbe    // the probe of config.EdgeHashPort
+	Status TunnelStatus // Tunnel read against the hash of the edge files last rendered (ReadTunnel)
 
-	WG0Up          bool // wg0 exists and is up
-	FirewallLoaded bool // the default-deny INPUT policy is in place
-
-	// HasHandshake is false when the tunnel has never completed a
-	// handshake; HandshakeAge is then zero and means nothing.
-	HasHandshake bool
-	// HandshakeAge is Written minus the last handshake, never negative. The
-	// age now is HandshakeAge + (now - Written). The tunnel is up when WG0Up
-	// and the age now is at most project.MaxHandshakeAge.
-	HandshakeAge time.Duration
-
-	// RxBytes and TxBytes are wg0's cumulative counters for the edge peer.
-	// They restart from zero when the interface is recreated; the store
-	// treats a decrease as a reset, not a negative delta.
-	RxBytes uint64
-	TxBytes uint64
-
-	// AgentsAt is when the agent ports were last probed; zero when not yet,
-	// or when there are no agents.
+	// AgentsAt is the oldest of the agents' latest probes; zero when there
+	// are no agents.
 	AgentsAt time.Time
 	Agents   []AgentPort // sorted by Port; nil when there are no agents
 }
 
-// AgentPort is one agent's port, as probed from the gateway's namespace
-// through the tunnel (`nc -z <edge ip> <port>`). Agent names are not in the
-// status file; match Port against config.Agent.Listen.
+// AgentPort is one agent's port: its latest probe, and what it means read
+// with this sample's tunnel status (ReadAgent). Match Port against the
+// agent's port in the settings.
 type AgentPort struct {
-	Port int // 1–65535
-	Open bool
+	PathProbe
+	Status AgentStatus
 }
 
 // LatencyBuckets is the number of buckets in a latency histogram: powers of
@@ -326,7 +306,9 @@ const (
 
 	// The tunnel, read at home. Series.Hostname must be "".
 
-	MetricTunnelUp     Metric = "tunnel_up"     // ratio 0–1: gateway samples with the tunnel up (WG0Up, fresh handshake), over the step
+	MetricTunnelUp Metric = "tunnel_up" // ratio 0–1: gateway samples with the tunnel up (GatewaySample.TunnelUp), over the step
+	// CM2: nothing at home reports these any more; only history from before
+	// plan C has them.
 	MetricHandshakeAge Metric = "handshake_age" // seconds, the largest age seen in the step
 	MetricRx           Metric = "rx"            // bytes received through the tunnel in the step (resets handled)
 	MetricTx           Metric = "tx"            // bytes sent through the tunnel in the step
@@ -363,7 +345,7 @@ type Reader interface {
 	// LatestProbe returns the newest sample for hostname, false when there
 	// is none.
 	LatestProbe(hostname string) (ProbeSample, bool)
-	// LatestGateway returns the newest status file reading, false when there
+	// LatestGateway returns the newest probe round, false when there
 	// is none.
 	LatestGateway() (GatewaySample, bool)
 	// LatestEdge returns the newest edge poll, false when there is none.
@@ -633,7 +615,7 @@ type Source string
 
 const (
 	SourceProbe   Source = "probe"   // every published hostname
-	SourceGateway Source = "gateway" // the status file
+	SourceGateway Source = "gateway" // the probes through home WireGuard
 	SourceEdge    Source = "edge"    // the SSH poll; does nothing without edge.ssh
 )
 
@@ -708,46 +690,6 @@ func (l *OpLock) Unlock() {
 		panic("monitor: Unlock of an unlocked OpLock")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// The gateway's status file (B3). Written by H2's watcher, parsed by M3.
-// spikes/formats.md is the prose spec; these constants are the same spec.
-
-// StatusFilePath is the status file's path in both containers: the
-// gateway-status volume is mounted at its directory, read-write in the
-// gateway and read-only in the UI (H4).
-const StatusFilePath = "/run/hearthgate/status"
-
-// The status file's keys, in the order the watcher writes them. Each line is
-// "<key> <value>\n": one space, a value of ASCII digits only.
-const (
-	StatusFileKeyVersion    = "version"     // StatusFileVersion; always the first line
-	StatusFileKeyTime       = "time"        // Unix seconds when the file was written
-	StatusFileKeyWG0Up      = "wg0_up"      // 0 or 1
-	StatusFileKeyFirewall   = "firewall"    // 0 or 1: INPUT policy is DROP
-	StatusFileKeyHandshake  = "handshake"   // Unix seconds of the edge peer's latest handshake; 0 = never
-	StatusFileKeyRx         = "rx_bytes"    // bytes received from the edge peer since wg0 came up
-	StatusFileKeyTx         = "tx_bytes"    // bytes sent to the edge peer since wg0 came up
-	StatusFileKeyAgentsTime = "agents_time" // Unix seconds of the last agent port probe; 0 = not yet
-	// StatusFileAgentPrefix starts one line per agent port: "agent_51821 1"
-	// (open) or "agent_51821 0" (closed). The port is 1–65535 in decimal.
-	StatusFileAgentPrefix = "agent_"
-)
-
-// Limits a valid status file stays within. Anything outside them makes M3
-// reject the whole file.
-const (
-	StatusFileVersion = 1
-	StatusFileMaxSize = 8 << 10 // bytes; a larger file is not read at all
-	StatusFileMaxLine = 64      // bytes per line, newline excluded
-	// StatusFileMaxDigits bounds every value: at most 19 digits, and it must
-	// fit an int64 (rx/tx: a uint64 below 2^63).
-	StatusFileMaxDigits = 19
-	// StatusFileMaxSkew is how far in the future `time` may be against the
-	// UI's clock (same host, so only write and read timing) before the file
-	// is rejected.
-	StatusFileMaxSkew = 30 * time.Second
-)
 
 // ErrNoSSH is what EdgePoll.Poll returns, without running anything, when
 // edge.ssh is unset.

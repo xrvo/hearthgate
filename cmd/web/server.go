@@ -24,7 +24,9 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -667,4 +669,50 @@ func (s *server) appCSS(w http.ResponseWriter, r *http.Request) {
 func (s *server) appJS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Write(s.js)
+}
+
+// CM2: the UI sits on hearthgate-mgmt to probe the tunnel, so apps there
+// could reach its port directly. refuseMgmt closes, with a reset and before
+// TLS or HTTP, every connection that arrives on an address in
+// config.MgmtSubnet; LAN clients (hearthgate-lan, the published port) pass.
+func refuseMgmt(ln net.Listener) net.Listener {
+	return mgmtRefusingListener{ln, netip.MustParsePrefix(config.MgmtSubnet)}
+}
+
+type mgmtRefusingListener struct {
+	net.Listener
+	mgmt netip.Prefix
+}
+
+// Accept returns the next connection that didn't arrive on mgmt.
+func (l mgmtRefusingListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if !l.onMgmt(c.LocalAddr()) {
+			return c, nil
+		}
+		if tc, ok := c.(*net.TCPConn); ok {
+			tc.SetLinger(0) // reset, as a closed port would
+		}
+		c.Close()
+	}
+}
+
+// onMgmt reports whether a, a connection's local address, is in mgmt.
+func (l mgmtRefusingListener) onMgmt(a net.Addr) bool {
+	var ip netip.Addr
+	switch a := a.(type) {
+	case *net.TCPAddr:
+		ip, _ = netip.AddrFromSlice(a.IP)
+	default:
+		ap, err := netip.ParseAddrPort(a.String())
+		if err != nil {
+			return false
+		}
+		ip = ap.Addr()
+	}
+	return l.mgmt.Contains(ip.Unmap())
 }

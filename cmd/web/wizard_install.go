@@ -409,7 +409,7 @@ type watchInput struct {
 	Probe   monitor.ProbeSample
 	HasPro  bool // a fresh probe of Host
 	GW      monitor.GatewaySample
-	HasGW   bool // a fresh status file reading
+	HasGW   bool // a fresh probe through the tunnel
 
 	// EdgeSince and TunnelSince: when the edge was first seen answering and
 	// the tunnel first seen up; zero while they aren't.
@@ -426,14 +426,9 @@ func edgeAnswers(p monitor.ProbeSample) bool {
 	return f != nil && f.Hop != project.HopNone && f.Hop != project.HopDNS && f.Hop != project.HopEdge
 }
 
-// tunnelUp reports whether home has a handshake with the edge no older than
-// project.MaxHandshakeAge, as the gateway's status file says.
-func tunnelUp(g monitor.GatewaySample, now time.Time) bool {
-	if !g.WG0Up || !g.HasHandshake {
-		return false
-	}
-	return g.HandshakeAge+max(0, now.Sub(g.Written)) <= project.MaxHandshakeAge
-}
+// tunnelUp reports whether Hearthgate's probe of gateway:45899 got the edge's
+// answer through the tunnel (CM2).
+func tunnelUp(g monitor.GatewaySample) bool { return g.TunnelUp() }
 
 // certAnswers reports whether the probe saw the hostname answer with a
 // certificate.
@@ -492,11 +487,10 @@ func watchItems(in watchInput) []wizItem {
 	// 2. Home connects through the tunnel.
 	tun := wizItem{ID: "tunnel", Label: "Home connected through the tunnel", State: "run", Sub: "waiting for the first handshake"}
 	switch {
-	case in.HasGW && tunnelUp(in.GW, in.Now):
-		age := in.GW.HandshakeAge + max(0, in.Now.Sub(in.GW.Written))
-		tun.State, tun.Sub = "ok", "handshake "+span(age)+" ago, read from the home gateway"
+	case in.HasGW && tunnelUp(in.GW):
+		tun.State, tun.Sub = "ok", "the edge answered through the tunnel "+span(max(0, in.Now.Sub(in.GW.At)))+" ago"
 	case !in.HasGW:
-		tun.Sub = "waiting for the home gateway’s status"
+		tun.Sub = "waiting for the first probe through the tunnel"
 	case !in.EdgeSince.IsZero() && in.Now.Sub(in.EdgeSince) >= wizTunnelGrace:
 		tun.State, tun.Sub = "fail", "no handshake "+span(in.Now.Sub(in.EdgeSince))+" after the edge started answering"
 	}
@@ -560,12 +554,12 @@ func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
 		if p, ok := s.store.LatestProbe(in.Host); ok && !monitor.Stale(p.At, now, set.Cadence(monitor.SourceProbe)) {
 			in.Probe, in.HasPro = p, true
 		}
-		if g, ok := s.store.LatestGateway(); ok && !g.Stale && !monitor.Stale(g.Written, now, set.Cadence(monitor.SourceGateway)) {
+		if g, ok := s.store.LatestGateway(); ok && !monitor.Stale(g.At, now, set.Cadence(monitor.SourceGateway)) {
 			in.GW, in.HasGW = g, true
 		}
 	}
 	edgeOK := in.HasPro && edgeAnswers(in.Probe)
-	tunOK := in.HasGW && tunnelUp(in.GW, now)
+	tunOK := in.HasGW && tunnelUp(in.GW)
 
 	wz.mu.Lock()
 	if !edgeOK {
@@ -585,7 +579,7 @@ func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
 
 	items := watchItems(in)
 	out := wizWatch{Items: items, Host: in.Host}
-	out.Fresh = !genEnd.IsZero() && in.HasPro && in.HasGW && !in.Probe.At.Before(genEnd) && !in.GW.Written.Before(genEnd)
+	out.Fresh = !genEnd.IsZero() && in.HasPro && in.HasGW && !in.Probe.At.Before(genEnd) && !in.GW.At.Before(genEnd)
 	last := items[len(items)-3:] // edge, tunnel, certificate
 	out.Done = true
 	certWarn := false

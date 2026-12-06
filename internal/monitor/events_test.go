@@ -97,11 +97,12 @@ func TestEventsFlappingMakesNoStorm(t *testing.T) {
 		t.Fatalf("flapping made %d events: %s", len(ev), kinds(ev))
 	}
 
-	// Tunnel: alternating good and stale readings.
+	// Tunnel: alternating up and down probes.
 	for i := range 40 {
-		g := monitor.GatewaySample{At: t0.Add(time.Duration(i) * 15 * time.Second), WG0Up: true, HasHandshake: true}
-		g.Written = g.At
-		g.Stale = i%2 == 1 && i > 2
+		g := monitor.GatewaySample{At: t0.Add(time.Duration(i) * 15 * time.Second), Status: monitor.TunnelUp}
+		if i%2 == 1 && i > 2 {
+			g.Status = monitor.TunnelDown
+		}
 		d.Gateway(g)
 	}
 	if ev := allEvents(st); len(ev) != 0 {
@@ -125,7 +126,7 @@ func TestEventsResumeAvoidsRepeats(t *testing.T) {
 	})
 	feed(d, leCfg, false, false, false, true, true)
 	for i := range 3 {
-		d.Gateway(monitor.GatewaySample{At: t0.Add(time.Duration(i) * time.Minute), Stale: true})
+		d.Gateway(monitor.GatewaySample{At: t0.Add(time.Duration(i) * time.Minute), Status: monitor.TunnelDown})
 	}
 	if got := kinds(allEvents(st)); got != "[hostname.up]" {
 		t.Fatalf("events %s, want only hostname.up", got)
@@ -134,20 +135,19 @@ func TestEventsResumeAvoidsRepeats(t *testing.T) {
 
 func TestEventsTunnel(t *testing.T) {
 	d, st := newDetector()
-	gw := func(i int, age time.Duration) monitor.GatewaySample {
-		at := t0.Add(time.Duration(i) * 15 * time.Second)
-		return monitor.GatewaySample{At: at, Written: at, WG0Up: true, HasHandshake: true, HandshakeAge: age}
+	gw := func(i int, st monitor.TunnelStatus) monitor.GatewaySample {
+		return monitor.GatewaySample{At: t0.Add(time.Duration(i) * 15 * time.Second), Status: st}
 	}
-	ages := []time.Duration{0, 0, time.Hour, 0, time.Hour, time.Hour, time.Hour, 0, 0}
-	for i, a := range ages {
-		d.Gateway(gw(i, a))
+	up, old, down, none := monitor.TunnelUp, monitor.TunnelOldFiles, monitor.TunnelDown, monitor.TunnelNoInterface
+	for i, st := range []monitor.TunnelStatus{up, old, down, up, down, none, down, old, up} {
+		d.Gateway(gw(i, st))
 	}
 	ev := allEvents(st)
 	if got := kinds(ev); got != "[tunnel.down tunnel.up]" {
 		t.Fatalf("events %s", got)
 	}
-	if !ev[0].At.Equal(gw(4, 0).At) {
-		t.Errorf("tunnel.down at %v, want %v", ev[0].At, gw(4, 0).At)
+	if !ev[0].At.Equal(gw(4, down).At) {
+		t.Errorf("tunnel.down at %v, want %v", ev[0].At, gw(4, down).At)
 	}
 }
 
@@ -289,8 +289,8 @@ func TestEventsPersistWithStore(t *testing.T) {
 	s, _ := newStore(t, dir, clk)
 	d := monitor.NewEventDetector(s)
 	feed(d, leCfg, true, true, false, false)
-	d.Gateway(monitor.GatewaySample{At: t0, Stale: true})
-	d.Gateway(monitor.GatewaySample{At: t0.Add(time.Minute), Stale: true})
+	d.Gateway(monitor.GatewaySample{At: t0, Status: monitor.TunnelDown})
+	d.Gateway(monitor.GatewaySample{At: t0.Add(time.Minute), Status: monitor.TunnelDown})
 	want := s.Events(time.Time{}, t0.Add(2*time.Hour))
 	if got := kinds(want); got != "[tunnel.down hostname.down]" {
 		t.Fatalf("events %s", got)

@@ -26,8 +26,8 @@ const renewalJump = 24 * time.Hour
 //
 //   - hostname.down / hostname.up from ProbeSample.Up, with the failing hop
 //     and ctl check's message from the sample's Finding;
-//   - tunnel.down / tunnel.up from GatewaySample, read the way the store's
-//     tunnel series reads it (a stale file is a tunnel that isn't up);
+//   - tunnel.down / tunnel.up from GatewaySample.TunnelUp, as the store's
+//     tunnel series reads it;
 //   - certificate.renewed when a hostname's certificate expiry moves forward
 //     by more than renewalJump (not for tls.ca internal, whose short-lived
 //     certificates renew several times a day);
@@ -187,7 +187,7 @@ func (h *hostEvents) certEvents(cfg *config.Config, s ProbeSample) []Event {
 	return out
 }
 
-// Gateway feeds one reading of the gateway's status file.
+// Gateway feeds one round of probes through home WireGuard.
 func (d *EventDetector) Gateway(g GatewaySample) {
 	d.mu.Lock()
 	if g.At.Before(d.tunAt) {
@@ -195,7 +195,7 @@ func (d *EventDetector) Gateway(g GatewaySample) {
 		return
 	}
 	d.tunAt = g.At
-	up := tunnelUp(g)
+	up := g.TunnelUp()
 	var out []Event
 	if changed, initial, at := d.tunnel.feed(up, g.At, boolEq); changed && !(initial && up) {
 		kind := EventTunnelDown

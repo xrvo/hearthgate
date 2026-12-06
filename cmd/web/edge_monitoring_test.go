@@ -34,9 +34,7 @@ func (e *edgeHarness) fillHome(st *fake.Store) {
 	now := e.s.now()
 	st.AddProbe(monitor.ProbeSample{Hostname: "photos.example.net", At: now.Add(-20 * time.Second), Up: true,
 		Connect: 21 * time.Millisecond, TLS: 44 * time.Millisecond, Request: 60 * time.Millisecond, HTTPStatus: 200})
-	st.AddGateway(monitor.GatewaySample{At: now.Add(-4 * time.Second), Written: now.Add(-4 * time.Second),
-		WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: 31 * time.Second,
-		RxBytes: 5_000_000, TxBytes: 120_000_000})
+	st.AddGateway(monitor.GatewaySample{At: now.Add(-4 * time.Second), Status: monitor.TunnelUp})
 }
 
 func (e *edgeHarness) region(id string) string {
@@ -68,7 +66,7 @@ func TestEdgeMonitoringTilesWithoutSSH(t *testing.T) {
 		"What Hearthgate sees from home", "These need no SSH",
 		`data-live-view="edge"`, `id="edge-home" data-live`,
 		"Public HTTPS port", "Answering", "198.51.100.7:443 · 21 ms to connect, 44 ms round trip",
-		"Tunnel", "Connected", "handshake 35 s ago", "Transfer through the tunnel", "125 MB",
+		"Tunnel", "Connected", "the edge runs the files Hearthgate generated",
 		"Agents", "Add one on the Agents page", "Edge files",
 		`data-since="2026-03-01T11:59:40Z" data-stale-after="180"`,
 		`data-since="2026-03-01T11:59:56Z" data-stale-after="30"`,
@@ -92,7 +90,7 @@ func TestEdgeMonitoringTilesWithoutSSH(t *testing.T) {
 	// stop saying everything works.
 	e.advance(10 * time.Minute)
 	body = e.page("")
-	wantAll(t, "stale", body, `class="age stale"`, "No recent probe", "Status is old")
+	wantAll(t, "stale", body, `class="age stale"`, "No recent probe", "Last probe is old")
 	if strings.Contains(body, ">Answering<") || strings.Contains(body, ">Connected<") {
 		t.Errorf("stale samples read as working:\n%s", body)
 	}
@@ -101,7 +99,7 @@ func TestEdgeMonitoringTilesWithoutSSH(t *testing.T) {
 func TestEdgeMonitoringTilesWithoutSamples(t *testing.T) {
 	e, _ := newMonHarness(t, false)
 	body := e.page("")
-	wantAll(t, "empty", body, "Not probed yet", "No status yet", "Edge files")
+	wantAll(t, "empty", body, "Not probed yet", "Hearthgate probes the tunnel every 10 s", "Edge files")
 	if strings.Contains(body, "NaN") {
 		t.Error("NaN on the page")
 	}
@@ -111,9 +109,13 @@ func TestEdgeMonitoringTunnelProblems(t *testing.T) {
 	e, st := newMonHarness(t, false)
 	now := e.s.now()
 	st.AddProbe(monitor.ProbeSample{Hostname: "photos.example.net", At: now, Finding: &project.Finding{}})
-	st.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, HasHandshake: true, HandshakeAge: 10 * time.Minute})
+	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelDown})
 	body := e.page("")
-	wantAll(t, "down", body, "Not answering", "No recent handshake", "last one 10 minutes ago")
+	wantAll(t, "down", body, "Not answering", "Down", "probe of gateway:45899 got no answer")
+	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelNoInterface})
+	wantAll(t, "no interface", e.page(""), "home WireGuard has no tunnel interface")
+	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelOldFiles})
+	wantAll(t, "old files", e.page(""), "Connected", "the edge runs older files")
 }
 
 func TestEdgeMonitoringWithSSH(t *testing.T) {

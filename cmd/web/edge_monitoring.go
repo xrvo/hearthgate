@@ -210,60 +210,48 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 	port.Age = s.monAge(newest, st.Cadence(monitor.SourceProbe))
 	h.Tiles = append(h.Tiles, port)
 
-	// The tunnel and what crosses it, from the gateway's status file.
+	// CM2: the tunnel and the agents, from Hearthgate's probes on mgmt.
 	gw, haveGW := rd.LatestGateway()
-	gwFresh := haveGW && !gw.Stale && !monitor.Stale(gw.At, now, monitor.GatewayStatusInterval)
-	tun := monTile{Label: "Tunnel", Dot: "d-off", Src: "Reported by the home gateway every 10 s"}
-	xfer := monTile{Label: "Transfer through the tunnel", Dot: "d-off", Src: "Counted by the home gateway"}
+	gwFresh := haveGW && !monitor.Stale(gw.At, now, monitor.GatewayStatusInterval)
+	tun := monTile{Label: "Tunnel", Dot: "d-off", Src: "Probed from home every 10 s"}
 	switch {
 	case !haveGW:
-		tun.Value, tun.Sub = "No status yet", "The gateway writes its status every 10 s"
-		xfer.Value, xfer.Sub = "–", "no status yet"
+		tun.Value, tun.Sub = "Not probed yet", "Hearthgate probes the tunnel every 10 s"
 	case !gwFresh:
-		tun.Value, tun.Sub = "Status is old", "The gateway may have stopped writing it"
-		xfer.Value, xfer.Sub = "–", "the gateway’s status is old"
+		tun.Value, tun.Sub = "Last probe is old", "Hearthgate's monitoring may have stopped"
 	default:
-		hs := max(0, gw.HandshakeAge+now.Sub(gw.Written))
-		switch {
-		case !gw.WG0Up:
-			tun.Value, tun.Dot, tun.Sub = "Interface down", "d-bad", "wg0 isn’t up on the home gateway"
-		case !gw.HasHandshake:
-			tun.Value, tun.Dot, tun.Sub = "Never connected", "d-bad", "no handshake with "+cfg.Endpoint()+" yet"
-		case hs > project.MaxHandshakeAge:
-			tun.Value, tun.Dot, tun.Sub = "No recent handshake", "d-bad", "last one "+shortSpan(hs)+" ago · endpoint "+cfg.Endpoint()
+		switch gw.Status {
+		case monitor.TunnelUp:
+			tun.Value, tun.Dot, tun.Sub = "Connected", "d-ok", "the edge runs the files Hearthgate generated"
+		case monitor.TunnelOldFiles:
+			tun.Value, tun.Dot, tun.Sub = "Connected", "d-warn", "the edge runs older files"
+		case monitor.TunnelDown, monitor.TunnelNoInterface:
+			tun.Value, tun.Dot, tun.Sub = "Down", "d-bad", monitor.TunnelWhy(gw.Status)+" · endpoint "+cfg.Endpoint()
 		default:
-			tun.Value, tun.Dot, tun.Sub = "Connected", "d-ok", "handshake "+shortSpan(hs)+" ago · endpoint "+cfg.Endpoint()
+			tun.Value, tun.Sub = "Can't probe", "Hearthgate can't reach home WireGuard"
 		}
-		if gw.WG0Up && !gw.FirewallLoaded {
-			tun.Sub += " · firewall not loaded"
-		}
-		xfer.Dot = "d-ok"
-		xfer.Value = chart.Format(float64(gw.RxBytes)+float64(gw.TxBytes), chart.UnitBytes)
-		xfer.Sub = "received " + chart.Format(float64(gw.RxBytes), chart.UnitBytes) + " · sent " + chart.Format(float64(gw.TxBytes), chart.UnitBytes) + " since wg0 came up"
-		xfer.Spark = spark("Sent through the tunnel", chart.UnitBytes, rg.Step, w.pts(monitor.MetricTx, ""))
 	}
 	if haveGW {
 		tun.Age = s.monAge(gw.At, monitor.GatewayStatusInterval)
-		xfer.Age = tun.Age
 	}
-	h.Tiles = append(h.Tiles, tun, xfer)
+	h.Tiles = append(h.Tiles, tun)
 
-	// The agents' ports, probed by the gateway.
-	ag := monTile{Label: "Agents", Dot: "d-off", Src: "Probed by the home gateway every 5 min"}
+	// The agents' ports.
+	ag := monTile{Label: "Agents", Dot: "d-off", Src: "Probed from home every 30 s"}
 	switch {
 	case len(cfg.Agents) == 0:
 		ag.Value, ag.Sub = "None", "Add one on the Agents page"
 	case !haveGW || gw.AgentsAt.IsZero():
 		ag.Value, ag.Sub = "Not probed yet", plural(len(cfg.Agents), "agent")+" configured"
 	default:
-		open := map[int]bool{}
+		status := map[int]monitor.AgentStatus{}
 		for _, p := range gw.Agents {
-			open[p.Port] = p.Open
+			status[p.Port] = p.Status
 		}
 		n := 0
 		var names []string
 		for _, a := range cfg.Agents {
-			if open[a.Listen] {
+			if status[a.Listen] == monitor.AgentUp {
 				n++
 			}
 			names = append(names, fmt.Sprintf("%s on :%d", a.Name, a.Listen))

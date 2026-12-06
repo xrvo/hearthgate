@@ -57,9 +57,9 @@ type ProbeOptions struct {
 	Clock Clock
 	// Lookup resolves hostnames; the system resolver when nil.
 	Lookup project.Lookup
-	// Tunnel returns the gateway's latest status (Reader.LatestGateway).
-	// When home gives no TLS answer through the edge and a fresh status
-	// says the tunnel is down, the probe blames the tunnel instead of the
+	// Tunnel returns the latest probes through home WireGuard
+	// (Reader.LatestGateway). When home gives no TLS answer through the edge
+	// and a fresh round says the tunnel is down, the probe blames the tunnel instead of the
 	// gateway. Nil never blames the tunnel.
 	Tunnel func() (GatewaySample, bool)
 	// Jitter is the most a probe waits, at random, before it starts;
@@ -283,30 +283,21 @@ func (p *PublicProbe) head(ctx context.Context, conn *tls.Conn, hostname string)
 	return 0, fmt.Errorf("more than %d interim answers", maxInterim)
 }
 
-// blameTunnel turns a gateway failure into a tunnel failure when the
-// gateway's latest status, still fresh, says the tunnel is down: from the
-// edge's port, a dead tunnel and a dead gateway look the same (TLSFailure).
+// blameTunnel turns a gateway failure into a tunnel failure when the latest
+// probe through home WireGuard, still fresh, says the tunnel is down: from
+// the edge's port, a dead tunnel and a dead gateway look the same
+// (TLSFailure).
 func (p *PublicProbe) blameTunnel(cfg *config.Config, gateway project.Finding) project.Finding {
 	if p.tunnel == nil {
 		return gateway
 	}
 	g, ok := p.tunnel()
-	now := p.clock.Now()
-	if !ok || g.Stale || Stale(g.Written, now, GatewayStatusInterval) {
+	if !ok || Stale(g.At, p.clock.Now(), GatewayStatusInterval) {
 		return gateway
 	}
-	var why string
-	switch {
-	case !g.WG0Up:
-		why = "wg0 is down at home"
-	case !g.HasHandshake:
-		why = "home has never completed a handshake with the edge"
-	default:
-		age := g.HandshakeAge + now.Sub(g.Written)
-		if age <= project.MaxHandshakeAge {
-			return gateway
-		}
-		why = fmt.Sprintf("the last handshake was %s ago", age.Round(time.Second))
+	why := TunnelWhy(g.Status)
+	if why == "" {
+		return gateway
 	}
 	return project.Finding{
 		Hop:      project.HopTunnel,

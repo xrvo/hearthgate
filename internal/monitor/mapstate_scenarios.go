@@ -71,11 +71,13 @@ func MapScenarios() []MapScenario {
 				HTTPStatus: 200, CertExpiry: now.Add(61 * 24 * time.Hour),
 			}
 		}
+		agentAt := now.Add(-12 * time.Second)
 		w.gateway = GatewaySample{
-			At: now.Add(-3 * time.Second), Written: now.Add(-4 * time.Second),
-			WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: 5 * time.Second,
-			RxBytes: 1 << 30, TxBytes: 3 << 30,
-			AgentsAt: now.Add(-2 * time.Minute), Agents: []AgentPort{{Port: 45876, Open: true}},
+			At:       now.Add(-3 * time.Second),
+			Tunnel:   PathProbe{Port: 45899, Result: PathData, At: now.Add(-3 * time.Second), Took: time.Millisecond},
+			Status:   TunnelUp,
+			AgentsAt: agentAt,
+			Agents:   []AgentPort{{PathProbe: PathProbe{Port: 45876, Result: PathOpen, At: agentAt, Took: PathWait}, Status: AgentUp}},
 		}
 		started := now.Add(-(6*24*time.Hour + 4*time.Hour + 10*time.Minute))
 		w.edge = EdgeSample{
@@ -114,14 +116,20 @@ func MapScenarios() []MapScenario {
 			r.AddEdge(w.edge)
 		}
 	}
+	// noTunnel is the gateway sample once probes through the tunnel time out.
+	noTunnel := func(w *world) {
+		w.gateway.Tunnel.Result, w.gateway.Tunnel.Took, w.gateway.Status = PathTimeout, PathConnectTimeout, TunnelDown
+		for i := range w.gateway.Agents {
+			w.gateway.Agents[i].Result, w.gateway.Agents[i].Took, w.gateway.Agents[i].Status = PathTimeout, PathConnectTimeout, AgentNoTunnel
+		}
+	}
 	tunnelDown := func(w *world, now time.Time) {
-		w.gateway.HandshakeAge = 4*time.Minute + 12*time.Second
+		noTunnel(w)
 		w.edge.HandshakeAge = 4*time.Minute + 30*time.Second
-		w.gateway.Agents = []AgentPort{{Port: 45876, Open: false}}
 		for _, p := range cfg.Publish {
 			down(w, p.Hostname, project.Finding{
 				Hop: project.HopTunnel, Status: project.StatusFail, Hostname: p.Hostname,
-				Message: p.Hostname + ": no TLS answer came back through the edge, and the tunnel to home is down: the last handshake was 4m12s ago",
+				Message: p.Hostname + ": no TLS answer came back through the edge, and the tunnel to home is down: " + TunnelWhy(TunnelDown),
 				Hints:   project.TunnelHints(cfg),
 			}, 0)
 		}
@@ -155,8 +163,7 @@ func MapScenarios() []MapScenario {
 			w.edge.Containers[i].Started = time.Time{}
 		}
 		w.edge.HasHandshake, w.edge.HandshakeAge = false, 0
-		w.gateway.HandshakeAge = 6*time.Minute + 5*time.Second
-		w.gateway.Agents = []AgentPort{{Port: 45876, Open: false}}
+		noTunnel(w)
 	}
 	return []MapScenario{
 		{Name: "healthy", Config: cfg, Fill: record(nil)},
