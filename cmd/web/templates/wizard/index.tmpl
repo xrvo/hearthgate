@@ -38,6 +38,7 @@ cleaned before it gets here and escaped like everything else. */}}
 {{define "wizard-vps"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="vps">
 <div><h2 class="h2 wtitle">Where is your VPS?</h2>
 <p class="ink2">Home dials out to this address to open the tunnel, so it has to be reachable from the internet. Your home address doesn’t matter, and it works behind CGNAT.</p></div>
+<p class="ink2 small">Rebuilding a home that ran Hearthgate before? <a href="/setup/restore">Restore from a backup</a> instead.</p>{{/* CX2 */}}
 {{template "wizard-top" .}}
 <div class="fld"><label for="addr">Public IP address or hostname</label>
 <input id="addr" class="inp mono" type="text" name="addr" spellcheck="false" autocomplete="off" value="{{.Addr}}">

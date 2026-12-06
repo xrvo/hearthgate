@@ -1,0 +1,300 @@
+package main
+
+import (
+	"bytes"
+	"io/fs"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/xrvo/hearthgate/internal/backup"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/render"
+)
+
+const (
+	backupYAML = "edge:\n  address: 198.51.100.7\npublish:\n  photos.example.net: immich-server:2283\n"
+	backupPass = "correct horse battery staple"
+	knownLine  = "[198.51.100.7]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+)
+
+// backupHarness is a signed-in server whose log is kept, with an /out for
+// restores and the edge images set.
+type backupHarness struct {
+	*configHarness
+	logged *bytes.Buffer
+	out    string
+}
+
+func newBackupHarness(t *testing.T) *backupHarness {
+	t.Helper()
+	old := backup.Iterations
+	backup.Iterations = 1000
+	t.Cleanup(func() { backup.Iterations = old })
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "lscr.io/linuxserver/wireguard:1.0.20250521")
+	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:1.27-alpine")
+	b := &backupHarness{configHarness: newConfigHarness(t, ""), logged: &bytes.Buffer{}, out: t.TempDir()}
+	b.s.log = log.New(b.logged, "", 0)
+	for _, d := range []string{"wireguard", "caddy"} {
+		if err := os.Mkdir(filepath.Join(b.out, d), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldOut := backupOut
+	backupOut = b.out
+	t.Cleanup(func() { backupOut = oldOut })
+	return b
+}
+
+// setUp gives the server settings, keys, an SSH key and a pinned host key.
+func (b *backupHarness) setUp() {
+	b.t.Helper()
+	writeTestFile(b.t, filepath.Join(b.s.dir, project.SettingsFile), backupYAML)
+	st, _ := newTestState(b.t).Encode()
+	writeTestFile(b.t, filepath.Join(b.s.dir, project.StateFile), string(st))
+	if _, err := b.s.ensureDeployKey(); err != nil {
+		b.t.Fatal(err)
+	}
+	writeTestFile(b.t, filepath.Join(b.s.state.Name(), project.KnownHostsFile), knownLine)
+}
+
+// snapshot is every file under the data directory, web-data and /out.
+func (b *backupHarness) snapshot() map[string]string {
+	b.t.Helper()
+	files := map[string]string{}
+	for _, dir := range []string{b.s.dir, b.s.state.Name(), b.out} {
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				data, _ := os.ReadFile(p)
+				files[p] = string(data)
+			}
+			return nil
+		})
+	}
+	return files
+}
+
+func (b *backupHarness) download(pass, confirm string) *httptest.ResponseRecorder {
+	return b.post("/settings/backup", url.Values{"passphrase": {pass}, "confirm": {confirm}})
+}
+
+// upload posts a restore with file as the backup.
+func (b *backupHarness) upload(file []byte, pass string, replace bool) *httptest.ResponseRecorder {
+	b.t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	mw.WriteField("csrf", b.csrfToken)
+	mw.WriteField("passphrase", pass)
+	if replace {
+		mw.WriteField("replace", "yes")
+	}
+	fw, _ := mw.CreateFormFile("backup", "home.hgbackup")
+	fw.Write(file)
+	mw.Close()
+	r := httptest.NewRequest("POST", "https://"+testHost+"/setup/restore", &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Origin", "https://"+testHost)
+	r.AddCookie(&http.Cookie{Name: cookieName, Value: b.token})
+	w := httptest.NewRecorder()
+	b.s.ServeHTTP(w, r)
+	return w
+}
+
+func (b *backupHarness) noPassphraseLogged() {
+	b.t.Helper()
+	if strings.Contains(b.logged.String(), "horse") {
+		b.t.Errorf("the passphrase reached the log:\n%s", b.logged)
+	}
+}
+
+// makeBackup downloads a backup of a set-up server.
+func makeBackup(t *testing.T) (file []byte, from *backupHarness) {
+	t.Helper()
+	b := newBackupHarness(t)
+	b.setUp()
+	w := b.download(backupPass, backupPass)
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Disposition"), "attachment") ||
+		w.Header().Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("download: %d %v\n%s", w.Code, w.Header(), w.Body)
+	}
+	b.noPassphraseLogged()
+	return w.Body.Bytes(), b
+}
+
+func TestBackupDownload(t *testing.T) {
+	file, b := makeBackup(t)
+	c, err := backup.Open(file, backupPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{project.SettingsFile, project.StateFile, project.SSHKeyFile, project.KnownHostsFile} {
+		if len(c.Files[name]) == 0 {
+			t.Errorf("the backup has no %s", name)
+		}
+	}
+	if string(c.Files[project.SettingsFile]) != backupYAML {
+		t.Errorf("settings: %q", c.Files[project.SettingsFile])
+	}
+
+	// The page, and what the form refuses.
+	if w := b.get("/settings/backup", b.token); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `action="/settings/backup"`) {
+		t.Fatalf("page: %d\n%s", w.Code, w.Body)
+	}
+	for _, tc := range []struct{ pass, confirm, want string }{
+		{"short", "short", "at least 12"},
+		{backupPass, backupPass + "!", "differ"},
+	} {
+		w := b.download(tc.pass, tc.confirm)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), "horse") {
+			t.Errorf("%q/%q: %d\n%s", tc.pass, tc.confirm, w.Code, w.Body)
+		}
+	}
+	// Signed in and CSRF.
+	if w := b.request("POST", "/settings/backup", b.token, url.Values{"passphrase": {backupPass}, "confirm": {backupPass}}); w.Code != http.StatusForbidden {
+		t.Errorf("without CSRF: %d", w.Code)
+	}
+	if w := b.request("POST", "/settings/backup", "", url.Values{"passphrase": {backupPass}, "confirm": {backupPass}}); w.Code == http.StatusOK {
+		t.Errorf("signed out: %d", w.Code)
+	}
+	b.noPassphraseLogged()
+}
+
+func TestBackupNeedsASetup(t *testing.T) {
+	b := newBackupHarness(t)
+	w := b.download(backupPass, backupPass)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "finish the setup first") {
+		t.Fatalf("%d\n%s", w.Code, w.Body)
+	}
+}
+
+func TestRestoreOnAFreshInstall(t *testing.T) {
+	file, from := makeBackup(t)
+	b := newBackupHarness(t)
+	if w := b.get("/setup", b.token); !strings.Contains(w.Body.String(), `href="/setup/restore"`) {
+		t.Errorf("the wizard's first step doesn't offer a restore\n%s", w.Body)
+	}
+	if w := b.get("/setup/restore", b.token); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `name="replace"`) ||
+		!strings.Contains(w.Body.String(), `enctype="multipart/form-data"`) {
+		t.Fatalf("page: %d\n%s", w.Code, w.Body)
+	}
+
+	future := bytes.Clone(file)
+	future[len(backup.Magic)] = backup.Version + 1
+	flipped := bytes.Clone(file)
+	flipped[len(flipped)/2] ^= 0x10
+	before := b.snapshot()
+	seen := map[string]bool{}
+	for _, tc := range []struct {
+		name string
+		file []byte
+		pass string
+		code int
+		want string
+	}{
+		{"wrong passphrase", file, "not the right passphrase", 422, "not the one this backup was made with"},
+		{"truncated", file[:len(file)-10], backupPass, 422, "cut short"},
+		{"flipped byte", flipped, backupPass, 422, "damaged"},
+		{"future version", future, backupPass, 422, "newer Hearthgate"},
+		{"oversized", make([]byte, backup.MaxSize+1), backupPass, 413, "larger than a backup"},
+	} {
+		w := b.upload(tc.file, tc.pass, false)
+		body := w.Body.String()
+		if w.Code != tc.code || !strings.Contains(body, tc.want) || !strings.Contains(body, "Nothing was written") {
+			t.Errorf("%s: %d\n%s", tc.name, w.Code, body)
+		}
+		if seen[tc.want] {
+			t.Errorf("%s: the same message as another failure", tc.name)
+		}
+		seen[tc.want] = true
+		if after := b.snapshot(); !equalFiles(before, after) {
+			t.Errorf("%s wrote something", tc.name)
+		}
+	}
+
+	w := b.upload(file, backupPass, false)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Restored") {
+		t.Fatalf("restore: %d\n%s", w.Code, w.Body)
+	}
+	// The data files are the backup's; the home files were rendered.
+	for _, f := range backupFiles {
+		src, dst := filepath.Join(from.s.dir, f.Name), filepath.Join(b.s.dir, f.Name)
+		if f.Web {
+			src, dst = filepath.Join(from.s.state.Name(), f.Name), filepath.Join(b.s.state.Name(), f.Name)
+		}
+		want, _ := os.ReadFile(src)
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: %v %q, want %q", f.Name, err, got, want)
+		}
+	}
+	pubFrom, _ := os.ReadFile(filepath.Join(from.s.state.Name(), project.SSHPublicKeyFile))
+	pub, _ := os.ReadFile(filepath.Join(b.s.state.Name(), project.SSHPublicKeyFile))
+	if !bytes.Equal(pub, pubFrom) {
+		t.Errorf("public key %q, want %q", pub, pubFrom)
+	}
+	conf, err := os.ReadFile(filepath.Join(b.out, filepath.FromSlash(strings.TrimPrefix(render.HomeWireGuardConf, render.HomePrefix))))
+	st, _ := b.s.ops.project().LoadState()
+	if err != nil || st == nil || !strings.Contains(string(conf), st.HomePrivate) {
+		t.Errorf("home wg0.conf not rendered from the restored keys: %v", err)
+	}
+	if f, _ := b.s.configEdit().load(); f == nil || !f.Managed() {
+		t.Error("the restored settings aren't the UI's own write")
+	}
+	if !strings.Contains(w.Body.String(), "docker compose restart wireguard") {
+		t.Errorf("no restart advice\n%s", w.Body)
+	}
+	b.noPassphraseLogged()
+}
+
+func TestRestoreOverExistingSettingsAsksFirst(t *testing.T) {
+	file, _ := makeBackup(t)
+	b := newBackupHarness(t)
+	writeTestFile(t, filepath.Join(b.s.dir, project.SettingsFile), "edge:\n  address: 203.0.113.9\n")
+	if w := b.get("/setup/restore", b.token); !strings.Contains(w.Body.String(), `name="replace"`) {
+		t.Fatalf("no question\n%s", w.Body)
+	}
+	before := b.snapshot()
+	w := b.upload(file, backupPass, false)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Tick the box") {
+		t.Fatalf("%d\n%s", w.Code, w.Body)
+	}
+	if !equalFiles(before, b.snapshot()) {
+		t.Error("an unconfirmed restore wrote something")
+	}
+	if w := b.upload(file, backupPass, true); w.Code != http.StatusOK {
+		t.Fatalf("confirmed: %d\n%s", w.Code, w.Body)
+	}
+	if got := b.readConfig(); got != backupYAML {
+		t.Errorf("settings %q", got)
+	}
+	b.noPassphraseLogged()
+}
+
+func TestRestoreUploadIsCapped(t *testing.T) {
+	b := newBackupHarness(t)
+	w := b.upload(make([]byte, maxBodyBytes+1), backupPass, false)
+	if w.Code == http.StatusOK {
+		t.Fatalf("a body over the cap was taken: %d", w.Code)
+	}
+	if _, err := os.Stat(filepath.Join(b.s.dir, project.SettingsFile)); err == nil {
+		t.Error("wrote settings")
+	}
+}
+
+func equalFiles(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
