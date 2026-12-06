@@ -1,0 +1,37 @@
+{{/* Ticket CX2: Settings → Backup. Data: *backupView. The passphrase is
+never put back into the page. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><h1 class="h1">Backup</h1>
+<p class="ink2">One file holding the settings and the keys, encrypted with a passphrase. Restore it from the setup wizard of a fresh install, and the tunnel comes back without reinstalling the edge.</p></div>
+{{- with .Err}}
+<p class="notice bad" role="alert">{{.}}</p>
+{{- end}}
+
+<section class="card cardp" aria-labelledby="bk-holds">
+<h2 id="bk-holds" class="h2">What it holds</h2>
+<dl class="kv">
+{{- range .Files}}
+<dt class="mono small">{{.Name}}</dt><dd>{{.What}}</dd>
+{{- end}}
+</dl>
+<p class="ink2 small">Not the UI’s password, certificate or sessions: they belong to the install. The home files are written again from the settings on restore.</p>
+</section>
+
+{{- if .Missing}}
+<section class="card cardp"><p>{{.Missing}}</p></section>
+{{- else}}
+<section class="card cardp" aria-labelledby="bk-make">
+<h2 id="bk-make" class="h2">Download a backup</h2>
+<p class="notice warn" role="note">Keep the passphrase somewhere safe: without it the backup can’t be opened, and nobody can recover it. Anyone with the file and the passphrase holds your tunnel keys and the key to your VPS.</p>
+<form method="post" action="/settings/backup" class="fld">{{template "csrf" $}}
+<label for="bk-pass">Passphrase (at least 12 characters)</label>
+<input id="bk-pass" class="inp" type="password" name="passphrase" autocomplete="new-password" minlength="12" required>
+<label for="bk-confirm">The passphrase again</label>
+<input id="bk-confirm" class="inp" type="password" name="confirm" autocomplete="new-password" minlength="12" required>
+<div class="actions"><button class="btn" type="submit">Download the backup</button></div>
+</form>
+</section>
+{{- end}}
+
+<p class="ink2 small"><a href="/setup/restore">Restore from a backup</a> · <a href="/settings">Back to Settings</a></p>
+</div>{{end}}{{end}}

@@ -1,0 +1,32 @@
+{{/* Ticket CX2: restore a backup (from the wizard's first step, or from
+Settings → Backup). Data: *restoreView. With settings or keys already
+there, the form asks before replacing them. */}}
+{{define "content"}}{{with .Data}}<div class="pagecol">
+<div><p class="eyebrow">Set up</p><h1 class="h1">Restore from a backup</h1>
+<p class="ink2">Bring back the settings and keys from a backup made under Settings → Backup. The home files are written again from them, and the edge, which already has its files, connects again without being reinstalled.</p></div>
+{{- with .Err}}
+<p class="notice bad" role="alert">{{.}}</p>
+{{- end}}
+<section class="card cardp" aria-labelledby="rs-form">
+<h2 id="rs-form" class="h2">The backup</h2>
+<form method="post" action="/setup/restore" enctype="multipart/form-data" class="fld">{{template "csrf" $}}
+<label for="rs-file">Backup file (at most {{.Max}})</label>
+<input id="rs-file" class="inp" type="file" name="backup" accept=".hgbackup" required>
+<label for="rs-pass">Its passphrase</label>
+<input id="rs-pass" class="inp" type="password" name="passphrase" autocomplete="off" required>
+{{- if .Existing}}
+<p class="notice warn" role="note">This Hearthgate already has settings or tunnel keys. Restoring replaces them, and its SSH key and pinned host key if the backup has them, with the backup’s. Edits not yet applied are dropped.</p>
+<label class="opt"><input type="checkbox" name="replace" value="yes" required> Replace the current settings and keys with the backup’s</label>
+{{- end}}
+<div class="actions"><button class="btn" type="submit">Restore</button> <a class="btn2" href="{{if .Existing}}/settings/backup{{else}}/setup{{end}}">Back</a></div>
+</form>
+</section>
+<section class="card cardp" aria-labelledby="rs-holds">
+<h2 id="rs-holds" class="h2">What a restore writes</h2>
+<dl class="kv">
+{{- range .Files}}
+<dt class="mono small">{{.Name}}</dt><dd>{{.What}}</dd>
+{{- end}}
+</dl>
+</section>
+</div>{{end}}{{end}}

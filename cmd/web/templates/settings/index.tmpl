@@ -52,6 +52,12 @@ register GET /settings/monitoring (settings_monitoring*.go). */}}
 
 {{template "support-settings" $}}{{/* CX3 */}}
 
+<section class="card cardp" aria-labelledby="set-backup">{{/* CX2 */}}
+<h2 id="set-backup" class="h2">Backup</h2>
+<p class="ink2">One file holding the settings and the keys, encrypted with a passphrase, to restore on a rebuilt home.</p>
+<p><a href="/settings/backup">Download a backup</a> · <a href="/setup/restore">Restore from a backup</a></p>
+</section>
+
 <section class="card cardp" aria-labelledby="set-account">
 <h2 id="set-account" class="h2">Account</h2>
 <dl class="kv">
