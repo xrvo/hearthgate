@@ -34,8 +34,8 @@ func TestApplyWritesPendingChanges(t *testing.T) {
 	if err != nil || len(pending) == 0 {
 		t.Fatalf("Pending = %v, %v", pending, err)
 	}
-	if !pending.Edge() || !pending.Home() {
-		t.Errorf("an added agent: Edge() = %v, Home() = %v", pending.Edge(), pending.Home())
+	if !pending.Touches(render.EdgeDir) || !pending.Touches(render.HomeDir) {
+		t.Errorf("an added agent: Edge() = %v, Home() = %v", pending.Touches(render.EdgeDir), pending.Touches(render.HomeDir))
 	}
 
 	progress, events := recordProgress()
@@ -135,14 +135,14 @@ func TestPendingRedactsKeys(t *testing.T) {
 
 func TestChangesTouches(t *testing.T) {
 	cs := Changes{{Path: render.HomeDir + "caddy/Caddyfile"}}
-	if cs.Edge() || !cs.Home() {
-		t.Errorf("only home: Edge %v, Home %v", cs.Edge(), cs.Home())
+	if cs.Touches(render.EdgeDir) || !cs.Touches(render.HomeDir) {
+		t.Errorf("only home: Edge %v, Home %v", cs.Touches(render.EdgeDir), cs.Touches(render.HomeDir))
 	}
 	cs = Changes{{Path: render.EdgeDir + "proxy/nginx.conf"}}
-	if !cs.Edge() || cs.Home() {
-		t.Errorf("only the edge: Edge %v, Home %v", cs.Edge(), cs.Home())
+	if !cs.Touches(render.EdgeDir) || cs.Touches(render.HomeDir) {
+		t.Errorf("only the edge: Edge %v, Home %v", cs.Touches(render.EdgeDir), cs.Touches(render.HomeDir))
 	}
-	if (Changes{}).Edge() || Changes(nil).Home() {
+	if (Changes{}).Touches(render.EdgeDir) || Changes(nil).Touches(render.HomeDir) {
 		t.Error("no changes touch something")
 	}
 }

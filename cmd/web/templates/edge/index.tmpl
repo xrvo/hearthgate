@@ -22,7 +22,7 @@ a live region. */}}
 <div class="card cardp"><p>{{.Err}}</p></div>
 {{- else}}
 {{- if and .HasStale (not .SSHOn)}}
-<p class="note warn" role="status"><strong>{{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed since you last copied them.</strong> Copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS, below under Edge files.</p>
+<p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed since you last marked it done. Copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS and run the commands below, under Edge files.</p>
 {{- end}}
 
 {{/* P7: the "What Hearthgate sees from home" tiles go here, above Remote
@@ -178,17 +178,18 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 {{- end}}
 
 <section class="card cardp" aria-labelledby="ef-t">
-<div class="sechead"><h2 id="ef-t" class="h2">Edge files</h2>{{if not .FilesErr}}<span class="pill {{if .HasStale}}p-warn{{else}}p-ok{{end}}">{{if .HasStale}}{{len .Stale}} to copy{{else}}Up to date{{end}}</span>{{end}}</div>
-<p class="hint">Without SSH you put these on the VPS yourself. Download them, or copy each one to its path on the VPS, then tell Hearthgate.</p>
+<div class="sechead"><h2 id="ef-t" class="h2">Edge files</h2>{{if not .FilesErr}}<span class="pill {{if .HasStale}}p-warn{{else}}p-ok{{end}}">{{if .HasStale}}The edge needs updating{{else}}Up to date{{end}}</span>{{end}}</div>
+<p class="hint">Without SSH you put these on the VPS yourself, as they stand after the last Apply. Hearthgate can’t see that you did, so mark it done once you have.</p>
 {{- with .FilesErr}}
 <p>{{.}}</p>
 {{- else}}
+<p class="hint">The first time, make the directories:</p>
 <pre class="term">{{.Commands.Mkdir}}</pre>
 {{- range .Files}}
 <div class="file">
 <div class="fileh">
 <span><span class="mono small">{{.VPSPath}}</span> <span class="small muted">{{.What}}</span></span>
-<span class="pill {{if .Changed}}p-warn{{else}}p-ok{{end}}">{{if .Changed}}Changed: copy it{{else}}Copied{{end}}</span>
+<span class="pill {{if .Changed}}p-warn{{else}}p-ok{{end}}">{{if .Changed}}Changed: copy it{{else}}On the edge{{end}}</span>
 {{- if .Secret}}<span class="pill p-bad">Holds the edge’s keys</span>{{end}}
 {{- if .Open}}<a class="btnq" href="/edge">Hide</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}">View</a>{{end}}
 </div>
@@ -198,15 +199,16 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 {{- end}}
 </div>
 {{- end}}
-<p class="hint">Then, on the VPS:</p>
+<p class="hint">Then, on the VPS{{if .HasStale}}, for {{if eq (len .Stale) 1}}the file that changed{{else}}the files that changed{{end}}{{end}}:</p>
 <pre class="term">{{.Commands.Chmod}}
-{{.Commands.Up}}</pre>
+{{- range .Commands.Run}}
+{{.}}{{end}}</pre>
 <div class="actions">
 <a class="btn2" href="/edge/bundle" download>Download all four as a .tar.gz</a>
-<form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><button class="btn" type="submit">I’ve copied them</button></form>
-<form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><input type="hidden" name="check" value="1"><button class="btn2" type="submit"{{if .Busy}} disabled{{end}}>I’ve installed it: run the checks</button></form>
+<form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><button class="btn" type="submit">Mark it done</button></form>
+<form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><input type="hidden" name="check" value="1"><button class="btn2" type="submit"{{if .Busy}} disabled{{end}}>Mark it done and run the checks</button></form>
 </div>
-<p class="hint">With the download, on the VPS: <span class="kbd">{{.Commands.Extract}}</span>, then the commands above.</p>
+<p class="hint">With the download, on the VPS: <span class="kbd">{{.Commands.Extract}}</span>, then <span class="kbd">cd {{.Commands.Dir}}</span> and {{range $i, $c := .Commands.Run}}{{if $i}}, then {{end}}<span class="kbd">{{$c}}</span>{{end}}.</p>
 {{- end}}
 </section>
 {{- end}}

@@ -72,6 +72,7 @@ type server struct {
 	ctx   context.Context // ends with Close or the process's shutdown
 	state *os.Root        // web-data: the password hash is filePassword in it
 	dir   string          // the project; its config is dir/generated/hearthgate.yml
+	out   string          // CB8: the home volumes Apply writes into (Startup.Out)
 	code  *SetupCode
 	log   *log.Logger
 	hsts  bool // send Strict-Transport-Security (Startup.OwnCert)
@@ -125,6 +126,7 @@ func newServer(st Startup) (*server, error) {
 	s := &server{
 		state:  st.State,
 		dir:    st.Dir,
+		out:    st.Out, // CB8
 		code:   st.Code,
 		hsts:   st.OwnCert,
 		log:    log.New(st.Log, "web: ", 0),

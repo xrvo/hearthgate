@@ -1,11 +1,16 @@
 // Ticket P2: the setup wizard (plan A § Steps 3 and Decisions 19-22, plan B
-// § Steps 6 → Wizard and Decision B4).
+// § Steps 6 → Wizard and Decision B4), on plan C's pipeline since CB8
+// (decisions 6 and 7).
 //
-// Five steps: Your VPS, First hostname, Certificates, Review (Generate), then
-// Install the edge. The first four only fill in a draft that lives in memory:
-// nothing is written until Generate, which saves hearthgate.yml through P0's
-// editor (the one save allowed to start from no file), then runs init's
-// core as a P1 operation. The draft's values are checked step by step with
+// Five steps: Your VPS (its address, a hostname or an IP), First hostname,
+// Certificates, Review (Generate), then Install the edge. The first four only
+// fill in a draft that lives in memory: nothing is written until Generate,
+// which saves hearthgate.yml through P0's editor (the one save allowed to
+// start from no file), then runs project.Setup as a P1 operation: both key
+// pairs, the VPS address resolved into home's Endpoint, home's files written
+// into the volumes and the edge files kept (edge-applied.json). Home's
+// WireGuard idles until it finds wg0.conf at start, so Generate ends with
+// `docker compose restart wireguard`, and says why. The draft's values are checked step by step with
 // P0's own checkDoc, so the messages are config.Parse's, shown by field.
 //
 // Once a config exists the wizard refuses to run (a redirect to /), except to
@@ -99,19 +104,16 @@ func stepIndex(key string) int {
 // wizDraft is what the first four steps collect. Values are kept as typed
 // (trimmed), so a page shows them again; doc turns them into a configDoc.
 type wizDraft struct {
-	Addr, WG, HTTPS, HTTP string
-	Host, Target          string
-	CA                    string
-	CATouched             bool // the user picked an authority: the DNS result no longer decides
-	Email                 string
-	DNS                   *wizDNS
+	Addr, WG     string // CB8: the edge always serves 443 and 80
+	Host, Target string
+	CA           string
+	CATouched    bool // the user picked an authority: the DNS result no longer decides
+	Email        string
+	DNS          *wizDNS
 }
 
 func newWizDraft() wizDraft {
-	return wizDraft{
-		WG: strconv.Itoa(config.DefaultWireGuardPort), HTTPS: strconv.Itoa(config.DefaultHTTPSPort),
-		HTTP: strconv.Itoa(config.DefaultHTTPPort), CA: config.CALetsEncrypt,
-	}
+	return wizDraft{WG: strconv.Itoa(config.DefaultWireGuardPort), CA: config.CALetsEncrypt}
 }
 
 // wizPort is a typed port, 0 (the default) when it isn't one: portErrors
@@ -128,8 +130,6 @@ func (d *wizDraft) portErrors() fieldErrors {
 	var fe fieldErrors
 	for _, p := range []struct{ raw, key, name string }{
 		{d.WG, "edge.wireguard_port", "The tunnel port"},
-		{d.HTTPS, "edge.https_port", "The HTTPS port"},
-		{d.HTTP, "edge.http_port", "The HTTP port"},
 	} {
 		if raw := strings.TrimSpace(p.raw); raw != "" && wizPort(raw) == 0 {
 			fe.add(p.key, p.name+" has to be a number from 1 to 65535.")
@@ -141,8 +141,7 @@ func (d *wizDraft) portErrors() fieldErrors {
 // doc is the draft as a configDoc, hostname lower-cased.
 func (d *wizDraft) doc() configDoc {
 	doc := configDoc{
-		EdgeAddress: d.Addr, WireGuardPort: wizPort(d.WG), HTTPSPort: wizPort(d.HTTPS), HTTPPort: wizPort(d.HTTP),
-		TLSCA: d.CA, TLSEmail: d.Email,
+		EdgeAddress: d.Addr, WireGuardPort: wizPort(d.WG), TLSCA: d.CA, TLSEmail: d.Email,
 	}
 	if d.Host != "" && d.Target != "" {
 		doc.Publish = []docHost{{strings.ToLower(d.Host), d.Target}}
@@ -250,7 +249,7 @@ func (d *wizDraft) mapConfig() *config.Config {
 			case e.Key == "edge.address":
 				doc.EdgeAddress, blankAddr = placeholderAddr, true
 			case strings.HasPrefix(e.Key, "edge."):
-				doc.WireGuardPort, doc.HTTPSPort, doc.HTTPPort = 0, 0, 0
+				doc.WireGuardPort = 0
 			case keyStep(e.Key) == stepHostname:
 				doc.Publish, blankPub = placeholderPublish, true
 			case strings.HasPrefix(e.Key, "tls."):
@@ -381,7 +380,7 @@ type wizNote struct{ Class, Text string }
 var wizMessages = map[string]wizNote{
 	"bad-user":   {"bad", "Enter only the user name, such as ubuntu: the address comes from the first step."},
 	"test-first": {"warn", "Test the connection first, and trust the host key it shows."},
-	"trusted":    {"ok", "The host key is saved in generated/known_hosts."},
+	"trusted":    {"ok", "The host key is saved in Hearthgate’s known_hosts."},
 	"mismatch":   {"bad", "Not connected, and nothing was saved. Don’t go on until you know why the keys differ: something may be intercepting the connection to your VPS."},
 	"saved":      {"ok", "Saved."},
 	"key":        {"bad", "Hearthgate couldn’t make its SSH key."},
@@ -405,15 +404,15 @@ type wizPage struct {
 	Errs  fieldErrors
 	Top   []string // problems no field of this step shows
 
-	Addr, WG, HTTPS, HTTP string
-	Host, Target          string
-	PubErrs               []string
-	Container             string
-	DNS                   wizDNSView
-	DNSNote               string
-	CAs                   []wizCAView
-	Email                 string
-	YAML                  string
+	Addr, WG     string
+	Host, Target string
+	PubErrs      []string
+	Container    string
+	DNS          wizDNSView
+	DNSNote      string
+	CAs          []wizCAView
+	Email        string
+	YAML         string
 
 	File    *configFile // the form hash, for the install step's saves
 	Install *wizInstall
@@ -491,7 +490,7 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 	d := &wz.d
 	pg := &wizPage{
 		CSRF: csrf, Phase: "draft", Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
-		Addr: d.Addr, WG: d.WG, HTTPS: d.HTTPS, HTTP: d.HTTP, Host: d.Host, Target: d.Target,
+		Addr: d.Addr, WG: d.WG, Host: d.Host, Target: d.Target,
 		Email: d.Email, Errs: errs,
 		MapFoot: "Nothing is written until you press Generate on the Review step.",
 	}
@@ -573,7 +572,7 @@ func (s *server) setupSave(w http.ResponseWriter, r *http.Request) {
 	d := &wz.d
 	switch n {
 	case stepVPS:
-		d.Addr, d.WG, d.HTTPS, d.HTTP = text("addr"), text("wg-port"), text("https-port"), text("http-port")
+		d.Addr, d.WG = text("addr"), text("wg-port")
 	case stepHostname:
 		d.Host, d.Target = text("host"), text("target")
 	case stepCertificates:
@@ -734,14 +733,15 @@ func (e *configEditor) dropEdits() {
 	e.changed()
 }
 
-// generateSpec is init's core as an operation: the tunnel keys (kept when
-// they exist: Generate again after a failed run changes no key) and both
-// stacks' files.
+// generateSpec is the first install as an operation (generateProject):
+// both key pairs (kept when they exist: Generate again after a failed run
+// changes no key), home's files and the edge files.
 func (s *server) generateSpec() opSpec {
 	return opSpec{
 		Kind: "generate", Title: "Setting up Hearthgate", Done: "Hearthgate is set up",
-		Steps: []opStep{{Key: project.StepKeys, Title: "Generate the tunnel keys"}, {Key: project.StepRender, Title: "Render both stacks"},
-			{Key: project.StepSave, Title: "Save the keys"}, {Key: project.StepWrite, Title: "Write the generated files"}},
+		Steps: []opStep{{Key: project.StepKeys, Title: "Generate both key pairs"},
+			{Key: project.StepRender, Title: "Resolve the VPS address and render both stacks"},
+			{Key: project.StepSave, Title: "Save the keys"}, {Key: project.StepWrite, Title: "Write the home files"}},
 		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
 			cfg, err := readConfig(s.dir)
 			if err != nil {
@@ -753,7 +753,7 @@ func (s *server) generateSpec() opSpec {
 				wz.genEnd, wz.settled, wz.completed = s.now(), false, false
 				wz.mu.Unlock()
 			}()
-			if err := generateProject(ctx, s.ops.project(), cfg, p); err != nil {
+			if err := s.generateProject(ctx, cfg, p); err != nil {
 				return opResult{Link: "/setup?step=install"}, err
 			}
 			if s.control != nil {
@@ -761,51 +761,56 @@ func (s *server) generateSpec() opSpec {
 				s.control.Kick(monitor.SourceProbe)
 			}
 			topics.Notify(monitorChanges)
-			return opResult{Text: "The tunnel keys and both stacks’ files are written. The home gateway loads its files by itself.", Link: "/setup?step=install"}, nil
+			return opResult{Text: "Both key pairs are made, home’s files are written, and the edge files are ready to install.",
+				Next: []string{restartWireGuard}, NextWhy: whyRestartFirst, Link: "/setup?step=install"}, nil
 		},
 	}
 }
+
+// restartWireGuard is the command that makes home's WireGuard read its
+// wg0.conf (render.ActionHomeRestartWireGuard).
+const restartWireGuard = "docker compose restart wireguard"
+
+// whyRestartFirst says why the first install ends with restartWireGuard
+// (plan C decision 6).
+const whyRestartFirst = "Home’s WireGuard started before Hearthgate wrote its wg0.conf, and it doesn’t notice the file until it restarts. Caddy loads its own file by itself."
 
 // monitorChanges is every store change at once, for a region that should
 // render again after the project changed on disk.
 const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge
 
-// generateProject is project.Init for the UI (CB2: no .env any more): it
-// makes the keys unless generated/state.json has them, renders both stacks
-// and writes the files.
-func generateProject(ctx context.Context, p *project.Project, cfg *config.Config, progress project.Progress) error {
-	// The project lock keeps ctl init (or another request) from saving other
-	// keys between the HasState check and the write.
-	unlock, err := p.Lock(ctx)
+// generateProject is the first install (project.Setup, CB8): both key
+// pairs unless state.json has them, the VPS address resolved, home's files
+// written into the volumes and vps-ip.json, then the edge files kept in
+// edge-applied.json for the install step. A name that doesn't resolve stops
+// it before anything is saved.
+func (s *server) generateProject(ctx context.Context, cfg *config.Config, progress project.Progress) error {
+	settings, err := settingsOf(cfg)
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	var st *state.State
-	if p.HasState() {
-		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Use the tunnel keys already made"})
+	p := s.ops.project()
+	plan, err := p.Setup(ctx, settings, progress)
+	if errors.Is(err, project.ErrInitialized) {
+		// Generate again after a failed run: the keys stay.
+		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Use the key pairs already made"})
+		var st *state.State
 		if st, err = p.LoadState(); err != nil {
 			return err
 		}
-	} else {
-		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Generate the tunnel keys"})
-		if st, err = state.New(); err != nil {
+		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepRender, Title: "Resolve the VPS address and render both stacks"})
+		if plan, err = p.Prepare(ctx, settings, st); err != nil {
 			return err
 		}
+		_, err = p.ApplyPlan(plan, nil, false, progress)
 	}
-	progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepRender, Title: "Render both stacks"})
-	files, err := p.Render(cfg, st)
 	if err != nil {
 		return err
 	}
-	if !p.HasState() {
-		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepSave, Title: "Save the keys"})
-		if err := p.SaveState(st); err != nil {
-			return err
-		}
+	if err := s.saveEdgeApplied(plan.Files); err != nil {
+		return fmt.Errorf("home's files are written, but the edge files couldn't be kept (%v): generate again", err)
 	}
-	progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepWrite, Title: "Write the generated files"})
-	return p.Write(files)
+	return nil
 }
 
 // ---------------------------------------------------------------------------

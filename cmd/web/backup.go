@@ -345,6 +345,9 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if err != nil {
 		return nil, fmt.Errorf("the home files couldn't be written: %w", err)
 	}
+	if err := s.saveEdgeApplied(plan.Files); err != nil { // CB8: the edge files the restored keys make
+		s.log.Printf("restore: keeping the edge files: %v", err)
+	}
 	if rs.Key != nil {
 		deployKeyMu.Lock()
 		err := writeFileAtomic(s.state, fileDeployKey, rs.Key, project.DataFileMode)

@@ -91,9 +91,10 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 	return done, nil
 }
 
-// lastEdgeHash is the hash of the edge files Hearthgate last rendered
-// (render.EdgeHash), which the probe compares edge nginx's answer on 45899
-// against. CM2: "" until cmd/web applies through plan C's pipeline (CB8)
-// and keeps the edge hash, so until then every answer reads as older edge
-// files.
-func (s *server) lastEdgeHash() string { return "" }
+// lastEdgeHash is the edge hash RenderAll computed at the last Apply (or
+// the wizard), kept in edge-applied.json, which the probe compares edge
+// nginx's answer on 45899 against; "" before the first.
+func (s *server) lastEdgeHash() string {
+	_, hash, _ := s.loadEdgeApplied()
+	return hash
+}

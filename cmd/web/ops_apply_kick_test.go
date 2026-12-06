@@ -29,30 +29,32 @@ func TestApplyKicksTheSamplers(t *testing.T) {
 		kicked(t, ctl, monitor.SourceProbe)
 	})
 
-	t.Run("a push with ssh kicks the probe and the edge poll", func(t *testing.T) {
+	t.Run("an edge sent through the seam kicks the probe and the edge poll", func(t *testing.T) {
 		o := newOpsHarness(t)
 		ctl := &fake.Control{}
 		o.s.control = ctl
-		o.pending.set(sshDoc + "  exporter: node-exporter:9100\n")
+		o.useSend()
+		o.pending.set(sshDoc + opsTestAgent)
 		o.apply()
 		kicked(t, ctl, monitor.SourceProbe, monitor.SourceEdge)
 	})
 
-	t.Run("ssh but only home changed does not poll the edge", func(t *testing.T) {
+	t.Run("edge files handed to the user don't poll the edge", func(t *testing.T) {
 		o := newOpsHarness(t)
 		ctl := &fake.Control{}
 		o.s.control = ctl
-		o.pending.set(addHost(sshDoc, "wiki.example.net: bookstack:80"))
+		o.pending.set(sshDoc + opsTestAgent)
 		o.apply()
 		kicked(t, ctl, monitor.SourceProbe)
 	})
 
-	t.Run("a failed push kicks nothing", func(t *testing.T) {
+	t.Run("a failed send kicks nothing", func(t *testing.T) {
 		o := newOpsHarness(t)
 		ctl := &fake.Control{}
 		o.s.control = ctl
-		o.pushErr = errors.New("ssh: connection refused")
-		o.pending.set(sshDoc + "  exporter: node-exporter:9100\n")
+		o.useSend()
+		o.sendErr = errors.New("ssh: connection refused")
+		o.pending.set(sshDoc + opsTestAgent)
 		o.apply()
 		kicked(t, ctl)
 	})

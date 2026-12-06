@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,8 +28,20 @@ edge:
 publish:
   photos.example.net: immich-server:2283
 agents:
-  beszel: beszel-agent:45876
+  beszel: {target: beszel-agent:45876, listen: 45800}
 `
+
+// opsTestAgent adds a second agent: an edge-only change (nginx.conf).
+const opsTestAgent = "  exporter: {target: node-exporter:9100, listen: 45801}\n"
+
+// setUpS3 sets s up from doc as the wizard does (generateProject): both key
+// pairs, home's files under s.out and edge-applied.json.
+func setUpS3(t *testing.T, s *server, doc string) {
+	t.Helper()
+	if err := s.generateProject(context.Background(), mustParse(t, doc), nil); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // fakePending is the PendingSource P0 will provide: a config the test sets,
 // a list of edits, and a record of Applied.
@@ -78,8 +91,8 @@ type opsHarness struct {
 	topics []view.Topic
 	// gate, when set, holds the checks step until it is closed.
 	gate chan struct{}
-	// pushErr and tunnelErr are what the fake push and wait return.
-	pushErr, tunnelErr error
+	// sendErr is what the fake sendEdge returns (useSend installs it).
+	sendErr error
 	// findings are what the fake checks report.
 	findings []project.Finding
 }
@@ -93,13 +106,7 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	h.s.views.Register(opsPageView())
 	o := &opsHarness{harness: h, dir: h.s.dir, pending: &fakePending{doc: opsTestConfig}}
 
-	cfg, err := config.Parse([]byte(opsTestConfig))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (&project.Project{Dir: o.dir}).Init(cfg, nil); err != nil {
-		t.Fatal(err)
-	}
+	setUpS3(t, h.s, opsTestConfig)
 
 	ops := h.s.ops
 	ops.pending = o.pending
@@ -110,20 +117,6 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	}
 	ops.apply = applySteps{
 		waitHome: func(ctx context.Context, _ *opsState, _ time.Time, p project.Progress) { o.call("wait-home") },
-		push: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p project.Progress) error {
-			o.call("push " + c.Target)
-			if len(files.WithPrefix(render.EdgeDir)) == 0 {
-				t.Error("push got no edge files")
-			}
-			p.Emit(project.Event{Kind: project.EventStep, Step: "push", Title: "Update the edge"})
-			p.Emit(project.Event{Kind: project.EventLog, Step: "push", Text: "<b>recreated</b>", Edge: true})
-			return o.pushErr
-		},
-		waitTunnel: func(ctx context.Context, c *remote.Client, cfg *config.Config, wait time.Duration, p project.Progress) error {
-			o.call("wait-tunnel")
-			p.Emit(project.Event{Kind: project.EventStep, Step: "wait-tunnel", Title: "Wait for home to connect"})
-			return o.tunnelErr
-		},
 		checks: func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) {
 			if c == nil {
 				o.call("checks")
@@ -142,6 +135,26 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	}
 	o.token = h.claim()
 	return o
+}
+
+// useSend installs a fake edge half of Apply (CH2's seam), which records the
+// edge files it got and returns sendErr.
+func (o *opsHarness) useSend() {
+	o.s.ops.apply.sendEdge = func(ctx context.Context, _ *opsState, pd *pending, p project.Progress) (bool, error) {
+		o.call(fmt.Sprintf("send %d", len(pd.edge())))
+		p.Emit(project.Event{Kind: project.EventStep, Step: stepEdge, Title: "Update the edge"})
+		p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: "<b>recreated</b>", Edge: true})
+		return o.sendErr == nil, o.sendErr
+	}
+}
+
+// readOut reads a home file from the volumes, "" when it is missing.
+func (o *opsHarness) readOut(rel string) string {
+	data, err := os.ReadFile(filepath.Join(o.s.out, filepath.FromSlash(rel)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		o.t.Fatal(err)
+	}
+	return string(data)
 }
 
 func (o *opsHarness) call(c string) {
@@ -400,7 +413,7 @@ func TestProgressStripOnEveryPage(t *testing.T) {
 		t.Error("a page still refreshes itself after the operation ended")
 	}
 	for _, want := range []string{`<h2 id="op-title">Tested things</h2>`, `<p class="op-result">All good.</p>`,
-		`<p class="op-next">Run <code>docker compose pull</code>, then <code>docker compose up -d</code>.</p>`,
+		`<p class="op-next">At home, in the folder with Hearthgate’s compose file, run <code>docker compose pull</code>, then <code>docker compose up -d</code>.</p>`,
 		`<input type="hidden" name="back" value="/password">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("after: no %s in\n%s", want, body)
@@ -471,30 +484,48 @@ func TestTrayAndReview(t *testing.T) {
 		t.Errorf("review with nothing pending:\n%s", body)
 	}
 
-	// An agent changes both sides; P0 lists the edit.
-	o.pending.set(opsTestConfig+"  exporter: node-exporter:9100\n", PendingEdit{Title: "Add the agent <exporter>"})
+	// A hostname changes home's caddy.json, an agent the edge's nginx.conf;
+	// P0 lists the edits.
+	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80")+opsTestAgent,
+		PendingEdit{Title: "Publish wiki.example.net"}, PendingEdit{Title: "Add the agent <exporter>"})
 	body := o.get("/password", o.token).Body.String()
-	if !strings.Contains(body, `<a class="btn2" href="/review">1 change not applied <span class="pill p-acc">Review</span></a>`) {
+	if !strings.Contains(body, `<a class="btn2" href="/review">2 changes not applied <span class="pill p-acc">Review</span></a>`) {
 		t.Errorf("no tray:\n%s", body)
 	}
 	pd, err := o.s.ops.compute()
-	if err != nil || !pd.changes.Edge() || !pd.changes.Home() {
-		t.Fatalf("pending: %v %v", pd, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	var paths []string
+	for _, c := range pd.changes {
+		paths = append(paths, c.Path)
+	}
+	wantStrings(t, "pending", paths, []string{render.EdgeNginxConf, render.HomeCaddyJSON})
 	body = o.get("/review", o.token).Body.String()
 	for _, want := range []string{
 		"<li>Add the agent &lt;exporter&gt;</li>",
 		`<input type="hidden" name="hash" value="` + pd.hash + `">`,
-		"SSH access is off: after applying, copy them to the VPS from the Edge page.",
+		`<span class="mono small">caddy/caddy.json</span>`, "Caddy loads it by itself",
+		`<span class="mono small">nginx/nginx.conf</span>`,
+		"<code>docker compose exec -T nginx nginx -t</code>, then <code>docker compose exec -T nginx nginx -s reload</code>",
+		"SSH access is off", "copy them to the VPS from the Edge page",
 		`<span class="dl add">&#43; `,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review: no %s in\n%s", want, body)
 		}
 	}
-	for _, c := range pd.changes {
-		if !strings.Contains(body, `<span class="mono small">`+c.Path+`</span>`) {
-			t.Errorf("review doesn't show %s", c.Path)
+	if strings.Contains(body, "drops the tunnel") {
+		t.Error("review warns of a tunnel restart for a hostname and an agent")
+	}
+
+	// The tunnel port changes both WireGuard sides: Review warns.
+	o.pending.set(strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  wireguard_port: 51821\n", 1))
+	body = o.get("/review", o.token).Body.String()
+	for _, want := range []string{"drops the tunnel", `<span class="mono small">wireguard/wg0.conf</span>`,
+		"<code>docker compose restart wireguard</code>", "<code>docker compose up -d --remove-orphans</code>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review of a port change: no %s in\n%s", want, body)
 		}
 	}
 	if strings.Contains(body, "PrivateKey = ") && !strings.Contains(body, "redacted") {
@@ -502,10 +533,9 @@ func TestTrayAndReview(t *testing.T) {
 	}
 
 	// Without P0's list, the tray counts files.
-	o.pending.set(opsTestConfig + "  exporter: node-exporter:9100\n")
-	n := len(pd.changes)
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, plural(n, "file")+" not applied") {
-		t.Errorf("tray without edits, want %d files:\n%s", n, body)
+	o.pending.set(opsTestConfig + opsTestAgent)
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, "1 file not applied") {
+		t.Errorf("tray without edits, want 1 file:\n%s", body)
 	}
 
 	// Broken config: no tray, and Review says why.
@@ -518,22 +548,61 @@ func TestTrayAndReview(t *testing.T) {
 	}
 }
 
+// What the older document holds but plan C can't render is refused before
+// anything renders it, with words that say why (CM1's note: an agent's
+// listen becomes its port, 45800–45898).
+func TestReviewRefusesWhatS3Cant(t *testing.T) {
+	o := newOpsHarness(t)
+	for doc, want := range map[string]string{
+		opsTestConfig + "  old: old-agent:9100\n": "45800",
+		strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  https_port: 8443\n", 1): "always serves 443 and 80",
+	} {
+		o.pending.set(doc)
+		if _, err := o.s.ops.compute(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("compute: %v, want %q", err, want)
+		}
+	}
+	s, err := settingsOf(mustParse(t, strings.Replace(opsTestConfig, "  address: 198.51.100.7\n",
+		"  address: 198.51.100.7\n  ssh: deploy@vps.example.net\n  ssh_port: 2222\n  dir: edge\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := s.Agents[0]; a.Name != "beszel" || a.Port != 45800 || a.Target.String() != "beszel-agent:45876" {
+		t.Errorf("agent: %+v", a)
+	}
+	if ssh := s.Edge.SSH; ssh == nil || *ssh != (config.SSHSettings{Host: "vps.example.net", Port: 2222, User: "deploy", Dir: "edge"}) {
+		t.Errorf("ssh: %+v", ssh)
+	}
+}
+
+func mustParse(t *testing.T, doc string) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 // ---------------------------------------------------------------------------
 // Apply
 
-func TestApplyHomeOnlyWithoutSSHRunsTheChecks(t *testing.T) {
+func TestApplyHomeOnlyRunsTheChecks(t *testing.T) {
 	o := newOpsHarness(t)
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80"), PendingEdit{Title: "Publish wiki.example.net"})
 	pd, _ := o.s.ops.compute()
-	if pd.changes.Edge() || !pd.changes.Home() {
-		t.Fatalf("a hostname should change home only: %v", pd.changes)
+	if len(pd.edge()) != 0 || len(pd.home()) != 1 {
+		t.Fatalf("a hostname should change caddy.json only: %v", pd.changes)
 	}
 	o.apply()
 	wantStrings(t, "calls", o.callList(), []string{"wait-home", "checks"})
 	r := o.run()
 	wantStrings(t, "steps", stepStates(r), []string{"write done", "home done", "dns done", "endpoints done"})
-	if !r.OK || r.Title != "Applied 1 change" {
+	if !r.OK || r.Title != "Applied 1 change" || len(r.Result.Next)+len(r.Result.EdgeNext) != 0 {
 		t.Errorf("run: %+v", r)
+	}
+	if !strings.Contains(o.readOut("caddy/caddy.json"), "wiki.example.net") {
+		t.Error("caddy.json wasn't written into its volume")
 	}
 	if after, _ := o.s.ops.compute(); len(after.changes) != 0 {
 		t.Errorf("still pending after Apply: %v", after.changes)
@@ -556,75 +625,104 @@ func TestApplyFailedChecks(t *testing.T) {
 	wantStrings(t, "steps", stepStates(r), []string{"write done", "home done", "dns fail", "endpoints done"})
 }
 
-func TestApplyEdgeChangeWithoutSSHMarksTheFiles(t *testing.T) {
+// Without SSH, Apply ends with the edge files and the commands, and the
+// Edge page says the edge needs updating until the user marks it done.
+func TestApplyEdgeChangeHandsOverTheFiles(t *testing.T) {
 	o := newOpsHarness(t)
-	o.pending.set(opsTestConfig + "  exporter: node-exporter:9100\n")
-	before := o.read("generated/edge/docker-compose.yml") + o.read("generated/edge/tunnel/wg0.conf")
+	hashBefore := o.s.lastEdgeHash()
+	o.pending.set(opsTestConfig + opsTestAgent)
 	o.apply()
-	wantStrings(t, "calls", o.callList(), []string{"wait-home"})
+	wantStrings(t, "calls", o.callList(), nil)
 	r := o.run()
-	wantStrings(t, "steps", stepStates(r), []string{"write done", "home done", "edge-files done"})
-	if !r.OK || r.Result.Link != "/edge" || !strings.Contains(r.Result.Text, "Edge page") {
+	wantStrings(t, "steps", stepStates(r), []string{"write done", "edge done"})
+	wantStrings(t, "edge commands", r.Result.EdgeNext, []string{"docker compose exec -T nginx nginx -t", "docker compose exec -T nginx nginx -s reload"})
+	if !r.OK || r.Result.Link != "/edge" || r.Result.EdgeDir != "~/hearthgate" || len(r.Result.Next) != 0 ||
+		!strings.Contains(r.Result.Text, "The edge needs updating") {
 		t.Errorf("result: %+v", r.Result)
 	}
-	if o.read("generated/edge/docker-compose.yml")+o.read("generated/edge/tunnel/wg0.conf") == before {
-		t.Error("the edge files at home weren't written")
+	files, err := o.s.readEdgeFiles()
+	if err != nil || !strings.Contains(string(files["nginx/nginx.conf"].Content), "45801") {
+		t.Fatalf("edge-applied.json doesn't hold the new nginx.conf: %v", err)
 	}
-	if o.read("generated/edge.pushed") != "" {
-		t.Error("edge.pushed written without a push")
+	if h := o.s.lastEdgeHash(); h == hashBefore || h != edgeHashOf(files) || len(h) != 64 {
+		t.Errorf("edge hash %q (before %q)", h, hashBefore)
 	}
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<a href="/edge">Go to the Edge page</a>`) {
-		t.Errorf("no pointer to the Edge page:\n%s", body)
+	if after, _ := o.s.ops.compute(); len(after.changes) != 0 {
+		t.Errorf("still pending after Apply: %v", after.changes)
+	}
+	body := o.get("/password", o.token).Body.String()
+	for _, want := range []string{`<a href="/edge">Go to the Edge page</a>`, "On the VPS, in <code>~/hearthgate</code>, run <code>docker compose exec -T nginx nginx -t</code>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("result: no %s in\n%s", want, body)
+		}
+	}
+
+	// The Edge page: the edge needs updating, nginx.conf only, until marked.
+	if err := os.WriteFile(filepath.Join(o.dir, "hearthgate.yml"), []byte(opsTestConfig+opsTestAgent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.s.markEdgeCopied(files, []string{"compose.yml", "wireguard/wg0.conf", "wireguard/edge-noflush.rules"}, markedByUser)
+	wantStrings(t, "stale", o.s.edgeStale(files), []string{"nginx/nginx.conf"})
+	body = o.get("/edge", o.token).Body.String()
+	for _, want := range []string{"The edge needs updating", "docker compose exec -T nginx nginx -s reload", "Mark it done"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("edge page: no %s", want)
+		}
+	}
+	w := o.request("POST", "/edge/copied", o.token, url.Values{csrfField: {o.csrf(o.token)}, "hash": {files.Hash()}})
+	wantRedirect(t, w, "/edge?msg=copied")
+	if stale := o.s.edgeStale(files); len(stale) != 0 {
+		t.Errorf("still stale once marked: %v", stale)
 	}
 }
 
-func TestApplyWithSSHPushesWaitsAndChecks(t *testing.T) {
+// A change to home's wg0.conf can't take effect until the user restarts
+// home's WireGuard: Apply says so and why, and skips the checks.
+func TestApplyHomeWireGuardChangeAsksForARestart(t *testing.T) {
 	o := newOpsHarness(t)
-	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
-	o.pending.set(doc + "  exporter: node-exporter:9100\n")
-	o.apply()
-	wantStrings(t, "calls", o.callList(), []string{"wait-home", "push deploy@198.51.100.7", "wait-tunnel", "checks ssh"})
-	r := o.run()
-	wantStrings(t, "steps", stepStates(r), []string{"write done", "home done", "push done", "wait-tunnel done",
-		"dns done", "endpoints done", "home-firewall skip"})
+	o.pending.set(strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.9\n", 1))
 	pd, _ := o.s.ops.compute()
-	if got := strings.TrimSpace(o.read("generated/edge.pushed")); got != pd.files.WithPrefix(render.EdgeDir).Hash() {
-		t.Errorf("edge.pushed = %q", got)
+	if !needs(pd.home(), render.ActionHomeRestartWireGuard) || len(pd.edge()) != 0 {
+		t.Fatalf("a new VPS address should change home's wg0.conf only: %v", pd.changes)
 	}
-	if !r.OK {
+	o.apply()
+	r := o.run()
+	wantStrings(t, "calls", o.callList(), nil)
+	wantStrings(t, "next", r.Result.Next, []string{"docker compose restart wireguard"})
+	if !r.OK || r.Result.NextWhy != whyRestartHome {
+		t.Errorf("result: %+v", r.Result)
+	}
+	if !strings.Contains(o.readOut("wireguard/wg0.conf"), "Endpoint = 198.51.100.9:51820") {
+		t.Error("home's wg0.conf wasn't written")
+	}
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, "At home, in the folder with Hearthgate’s compose file, run <code>docker compose restart wireguard</code>.") {
+		t.Errorf("no restart command:\n%s", body)
+	}
+}
+
+// CH2's seam: with sendEdge set, Apply hands it the edge part, and runs the
+// checks once the edge has its files.
+func TestApplySendsTheEdgeThroughTheSeam(t *testing.T) {
+	o := newOpsHarness(t)
+	o.useSend()
+	o.pending.set(opsTestConfig + opsTestAgent)
+	o.apply()
+	wantStrings(t, "calls", o.callList(), []string{"send 1", "checks"})
+	r := o.run()
+	wantStrings(t, "steps", stepStates(r), []string{"write done", "edge done", "dns done", "endpoints done"})
+	if !r.OK || len(r.Result.EdgeNext) != 0 {
 		t.Errorf("run: %+v", r)
 	}
 
-	// SSH and only home changed: no push, still the checks with SSH.
-	o.calls = nil
-	o.pending.set(addHost(doc+"  exporter: node-exporter:9100\n", "wiki.example.net: bookstack:80"))
+	o.calls, o.sendErr = nil, errors.New("ssh: connection refused")
+	o.pending.set(opsTestConfig + strings.Replace(opsTestAgent, "45801", "45802", 1))
 	o.apply()
-	wantStrings(t, "calls", o.callList(), []string{"wait-home", "checks ssh"})
-}
-
-func TestApplyPushFailure(t *testing.T) {
-	o := newOpsHarness(t)
-	o.pushErr = errors.New("ssh: connection refused")
-	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
-	o.pending.set(doc + "  exporter: node-exporter:9100\n")
-	o.apply()
-	wantStrings(t, "calls", o.callList(), []string{"wait-home", "push deploy@198.51.100.7"})
-	r := o.run()
+	wantStrings(t, "calls", o.callList(), []string{"send 1"})
+	r = o.run()
 	if r.OK || !strings.Contains(r.Result.Text, "connection refused") || r.Result.Link != "/edge" {
 		t.Errorf("run: %+v", r)
 	}
-	wantStrings(t, "steps", stepStates(r), []string{"write done", "home done", "push fail", "wait-tunnel skip",
-		"dns skip", "endpoints skip", "home-firewall skip"})
-	if o.read("generated/edge.pushed") != "" {
-		t.Error("edge.pushed written after a failed push")
-	}
-
-	o.pushErr, o.tunnelErr = nil, project.ErrNotConnected
-	o.pending.set(doc + "  exporter: node-exporter:9101\n")
-	o.apply()
-	if r := o.run(); r.OK || !strings.Contains(r.Result.Text, "Home has not connected") {
-		t.Errorf("after a failed wait: %+v", r)
-	}
+	wantStrings(t, "steps", stepStates(r), []string{"write done", "edge fail", "dns skip", "endpoints skip"})
 }
 
 // Plan C decision 12: there is no .env. A leftover one in the project is
@@ -651,7 +749,7 @@ func TestApplyIgnoresEnv(t *testing.T) {
 	if len(pd.changes) != 0 {
 		t.Fatalf("pending after Apply: %v", pd.changes)
 	}
-	if _, ok := pd.files[".env"]; ok {
+	if _, ok := pd.plan.Files[".env"]; ok {
 		t.Error("a .env is rendered")
 	}
 	w := o.request("POST", "/apply", o.token, url.Values{csrfField: {o.csrf(o.token)}, "hash": {pd.hash}})
@@ -665,11 +763,11 @@ func TestApplyRefusesWhatReviewDidntShow(t *testing.T) {
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80"))
 	pd, _ := o.s.ops.compute()
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:81"))
-	before := o.read("generated/home/caddy/Caddyfile")
+	before := o.readOut("caddy/caddy.json")
 	w := o.request("POST", "/apply", o.token, url.Values{csrfField: {o.csrf(o.token)}, "hash": {pd.hash}})
 	wantRedirect(t, w, "/review?moved=1")
 	o.s.ops.wg.Wait()
-	if o.read("generated/home/caddy/Caddyfile") != before || len(o.callList()) != 0 {
+	if o.readOut("caddy/caddy.json") != before || len(o.callList()) != 0 {
 		t.Error("Apply wrote changes Review didn't show")
 	}
 	if body := o.get("/review?moved=1", o.token).Body.String(); !strings.Contains(body, "The changes moved") {
@@ -706,14 +804,14 @@ func TestOperationEventsReachTheStore(t *testing.T) {
 	o := newOpsHarness(t)
 	rec := &eventRecorder{}
 	o.s.store = rec
-	o.pending.set(opsTestConfig + "  exporter: node-exporter:9100\n")
+	o.pending.set(opsTestConfig + opsTestAgent)
 	o.apply()
 	var kinds []string
 	for _, e := range rec.events {
 		kinds = append(kinds, string(e.Kind))
 	}
 	wantStrings(t, "events", kinds, []string{string(monitor.EventApplied), string(monitor.EventEdgeFilesChanged), string(monitor.EventOperation)})
-	if e := rec.events[1]; !slices.Contains(e.Files, "docker-compose.yml") && !slices.Contains(e.Files, "tunnel/wg0.conf") {
+	if e := rec.events[1]; !slices.Equal(e.Files, []string{"nginx/nginx.conf"}) {
 		t.Errorf("edge files event: %+v", e)
 	}
 	if e := rec.events[2]; !e.OK || e.Operation != "apply" {

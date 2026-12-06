@@ -125,7 +125,7 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 	in := &wizInstall{
 		How: how, GenFresh: gen, Address: cfg.EdgeAddress, HTTPSPort: cfg.HTTPSPort, WGPort: cfg.WireGuardPort,
 		Dir: cfg.EdgeDir, SSHPort: cfg.SSHPort, Busy: s.ops.running(),
-		SSHOn: cfg.SSH != "", Target: cfg.SSH, Cmds: manualCommands(cfg), Files: edgeFiles,
+		SSHOn: cfg.SSH != "", Target: cfg.SSH, Cmds: manualCommands(cfg, nil), Files: edgeFiles, // CB8: an install needs only up -d
 	}
 	pg := &wizPage{
 		CSRF: csrf, Phase: "install", Step: "install", Steps: wizStepViews(stepInstall, false), File: f, Install: in,

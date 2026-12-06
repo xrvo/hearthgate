@@ -43,16 +43,12 @@ cleaned before it gets here and escaped like everything else. */}}
 <div class="fld"><label for="addr">Public IP address or hostname</label>
 <input id="addr" class="inp mono" type="text" name="addr" spellcheck="false" autocomplete="off" value="{{.Addr}}">
 {{template "configedit-errors" (.Errs.For "edge.address")}}
-<p class="hint">The VPS needs {{.HTTPS}}/tcp, {{.HTTP}}/tcp and {{.WG}}/udp open to the internet.</p></div>
-<details{{if or (.Errs.For "edge.wireguard_port") (.Errs.For "edge.https_port") (.Errs.For "edge.http_port")}} open{{end}}>
-<summary>Advanced: ports on the VPS</summary>
+<p class="hint">A hostname works too: Hearthgate looks it up when it writes home’s files, and home dials the IP address it finds. The VPS needs 443/tcp, 80/tcp and {{.WG}}/udp open to the internet.</p></div>
+<details{{if .Errs.For "edge.wireguard_port"}} open{{end}}>
+<summary>Advanced: the tunnel port on the VPS</summary>
 <div class="wgrid">
 <div class="fld"><label for="wg-port">Tunnel port (UDP)</label><input id="wg-port" class="inp mono" type="text" inputmode="numeric" name="wg-port" value="{{.WG}}">
 {{template "configedit-errors" (.Errs.For "edge.wireguard_port")}}<p class="hint">Home dials out to it.</p></div>
-<div class="fld"><label for="https-port">HTTPS port</label><input id="https-port" class="inp mono" type="text" inputmode="numeric" name="https-port" value="{{.HTTPS}}">
-{{template "configedit-errors" (.Errs.For "edge.https_port")}}<p class="hint">Where visitors connect.</p></div>
-<div class="fld"><label for="http-port">HTTP port</label><input id="http-port" class="inp mono" type="text" inputmode="numeric" name="http-port" value="{{.HTTP}}">
-{{template "configedit-errors" (.Errs.For "edge.http_port")}}<p class="hint">Only redirects to HTTPS.</p></div>
 </div>
 </details>
 <div class="wnav"><button class="btn" type="submit" name="go" value="next">Continue</button></div>
@@ -114,13 +110,13 @@ networks:
 {{/* ---------------------------------------------------------------- 4 */}}
 {{define "wizard-review"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="review">
 <div><h2 class="h2 wtitle">Review</h2>
-<p class="ink2">This is the <span class="kbd">hearthgate.yml</span> the UI will write. Generating also creates the tunnel keys and both stacks’ files.</p></div>
+<p class="ink2">This is the <span class="kbd">hearthgate.yml</span> the UI will write. Generating also makes both WireGuard key pairs, looks up the VPS address and writes both stacks’ files.</p></div>
 {{template "wizard-top" .}}
 <pre class="term wrap">{{.YAML}}</pre>
 <ul class="wlist">
-<li><span class="kbd">generated/state.json</span> holds both WireGuard keys. Keep it private and backed up.</li>
-<li><span class="kbd">generated/home/</span>: the home gateway is already running and loads these by itself. It also starts reporting the tunnel’s state to the dashboard.</li>
-<li><span class="kbd">generated/edge/</span>: the four files for the VPS. You install them in the last step.</li>
+<li><span class="kbd">state.json</span>, in Hearthgate’s data volume, holds both key pairs, home’s and the edge’s. Keep it private and backed up.</li>
+<li>Home’s files go into the WireGuard and Caddy volumes. Caddy loads its file by itself; home’s WireGuard needs one restart, shown once they are written.</li>
+<li>The four edge files for the VPS. You install them in the last step.</li>
 </ul>
 <div class="wnav"><button class="btn" type="submit" formaction="/setup/generate">Generate</button><button class="btn2" type="submit" name="go" value="preview">Update the preview</button><button class="btn2" type="submit" name="go" value="back">Back</button></div>
 </form>{{end}}
@@ -174,8 +170,9 @@ networks:
 <p>Download the four files, copy the archive to the VPS, then run these there, as a user that can run docker:</p>
 <div class="actions"><a class="btn2" href="/edge/bundle">Download hearthgate-edge.tar.gz</a><a class="btnq" href="/edge">See each file</a></div>
 <pre class="term">{{.Cmds.Extract}}
-{{.Cmds.Chmod}}
-{{.Cmds.Up}}</pre>
+cd {{.Cmds.Dir}}
+{{- range .Cmds.Run}}
+{{.}}{{end}}</pre>
 <ul class="wlist">
 {{- range .Files}}
 <li><span class="kbd">{{.Path}}</span> {{.What}}{{if .Secret}} (holds the edge’s keys: shown only on the Edge page, on request){{end}}</li>
@@ -199,12 +196,13 @@ networks:
 {{/* wizard-status: how Generate stands. A live region (setup-status). */}}
 {{define "wizard-status"}}{{with .Install}}
 {{- if eq .Gen "done"}}
-<div class="note ok"><span><strong>Generated.</strong> <span class="kbd">hearthgate.yml</span>, the tunnel keys and both stacks’ files are written, and the home gateway has loaded its files. It is waiting for the edge.</span></div>
+<div class="note ok"><span><strong>Generated.</strong> <span class="kbd">hearthgate.yml</span>, both key pairs and home’s files are written, and Caddy has loaded its file. The edge files are ready below.</span></div>
+<div class="note warn"><span><strong>Restart home’s WireGuard once.</strong> In the folder with Hearthgate’s compose file, run <span class="kbd">docker compose restart wireguard</span>. It started before Hearthgate wrote its <span class="kbd">wg0.conf</span>, and it doesn’t notice the file until it restarts.</span></div>
 {{- if .GenFresh}}
 <p><a class="btn" href="/setup?step=install">Continue</a></p>
 {{- end}}
 {{- else if eq .Gen "running"}}
-<div class="note info" role="status"><span><strong>Generating.</strong> The tunnel keys and both stacks’ files are being written.</span></div>
+<div class="note info" role="status"><span><strong>Generating.</strong> Both key pairs and home’s files are being written.</span></div>
 {{- else}}
 <div class="note bad" role="alert"><span><strong>Generating didn’t finish.</strong> {{if .GenText}}{{.GenText}}{{else}}It stopped before the files were written.{{end}} hearthgate.yml is saved and no key was replaced.</span></div>
 <form method="post" action="/setup/generate">{{template "csrf" $}}<button class="btn" type="submit"{{if .Busy}} disabled{{end}}>Generate again</button></form>

@@ -91,8 +91,14 @@ type opSpec struct {
 // opResult is what an operation says when it ends.
 type opResult struct {
 	Text string   // one or two sentences
-	Next []string // commands the user runs next, each shown as code
-	Link string   // a page that helps next ("/edge"), or ""
+	Next []string // commands the user runs next at home, each shown as code
+	// NextWhy says why Next is the user's to run.
+	NextWhy string
+	// EdgeNext are commands the user runs on the VPS, in EdgeDir (CB8: the
+	// manual edge path).
+	EdgeNext []string
+	EdgeDir  string
+	Link     string // a page that helps next ("/edge"), or ""
 	// Failed ends the operation as failed even though Run returned no
 	// error, with FailTitle as its heading (checks that failed).
 	Failed    bool
@@ -267,7 +273,7 @@ func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 	switch {
 	case err != nil:
 		run.Title = spec.Title + ": stopped"
-		res = opResult{Text: sentence(err.Error()), Next: res.Next, Link: res.Link}
+		res.Text, res.Failed, res.FailTitle = sentence(err.Error()), false, ""
 	case res.Failed:
 		run.Title = res.FailTitle
 		if run.Title == "" {
