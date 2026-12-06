@@ -121,6 +121,14 @@ func (c *Client) Run(ctx context.Context, script string, stdin io.Reader) ([]byt
 	return c.run(ctx, script, stdin, nil)
 }
 
+// RunStream is Run for a script whose output is the point (project's
+// SendEdge): each line of standard output is handed to onLine as it
+// arrives. CH2: added; the script redirects its standard error itself.
+func (c *Client) RunStream(ctx context.Context, script string, stdin io.Reader, onLine func(string)) error {
+	_, err := c.run(ctx, script, stdin, onLine)
+	return err
+}
+
 // run is Run, also handing each line of standard output to live as it
 // arrives.
 func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live func(string)) ([]byte, error) {

@@ -49,8 +49,10 @@ const (
 // edgeSteps are the parts of the Edge page's operations that leave the
 // process; tests replace them.
 type edgeSteps struct {
-	compose    func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error
-	push       func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p project.Progress) error
+	compose func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error
+	// send installs or updates the edge with edge's files (by path in the
+	// edge directory), sending only those that differ (CH2).
+	send       func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error)
 	waitTunnel func(ctx context.Context, c *remote.Client, cfg *config.Config, wait time.Duration, p project.Progress) error
 	logs       func(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, p project.Progress) error
 	query      func(ctx context.Context, c *remote.Client, cfg *config.Config, paths []string) (*project.EdgeState, error)
@@ -77,7 +79,9 @@ func defaultEdgeSteps() edgeSteps {
 			}
 			return fmt.Errorf("unknown edge action %q", action)
 		},
-		push:       project.Push,
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+			return project.SendEdge(ctx, c, cfg, edge, step, p)
+		},
 		waitTunnel: project.WaitForTunnel,
 		logs: func(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, p project.Progress) error {
 			return project.EdgeLogs(ctx, c, cfg, service, tail, false, p)
@@ -301,16 +305,18 @@ func (s *server) edgeDownPost(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Install the edge files
 
-// pushSpec installs the edge files as the last Apply rendered them (CB8: edge-applied.json), waits for
-// home to connect, and marks the files copied. update retitles it "Update
-// the edge to match" (Decision 18): the files name home's images.
+// pushSpec installs the edge files as the last Apply rendered them (CB8:
+// edge-applied.json), sending only those that differ on the edge (CH2), and
+// waits for home to connect when the tunnel restarted. update retitles it
+// "Update the edge to match": the edge drifted from what Hearthgate wrote,
+// or runs older images.
 func (s *server) pushSpec(update bool) opSpec {
 	title, done, kind := "Installing the edge files", "The edge has the current files", "edge-push"
 	if update {
 		title, done, kind = "Updating the edge", "The edge matches home", "edge-update"
 	}
 	return s.sshSpec(opSpec{Kind: kind, Title: title, Done: done,
-		Steps: []opStep{{Key: "push", Title: "Update the edge"}, {Key: "wait-tunnel", Title: "Wait for home to connect"}}},
+		Steps: []opStep{{Key: stepPush, Title: "Update the edge"}, {Key: stepWaitTunnel, Title: "Wait for home to connect"}}},
 		func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error) {
 			bundle, err := s.readEdgeFiles()
 			if err != nil {
@@ -320,27 +326,77 @@ func (s *server) pushSpec(update bool) opSpec {
 		})
 }
 
-// installEdge pushes bundle (paths relative to the edge directory), records
-// that the edge has it, and waits for the tunnel.
+// The steps of sending the edge its files.
+const (
+	stepPush       = "push"
+	stepWaitTunnel = "wait-tunnel"
+)
+
+// installEdge sends bundle (paths relative to the edge directory), records
+// what the edge has, and waits for the tunnel when it restarted.
 func (s *server) installEdge(ctx context.Context, cfg *config.Config, c *remote.Client, bundle render.Files, p project.Progress) (opResult, error) {
-	es := s.edge()
-	files := withEdgePrefix(bundle)
-	if err := es.steps.push(ctx, c, cfg, files, p); err != nil {
-		return opResult{Link: "/edge"}, fmt.Errorf("the edge didn't take its files: %v", err)
+	res, err := s.sendEdgeFiles(ctx, cfg, c, bundle, stepPush, p)
+	if err != nil {
+		return opResult{Link: "/edge"}, err
 	}
-	if _, err := s.markEdgeCopied(bundle, bundle.Paths(), markedByPush); err != nil {
-		s.log.Printf("saving %s: %v", fileEdgeCopied, err)
+	if !res.RestartsTunnel() {
+		return opResult{}, nil
 	}
-	if err := es.steps.waitTunnel(ctx, c, cfg, tunnelWait, p); err != nil {
+	if err := s.waitEdgeTunnel(ctx, cfg, c, p); err != nil {
 		if ctx.Err() != nil {
 			return opResult{}, ctx.Err()
-		}
-		for _, h := range project.TunnelHints(cfg) {
-			p.Emit(project.Event{Kind: project.EventLog, Step: "wait-tunnel", Text: "- " + h})
 		}
 		return opResult{Link: "/edge"}, errors.New("home has not connected to the edge. The edge has its files and is running, so this is about the home side or the path to it")
 	}
 	return opResult{}, nil
+}
+
+// sendEdgeFiles sends the edge bundle's files that differ there (CH2), then
+// marks the files the edge has now, sent or already there, in
+// edge-copied.json. Its error says whether the edge took the files.
+func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Config, c *remote.Client, bundle render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+	res, err := s.edge().steps.send(ctx, c, cfg, bundle, step, p)
+	if res != nil {
+		if has := res.Has(); len(has) > 0 {
+			if _, merr := s.markEdgeCopied(bundle, has, markedByPush); merr != nil {
+				s.log.Printf("saving %s: %v", fileEdgeCopied, merr)
+			}
+		}
+	}
+	return res, err
+}
+
+// waitEdgeTunnel waits for home to connect to the edge after a send that
+// started or restarted the edge's WireGuard, with the hints when it doesn't.
+func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) error {
+	err := s.edge().steps.waitTunnel(ctx, c, cfg, tunnelWait, p)
+	if err != nil && ctx.Err() == nil {
+		for _, h := range project.TunnelHints(cfg) {
+			p.Emit(project.Event{Kind: project.EventLog, Step: stepWaitTunnel, Text: "- " + h})
+		}
+	}
+	return err
+}
+
+// sendEdgeOverSSH is Apply's edge half (CB8's seam): with SSH on, it sends
+// the edge the files Apply just kept and runs what they need, then waits
+// for home to connect when the tunnel restarted. A tunnel that doesn't come
+// back is left to the checks after it. Without SSH it is the manual path.
+func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Progress) (bool, error) {
+	if pd.cfg.SSH == "" {
+		return false, nil
+	}
+	s := o.s
+	c := s.client(pd.cfg)
+	defer c.Close()
+	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), stepEdge, p)
+	if err != nil {
+		return false, err
+	}
+	if res.RestartsTunnel() && s.waitEdgeTunnel(ctx, pd.cfg, c, p) != nil && ctx.Err() == nil {
+		p.Emit(project.Event{Kind: project.EventLog, Step: stepWaitTunnel, Text: "Home hasn't connected yet; the checks below say more."})
+	}
+	return true, ctx.Err()
 }
 
 func (s *server) edgePushPost(w http.ResponseWriter, r *http.Request) {
@@ -435,8 +491,8 @@ func edgeStateFindings(cfg *config.Config, st *project.EdgeState, bundle render.
 		add(project.HopNone, project.StatusSkip, "cannot compare the edge with home until the edge files are generated")
 	case len(differ) > 0:
 		add(project.HopNone, project.StatusFail,
-			fmt.Sprintf("the edge is out of date: %s there from the last Apply (%s)", filesDiffer(len(differ)), strings.Join(differ, ", ")),
-			"send it the current files: Install the edge files, under Remote control")
+			fmt.Sprintf("the edge differs from what Hearthgate wrote: %s there (%s)", filesDiffer(len(differ)), strings.Join(differ, ", ")),
+			"send it the files Hearthgate wrote: Update the edge to match, under Remote control")
 	default:
 		add(project.HopNone, project.StatusOK, "the edge has the configuration generated at home")
 	}
@@ -575,6 +631,7 @@ type remoteView struct {
 	Access      sshAccessView
 	Status      *edgeStatusView
 	Stale       []string // edge files changed while SSH was off
+	Drift       []string // edge files changed on the VPS since Hearthgate wrote them (CH2)
 	Outdated    []imageRow
 	ConfirmStop bool
 	Running     bool // the last answer says both containers run
@@ -601,6 +658,7 @@ func (s *server) remoteView(cfg *config.Config, q url.Values, bundle render.File
 	v := &remoteView{Access: s.sshAccessView(cfg), ConfirmStop: q.Get("confirm") == "stop"}
 	if bundle != nil {
 		v.Stale = s.edgeStale(bundle)
+		v.Drift = s.edgeDrift(bundle)
 	}
 	es := s.edge()
 	es.mu.Lock()
@@ -627,6 +685,36 @@ func (s *server) remoteView(cfg *config.Config, q url.Values, bundle render.File
 	}
 	v.Outdated = s.outdatedImages()
 	return v
+}
+
+// edgeDrift lists the files of bundle (what Hearthgate last wrote,
+// edge-applied.json) that the edge had, as marked in edge-copied.json, but
+// whose checksum in an edge poll taken since differs: they were changed on
+// the VPS. A file not marked yet is waiting to be sent (edgeStale), not
+// drift; a poll from before the mark says nothing about it.
+func (s *server) edgeDrift(bundle render.Files) []string {
+	if s.store == nil {
+		return nil
+	}
+	sample, ok := s.store.LatestEdge()
+	if !ok || !sample.Installed {
+		return nil
+	}
+	edgeCopiedMu.Lock()
+	rec := s.loadEdgeCopied()
+	edgeCopiedMu.Unlock()
+	var out []string
+	for _, f := range edgeFiles {
+		b, ok := bundle[f.Path]
+		if !ok {
+			continue
+		}
+		want, mark := sha256Hex(b.Content), rec.Files[f.Path]
+		if mark.SHA256 == want && sample.At.After(mark.At) && sample.Files[f.Path] != want {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 // filesDiffer is "1 file differs", "2 files differ".

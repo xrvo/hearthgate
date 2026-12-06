@@ -113,12 +113,12 @@ func (e *edgeHarness) fakeSteps() {
 			e.call("compose " + action + " " + c.Target)
 			return nil
 		},
-		push: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p project.Progress) error {
-			e.call("push " + c.Target)
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+			e.call("send " + step + " " + c.Target)
 			e.mu.Lock()
 			e.pushed = files
 			e.mu.Unlock()
-			return nil
+			return &project.EdgeSend{Install: true, Sent: files.Paths(), Actions: []render.Action{render.ActionEdgeUp}, Copied: true}, nil
 		},
 		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
 			e.call("wait-tunnel")
@@ -613,8 +613,8 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	if r := e.postOp("/edge/push", nil); !r.OK || r.Kind != "edge-push" {
 		t.Fatalf("push: %+v", r)
 	}
-	wantStrings(t, "calls", e.callList(), []string{"push " + edgeTestTarget, "wait-tunnel"})
-	if len(e.pushed.WithPrefix(render.EdgeDir)) != 4 {
+	wantStrings(t, "calls", e.callList(), []string{"send push " + edgeTestTarget, "wait-tunnel"})
+	if len(e.pushed) != 4 {
 		t.Errorf("pushed %v", e.pushed.Paths())
 	}
 	wantStrings(t, "stale after a push", e.stale(), nil)
@@ -630,7 +630,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	}
 	wantStrings(t, "calls", e.callList(), []string{"public", "query", "probe-home"})
 	body := e.page("")
-	for _, want := range []string{"nginx container is not running", "the edge is out of date: 4 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
+	for _, want := range []string{"nginx container is not running", "the edge differs from what Hearthgate wrote: 4 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the status lacks %q", want)
 		}

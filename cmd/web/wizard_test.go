@@ -69,9 +69,9 @@ func newWizHarness(t *testing.T) *wizHarness {
 	wz.kickEvery = 5 * time.Millisecond
 	h.s.edge().steps = edgeSteps{
 		compose: func(context.Context, *remote.Client, *config.Config, project.Progress, string) error { return nil },
-		push: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p project.Progress) error {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 			w.call("push " + c.Target)
-			return nil
+			return &project.EdgeSend{Install: true, Sent: files.Paths(), Actions: []render.Action{render.ActionEdgeUp}, Copied: true}, nil
 		},
 		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
 			w.call("wait-tunnel")

@@ -43,7 +43,7 @@ func TestApplyKicksTheSamplers(t *testing.T) {
 		o := newOpsHarness(t)
 		ctl := &fake.Control{}
 		o.s.control = ctl
-		o.pending.set(sshDoc + opsTestAgent)
+		o.pending.set(opsTestConfig + opsTestAgent) // CH2: with SSH on, Apply sends
 		o.apply()
 		kicked(t, ctl, monitor.SourceProbe)
 	})

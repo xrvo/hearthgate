@@ -1,13 +1,21 @@
 package project
 
-// This file holds installing the edge bundle over SSH and waiting for home to
-// connect afterwards (ticket R3): ctl's push, apply and deploy, and
-// the web UI's Apply (P1) and "Install the edge files" (P4).
+// This file holds installing the edge over SSH and waiting for home to
+// connect afterwards: ctl's push, apply and deploy (ticket R3, the old
+// bundle), and the S3 send the web UI's Apply and Edge page use (CH2:
+// SendEdge, below).
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,4 +113,275 @@ func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Config, wait 
 		case <-time.After(tunnelPoll):
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// CH2: installing and updating the S3 edge over SSH (S3-step2-ssh.md § What
+// Hearthgate writes on the VPS). Push and remote's bundle above stay for
+// ctl until CE1.
+//
+// What reaches the VPS's shell: the edge directory, checked by the ssh.dir
+// grammar and double-quoted (remote.QuoteDir), and refused when it names no
+// directory of its own; the file names of EdgeFilePaths, constants, in the
+// archive and on the command lines; render.Action's constant commands. The
+// edge's answers (its checksums) only choose which of those files are sent;
+// no name, path or text from the edge is ever put on a command line.
+
+// EdgeFilePaths are the S3 edge files, by path in the edge directory
+// (render's edge keys minus render.EdgePrefix), in the order they are sent
+// and moved into place.
+var EdgeFilePaths = []string{
+	strings.TrimPrefix(render.EdgeCompose, render.EdgePrefix),
+	strings.TrimPrefix(render.EdgeWireGuardConf, render.EdgePrefix),
+	strings.TrimPrefix(render.EdgeRules, render.EdgePrefix),
+	strings.TrimPrefix(render.EdgeNginxConf, render.EdgePrefix),
+}
+
+// EdgeSender is what SendEdge needs from the connection to the edge.
+// *remote.Client has it; tests pass a fake.
+type EdgeSender interface {
+	CheckRemote
+	// RunStream runs a script with stdin, handing each line of its
+	// standard output to onLine as it arrives.
+	RunStream(ctx context.Context, script string, stdin io.Reader, onLine func(string)) error
+}
+
+// EdgeSend is what SendEdge did.
+type EdgeSend struct {
+	// Install is set when the edge had no compose.yml: `up -d` alone starts
+	// everything.
+	Install bool
+	// Same are the files the edge already had, Sent the ones sent, both in
+	// EdgeFilePaths order.
+	Same, Sent []string
+	// Actions are what the sent files need, in render.Action order: each
+	// one's Commands run after the move.
+	Actions []render.Action
+	// Copied is set once the sent files are in place on the edge, even when
+	// an action failed after that.
+	Copied bool
+}
+
+// Has lists the files the edge has now with the content sent: Same, and
+// Sent once Copied.
+func (r *EdgeSend) Has() []string {
+	if r.Copied {
+		return append(slices.Clone(r.Same), r.Sent...)
+	}
+	return slices.Clone(r.Same)
+}
+
+// RestartsTunnel reports whether the send started or restarted the edge's
+// WireGuard, so home has to connect again.
+func (r *EdgeSend) RestartsTunnel() bool {
+	return r.Copied && (slices.Contains(r.Actions, render.ActionEdgeUp) ||
+		slices.Contains(r.Actions, render.ActionEdgeRestartWireGuard))
+}
+
+// ErrNginxRefused is SendEdge's error when `nginx -t` refused the new
+// nginx.conf: nginx was not reloaded and keeps its old configuration.
+var ErrNginxRefused = errors.New("nginx -t refused the new nginx.conf, so nginx was not reloaded and still runs its old configuration")
+
+// markAction starts the line SendEdge's script prints before each command
+// of an action (actionMarker), so a failure is told by its command.
+const markAction = "hearthgate:action "
+
+// SendEdge installs or updates the edge: it asks the edge for the checksums
+// of EdgeFilePaths, then, in one session, sends the files of edge (by path
+// in the edge directory) whose checksum differs as a tar archive on
+// standard input, unpacks it into .incoming/, moves each file into place
+// and runs the smallest set of actions that covers them (EdgeSendActions).
+// A failing `nginx -t` stops before the reload (ErrNginxRefused). step is
+// the progress step its events go to. Recording what the edge has is the
+// caller's (EdgeSend.Has). Its errors say whether the edge took the files.
+func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render.Files, step string, p Progress) (*EdgeSend, error) {
+	res := &EdgeSend{}
+	if cfg.SSH == "" {
+		return res, errEdgeNoSSH
+	}
+	if _, err := edgeSendDir(cfg.EdgeDir); err != nil {
+		return res, err
+	}
+	for _, f := range EdgeFilePaths {
+		if _, ok := edge[f]; !ok {
+			return res, fmt.Errorf("there is no %s to send", f)
+		}
+	}
+	if rc, ok := c.(*remote.Client); ok {
+		defer edgeStderr(rc, p, step)()
+	}
+	log := func(text string) { p.Emit(Event{Kind: EventLog, Step: step, Text: text}) }
+	p.Emit(Event{Kind: EventStep, Step: step, Title: "Update the edge"})
+	log(fmt.Sprintf("Comparing the edge files with %s:%s ...", cfg.SSH, cfg.EdgeDir))
+	st, err := QueryEdge(ctx, c, cfg, EdgeFilePaths)
+	if err != nil {
+		return res, fmt.Errorf("the edge didn't take its new files: %w", err)
+	}
+	res.Install = !st.Installed
+	for _, f := range EdgeFilePaths {
+		sum := sha256.Sum256(edge[f].Content)
+		if st.Installed && st.Files[f] == hex.EncodeToString(sum[:]) {
+			res.Same = append(res.Same, f)
+		} else {
+			res.Sent = append(res.Sent, f)
+		}
+	}
+	if len(res.Sent) == 0 {
+		log("The edge already has these files: nothing to send.")
+		return res, nil
+	}
+	res.Actions = EdgeSendActions(res.Sent, res.Install)
+	script, err := EdgeSendScript(cfg.EdgeDir, res.Sent, res.Actions)
+	if err != nil {
+		return res, err
+	}
+	archive, err := EdgeArchive(edge, res.Sent, time.Now())
+	if err != nil {
+		return res, err
+	}
+	log(fmt.Sprintf("Sending %s: %s", plural(len(res.Sent), "file"), strings.Join(res.Sent, ", ")))
+	var running, marker string // the command running and its markAction line
+	err = c.RunStream(ctx, script, bytes.NewReader(archive), func(line string) {
+		if line == remote.MarkCopied {
+			res.Copied = true
+			log("The files are in place.")
+			return
+		}
+		if strings.HasPrefix(line, markAction) {
+			for _, a := range res.Actions {
+				for i, cmd := range a.Commands() {
+					if line == actionMarker(a, i) {
+						running, marker = cmd, line
+						log(cmd + " ...")
+						return
+					}
+				}
+			}
+		}
+		p.Emit(Event{Kind: EventLog, Step: step, Text: remote.Clean(line), Edge: true})
+	})
+	switch {
+	case err == nil || ctx.Err() != nil:
+	case !res.Copied:
+		err = fmt.Errorf("the edge didn't take its new files: %w", err)
+	case marker == actionMarker(render.ActionEdgeNginxReload, 0):
+		err = fmt.Errorf("%w (%v)", ErrNginxRefused, err)
+	case running != "":
+		err = fmt.Errorf("the edge has its new files, but %s failed: %w", running, err)
+	}
+	return res, err
+}
+
+// actionMarker is the line EdgeSendScript prints before the i-th command of
+// a.
+func actionMarker(a render.Action, i int) string {
+	return fmt.Sprintf("%s%d.%d", markAction, int(a), i)
+}
+
+// EdgeSendActions is what the sent files need, each action once, in
+// render.Action order. On a first install `up -d` alone covers them all.
+func EdgeSendActions(sent []string, install bool) []render.Action {
+	if install {
+		return []render.Action{render.ActionEdgeUp}
+	}
+	var out []render.Action
+	for _, f := range sent {
+		if a, ok := render.FileAction[render.EdgePrefix+f]; ok && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// edgeSendDir is the edge directory, quoted for the shell: it must pass the
+// ssh.dir grammar (remote.QuoteDir) and name a directory of its own, since
+// SendEdge makes it 0700.
+func edgeSendDir(dir string) (string, error) {
+	q, err := remote.QuoteDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if c := path.Clean(dir); c == "." || c == "/" {
+		return "", fmt.Errorf("edge directory %q is not a directory of its own", dir)
+	}
+	return q, nil
+}
+
+// EdgeSendScript is the script SendEdge runs, with the archive of sent on
+// its standard input. dir must pass edgeSendDir and each of sent be one of
+// EdgeFilePaths; otherwise no script is made. Each command of actions is
+// announced by its actionMarker line.
+func EdgeSendScript(dir string, sent []string, actions []render.Action) (string, error) {
+	qdir, err := edgeSendDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if len(sent) == 0 {
+		return "", errors.New("no edge file to send")
+	}
+	for _, p := range sent {
+		if !slices.Contains(EdgeFilePaths, p) {
+			return "", fmt.Errorf("%q is not an edge file", p)
+		}
+	}
+	in := render.EdgeIncomingDir
+	var b strings.Builder
+	fmt.Fprintf(&b, "set -eu\nexec 2>&1\numask 022\nmkdir -p %[1]s\nchmod %#o %[1]s\ncd %[1]s\n", qdir, render.EdgeDirMode)
+	fmt.Fprintf(&b, "rm -rf %[1]s\nmkdir -m %#o %[1]s\ntar -x -f - -C %[1]s\n", in, render.EdgeDirMode)
+	var dirs []string
+	for _, p := range sent {
+		if d, _, ok := strings.Cut(p, "/"); ok && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if len(dirs) > 0 {
+		fmt.Fprintf(&b, "mkdir -p %s\nchmod %#o %s\n", strings.Join(dirs, " "), render.EdgeSubdirMode, strings.Join(dirs, " "))
+	}
+	for _, p := range sent {
+		fmt.Fprintf(&b, "chmod %#o %s/%s\nmv -f %s/%s %s\n", render.EdgeFileMode, in, p, in, p, p)
+	}
+	fmt.Fprintf(&b, "rm -rf %s\necho %s\n", in, remote.MarkCopied)
+	for _, a := range actions {
+		for i, cmd := range a.Commands() {
+			fmt.Fprintf(&b, "echo %s\n%s\n", actionMarker(a, i), cmd)
+		}
+	}
+	return b.String(), nil
+}
+
+// EdgeArchive packs the files of edge named by sent (each one of
+// EdgeFilePaths, which is where every name in the archive comes from) as an
+// uncompressed tar archive, with their directories, at the edge's modes.
+func EdgeArchive(edge render.Files, sent []string, modTime time.Time) ([]byte, error) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	var dirs []string
+	for _, p := range sent {
+		if !slices.Contains(EdgeFilePaths, p) {
+			return nil, fmt.Errorf("%q is not an edge file", p)
+		}
+		f, ok := edge[p]
+		if !ok {
+			return nil, fmt.Errorf("there is no %s to send", p)
+		}
+		if d, _, ok := strings.Cut(p, "/"); ok && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+			if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d + "/",
+				Mode: int64(render.EdgeSubdirMode), ModTime: modTime}); err != nil {
+				return nil, err
+			}
+		}
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: p, Mode: int64(render.EdgeFileMode),
+			Size: int64(len(f.Content)), ModTime: modTime}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(f.Content); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

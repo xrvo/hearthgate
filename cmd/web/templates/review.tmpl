@@ -50,7 +50,11 @@ keys). */}}
 <p class="small muted">No change on the edge.</p>
 {{- end}}
 {{- if .EdgeNext}}
-<p class="hint">{{if .SSH}}SSH can’t send them yet: {{else}}SSH access is off: {{end}}after applying, copy them to the VPS from the Edge page, then in <code>{{.EdgeDir}}</code> run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+{{- if .SSH}}{{/* CH2: Apply sends them */}}
+<p class="hint">Apply sends the files that differ to the VPS over SSH, then in <code>{{.EdgeDir}}</code> runs {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+{{- else}}
+<p class="hint">SSH access is off: after applying, copy them to the VPS from the Edge page, then in <code>{{.EdgeDir}}</code> run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+{{- end}}
 {{- end}}
 </section>
 </div>

@@ -46,7 +46,7 @@ func TestPreflightEdge(t *testing.T) {
 		r := &fakeRemote{out: out, err: err}
 		var streamed int
 		fs := PreflightEdge(context.Background(), r, cfg, func(Finding) { streamed++ })
-		if streamed != len(fs) || len(r.called) != 1 || !strings.Contains(r.called[0], "cd hearthgate ") {
+		if streamed != len(fs) || len(r.called) == 0 || !strings.Contains(r.called[0], `cd "hearthgate" `) { // CH2: nginx running adds the agent check
 			t.Errorf("streamed %d of %d, ran %q", streamed, len(fs), r.called)
 		}
 		for _, f := range fs {
@@ -79,13 +79,37 @@ func TestPreflightEdge(t *testing.T) {
 		}
 	}
 
-	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\n::listen\ntcp [::]:443\n", nil)
+	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\nnginx\n::listen\ntcp [::]:443\nudp *:51820\n", nil)
 	if got := messages(fs); !strings.Contains(got, "ok the edge is already running there") || strings.Contains(got, "fail") {
 		t.Errorf("edge running:\n%s", got)
+	}
+	// CH2: a port is held by the edge only when the service that publishes
+	// it runs.
+	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\n::listen\nudp *:51820\n", nil)
+	if got := messages(fs); !strings.Contains(got, "ok ports 443/tcp, 80/tcp, 51820/udp are free on the VPS or held by the edge") || strings.Contains(got, "fail") {
+		t.Errorf("wireguard running:\n%s", got)
+	}
+	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\n::listen\ntcp [::]:443\nudp *:51820\n", nil)
+	if got := messages(fs); !strings.Contains(got, "fail 1 port already in use on the VPS by another program: 443/tcp") {
+		t.Errorf("443 held while nginx is stopped:\n%s", got)
 	}
 	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\n", nil)
 	if f := fs[len(fs)-1]; f.Status != StatusSkip || !strings.Contains(f.Message, "no ss or netstat") {
 		t.Errorf("no port listing: %+v", f)
+	}
+}
+
+// CH2: an edge directory that fails the ssh.dir grammar never reaches the
+// VPS's shell.
+func TestPreflightEdgeRefusesABadDir(t *testing.T) {
+	cfg := parse(t, sshConfig)
+	for _, dir := range []string{`x"; rm -rf ~; "`, "$(id)", "../etc", "-rf", "a b", "a`b`", ""} {
+		cfg.EdgeDir = dir
+		r := &fakeRemote{out: "::docker\n29.9.3\n"}
+		fs := PreflightEdge(context.Background(), r, cfg, nil)
+		if len(r.called) != 0 || len(fs) != 1 || fs[0].Status != StatusFail {
+			t.Errorf("dir %q: ran %q, found %+v", dir, r.called, fs)
+		}
 	}
 }
 
