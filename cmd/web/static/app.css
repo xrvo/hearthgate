@@ -680,3 +680,7 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 /* ---- CX1 ---- */
 .uireach > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .uireach p { margin: 0; }
+
+/* ---- CM1 ---- */
+.agentsetup { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.agentsetup p { margin: 8px 0; }

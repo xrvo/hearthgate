@@ -1,8 +1,8 @@
-{{/* Ticket P3: the Agents list. Data: *agentsData. */}}
+{{/* Ticket P3, CM1: the Agents list, with what to paste for each agent. Data: *agentsData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div class="pagehead">
 <div><h1 class="h1">Agents</h1>
-<p class="ink2">Containers on the VPS that your home hubs connect to, such as a monitoring agent. Changes wait in the tray until you apply them.</p></div>
+<p class="ink2">Monitoring agents on the VPS that hubs at home connect to, such as a Beszel agent. Each gets a port from {{.Fixed.First}} to {{.Fixed.Last}}: a hub on {{.Fixed.MgmtNetwork}} dials <span class="mono">{{.Fixed.Gateway}}:&lt;port&gt;</span> and the tunnel carries it to the agent. Changes wait in the tray until you apply them; an agent change reloads edge nginx and leaves the tunnel up.</p></div>
 {{- if .File.Managed}}
 <a class="btn" href="/agents/new">Add an agent</a>
 {{- end}}
@@ -23,13 +23,13 @@
 <section class="card cardp" aria-label="Agents">
 {{- if .Agents}}
 <table class="tbl">
-<thead><tr><th scope="col">Name</th><th scope="col">Container on the VPS</th><th scope="col">Port at home</th>{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
+<thead><tr><th scope="col">Name</th><th scope="col">Agent on the VPS</th><th scope="col">Hubs connect to</th>{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
 <tbody>
 {{- range .Agents}}
 <tr>
 <td class="mono">{{.Name}}</td>
 <td class="mono">{{.Target}}</td>
-<td class="mono">{{if .Listen}}{{.Listen}}{{end}}</td>
+<td>{{if .InRange}}<span class="mono">{{.Hub}}</span>{{else}}<span class="mono">{{.Port}}</span> <span class="ink2">isn't a port hubs can use: edit the agent to pick one from {{$.Data.Fixed.First}} to {{$.Data.Fixed.Last}}.</span>{{end}}</td>
 {{- if $.Data.File.Managed}}
 <td><div class="actions">
 <a class="btn2" href="/agents/edit?name={{.Name}}">Edit</a>
@@ -40,6 +40,22 @@
 {{- end}}
 </tbody>
 </table>
+{{- range .Agents}}
+<details class="agentsetup">
+<summary>Set up <span class="mono">{{.Name}}</span></summary>
+{{- if .Host}}
+<p>The agent runs on the VPS host and listens on port <span class="mono">{{.TargetPort}}</span>. Edge nginx reaches it at <span class="mono">{{$.Data.Fixed.EdgeHostIP}}:{{.TargetPort}}</span>, the gateway of {{$.Data.Fixed.EdgeNetwork}}, so the host's firewall must let {{$.Data.Fixed.EdgeSubnet}} in on that port.</p>
+{{- else if .AgentCompose}}
+<p>In the agent's compose file on the VPS, join {{$.Data.Fixed.EdgeNetwork}}, which Hearthgate's edge creates:</p>
+<pre class="term wrap">{{.AgentCompose}}</pre>
+{{- end}}
+{{- if .InRange}}
+<p>In the hub's compose file at home, join {{$.Data.Fixed.MgmtNetwork}}:</p>
+<pre class="term wrap">{{.HubCompose}}</pre>
+<p>Then add the agent in the hub with host <span class="mono">{{$.Data.Fixed.Gateway}}</span> and port <span class="mono">{{.Port}}</span> (<span class="mono">{{.Hub}}</span>).</p>
+{{- end}}
+</details>
+{{- end}}
 {{- else}}
 <p>No agents. Add one if a hub at home should reach a container on the VPS.</p>
 {{- end}}

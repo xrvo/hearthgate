@@ -26,6 +26,30 @@ stream {
 		proxy_pass {{.WireGuardIP}}:{{.HTTPPort}};
 		proxy_protocol on;
 	}
-{{- /* CM1: the agent servers (one per agent, listening on its port) and the
-       EdgeHashPort server returning .EdgeAnswer go here, inside stream. */}}
+{{- /* CM1: every value below passed config.CheckAgents or is a constant. */}}
+{{- if .Agents}}
+
+	# Monitoring agents. Hubs at home dial gateway:<port>; both WireGuards forward the port here. Each
+	# server resolves its agent through Docker's DNS when a hub connects, so a stopped or missing agent
+	# doesn't stop nginx: the hub's connection closes within a second or two instead.
+	resolver 127.0.0.11 valid=10s ipv6=off;
+	resolver_timeout 1s;
+{{- range .Agents}}
+
+	# Agent {{.Name}}.
+	server {
+		listen {{.Port}};
+		set $u {{.Upstream}};
+		proxy_pass $u;
+		proxy_connect_timeout 2s;
+	}
+{{- end}}
+{{- end}}
+
+	# Reserved: answers with the hash of the edge files, then closes. Hearthgate reads it to tell that
+	# the tunnel is up and that the edge runs the files it last rendered.
+	server {
+		listen {{.EdgeHashPort}};
+		return "{{.EdgeAnswer}}";
+	}
 }
