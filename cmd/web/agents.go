@@ -16,14 +16,20 @@
 //
 // Until the store moves to config.Settings, the port is kept in the doc's
 // Listen (hearthgate.yml's agents.<name>.listen).
+//
+// CM3: each agent shows its probe status (CM2), and with SSH on, an agent
+// shown down says why, from project's edge check.
 package main
 
 import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 func init() {
@@ -72,6 +78,13 @@ type agentRow struct {
 	Hub          string // gateway:<port>
 	AgentCompose string // for a container target: its compose lines
 	HubCompose   string
+
+	// CM3: the probe's status and, for one shown down, the edge's reason.
+	Status   agentStatus
+	Why      string // from the edge check; "" when none
+	Checking bool   // down with SSH on, and the edge check has no answer yet
+	Rule     string // a host agent that timed out: the INPUT rule
+	UFWRule  string
 }
 
 type agentFormData struct {
@@ -128,6 +141,7 @@ func (s *server) renderAgents(w http.ResponseWriter, r *http.Request, status int
 	for _, a := range f.Doc.Agents {
 		d.Agents = append(d.Agents, agentRowOf(a))
 	}
+	s.agentStatuses(d.Agents) // CM3
 	s.render(w, r, status, "agents/index", page{Title: "Agents", Nav: "agents", Data: d})
 }
 
@@ -303,4 +317,110 @@ func (s *server) agentRemove(w http.ResponseWriter, r *http.Request) {
 	s.finishSave(w, r, err, s.backOr(r.PostFormValue("back"), "/agents?msg=removed"), func(status int, refusal string) {
 		s.renderAgents(w, r, status, &agentsData{Errs: f.Errs.Except(), Refusal: refusal})
 	})
+}
+
+// ---------------------------------------------------------------------------
+// CM3: agent status, and why one is down.
+
+// agentStatus is an agent's probe status as the page words it.
+type agentStatus struct {
+	Text, Dot string
+	Down      bool // the probe read monitor.AgentDown
+}
+
+// agentEdge is a server's edge agent check (project.AgentChecker: at most
+// once a minute). server.go has no field for it.
+type agentEdge struct {
+	checker project.AgentChecker
+	// remote returns the connection a check runs on and its closer; nil
+	// means s's shared SSH client. Tests set it.
+	remote func(cfg *config.Config) (project.CheckRemote, func())
+}
+
+var agentEdges sync.Map // *server → *agentEdge
+
+func (s *server) agentEdge() *agentEdge {
+	if v, ok := agentEdges.Load(s); ok {
+		return v.(*agentEdge)
+	}
+	v, _ := agentEdges.LoadOrStore(s, &agentEdge{})
+	return v.(*agentEdge)
+}
+
+// agentStatuses fills each row's probe status. With SSH on and an agent
+// down, it shows the edge check's reason, and starts a check in the
+// background when one is due; the page shows its answer on the next load.
+func (s *server) agentStatuses(rows []agentRow) {
+	gw, haveGW := s.reader().LatestGateway()
+	probed := map[int]monitor.AgentStatus{}
+	if haveGW {
+		for _, p := range gw.Agents {
+			probed[p.Port] = p.Status
+		}
+	}
+	cfg, err := readConfig(s.dir)
+	ssh := err == nil && cfg.SSH != ""
+	e := s.agentEdge()
+	last, haveLast := e.checker.Last()
+	anyDown := false
+	for i := range rows {
+		r := &rows[i]
+		st, ok := probed[r.Port]
+		switch {
+		case !ok || st == monitor.AgentUnknown:
+			r.Status = agentStatus{Text: "Not probed yet", Dot: "d-off"}
+		case st == monitor.AgentUp:
+			r.Status = agentStatus{Text: "Answering", Dot: "d-ok"}
+		case st == monitor.AgentNoTunnel:
+			r.Status = agentStatus{Text: "No tunnel", Dot: "d-off"}
+		case st == monitor.AgentNotOnEdge:
+			r.Status = agentStatus{Text: "Not on the edge yet: apply it", Dot: "d-warn"}
+		default:
+			r.Status = agentStatus{Text: "Down", Dot: "d-bad", Down: true}
+		}
+		if !r.Status.Down || !ssh {
+			continue
+		}
+		anyDown = true
+		res, found := last.Result(r.Name, r.Port)
+		switch {
+		case haveLast && last.Err != "":
+			r.Why = "The edge check failed: " + last.Err
+		case found && res.Reach == project.AgentReachable:
+			r.Why = "The edge reaches it: check the hub's settings, or wait for the next probe."
+		case found && res.Reach != project.AgentUnchecked:
+			r.Why = res.Why()
+			r.Rule, r.UFWRule = res.FirewallRule(), res.UFWRule()
+		default:
+			r.Checking = true
+		}
+	}
+	if anyDown {
+		s.kickAgentCheck(e, cfg)
+	}
+}
+
+// kickAgentCheck starts an edge agent check in the background when one is
+// due and no operation holds the edge.
+func (s *server) kickAgentCheck(e *agentEdge, cfg *config.Config) {
+	if !e.checker.Due(s.now()) || s.opLock == nil {
+		return
+	}
+	go func() {
+		if !s.opLock.TryLock() {
+			return // an operation runs; the next page load tries again
+		}
+		defer s.opLock.Unlock()
+		var c project.CheckRemote
+		done := func() {}
+		if e.remote != nil {
+			c, done = e.remote(cfg)
+		} else {
+			rc := s.client(cfg)
+			rc.MaxOutput = project.AgentCheckMaxOutput
+			c = rc
+		}
+		defer done()
+		e.checker.Run(s.ctx, c, cfg, s.now())
+	}()
 }

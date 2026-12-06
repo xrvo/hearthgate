@@ -3,11 +3,20 @@
 package main
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 func (c *configHarness) agentList() string {
@@ -144,5 +153,94 @@ func TestAgentFormsRefuseHostileValues(t *testing.T) {
 	}
 	if got := c.agentList(); got != "a a:1 45800|beszel beszel-agent:45876 45876" {
 		t.Errorf("agents = %q", got)
+	}
+}
+
+// CM3: an edge check answering from a fixed script, counting its runs.
+type agentCheckRemote struct {
+	mu   sync.Mutex
+	out  string
+	runs []string
+}
+
+func (f *agentCheckRemote) Run(context.Context, string, io.Reader) ([]byte, error) {
+	panic("the agent check runs through Compose")
+}
+
+func (f *agentCheckRemote) Compose(_ context.Context, args string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs = append(f.runs, args)
+	return []byte(f.out), nil
+}
+
+func (f *agentCheckRemote) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.runs)
+}
+
+// waitChecked waits for the background check to finish its run n.
+func waitChecked(t *testing.T, c *configHarness, f *agentCheckRemote, n int) {
+	t.Helper()
+	for range 200 {
+		if _, ok := c.s.agentEdge().checker.Last(); ok && f.count() == n && !c.s.agentEdge().checker.Due(c.s.now()) {
+			if c.s.opLock.TryLock() { // the goroutine has let go
+				c.s.opLock.Unlock()
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the edge check ran %d times, want %d", f.count(), n)
+}
+
+// CM3: an agent shown down says why, from the edge, at most once a minute;
+// a host agent that timed out shows its INPUT rule; without SSH nothing runs.
+func TestAgentsDownSaysWhy(t *testing.T) {
+	doc := strings.Replace(configTestDoc, "address: 198.51.100.7   # the VPS", "address: 198.51.100.7   # the VPS\n  ssh: me@198.51.100.7", 1) +
+		"  node: {target: host:9100, listen: 45801}\n  ok: {target: ok-agent:1, listen: 45802}\n"
+	c := newConfigHarness(t, doc)
+	c.adopt()
+	st := &fake.Store{}
+	st.AddGateway(monitor.GatewaySample{At: c.s.now(), Status: monitor.TunnelUp, Agents: []monitor.AgentPort{
+		{PathProbe: monitor.PathProbe{Port: 45801}, Status: monitor.AgentDown},
+		{PathProbe: monitor.PathProbe{Port: 45802}, Status: monitor.AgentUp},
+		{PathProbe: monitor.PathProbe{Port: 45876}, Status: monitor.AgentDown},
+	}})
+	c.s.store = st
+	f := &agentCheckRemote{out: "45876 noname\n45801 timeout\n45802 open\n"}
+	c.s.agentEdge().remote = func(*config.Config) (project.CheckRemote, func()) { return f, func() {} }
+
+	wantContains(t, "/agents", c.body("/agents"), "Down", "Answering", "Asking the edge why")
+	waitChecked(t, c, f, 1)
+	body := c.body("/agents")
+	wantContains(t, "/agents", body, "the edge finds no container named beszel-agent",
+		"its firewall drops 10.211.0.0/24", "sudo iptables -I INPUT -s 10.211.0.0/24 -p tcp --dport 9100 -j ACCEPT",
+		"sudo ufw allow from 10.211.0.0/24 to any port 9100 proto tcp")
+	if strings.Contains(body, "Asking the edge why") || strings.Count(body, "iptables") != 1 {
+		t.Errorf("an answered check still asks, or the rule shows twice")
+	}
+	// Within a minute nothing runs again; after it, one more check.
+	c.advance(30 * time.Second)
+	c.body("/agents")
+	time.Sleep(50 * time.Millisecond)
+	if n := f.count(); n != 1 {
+		t.Errorf("checked %d times within a minute", n)
+	}
+	c.advance(31 * time.Second)
+	c.body("/agents")
+	waitChecked(t, c, f, 2)
+
+	// Without SSH nothing runs, and nothing asks.
+	c2 := newConfigHarness(t, configTestDoc)
+	c2.adopt()
+	c2.s.store = st
+	f2 := &agentCheckRemote{}
+	c2.s.agentEdge().remote = func(*config.Config) (project.CheckRemote, func()) { return f2, func() {} }
+	body = c2.body("/agents")
+	time.Sleep(50 * time.Millisecond)
+	if f2.count() != 0 || strings.Contains(body, "Asking the edge") || !strings.Contains(body, "Down") {
+		t.Errorf("without SSH: %d checks", f2.count())
 	}
 }

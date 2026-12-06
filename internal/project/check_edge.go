@@ -84,12 +84,14 @@ func ComposeTooOld(v string) bool {
 	return major < minCompose[0] || (major == minCompose[0] && minor < minCompose[1])
 }
 
+// CM3: the S3 edge's file is compose.yml, so that ::running lists its
+// services and preflight can test the agents once nginx runs.
 const preflightScript = `echo ::docker
 docker version --format '{{.Server.Version}}' || exit $?
 echo ::compose
 docker compose version --short || exit $?
 echo ::running
-if cd %s 2>/dev/null && test -f docker-compose.yml; then docker compose ps --services --status running 2>/dev/null; fi
+if cd %s 2>/dev/null && test -f compose.yml; then docker compose ps --services --status running 2>/dev/null; fi
 if command -v ss >/dev/null 2>&1; then
 	echo ::listen
 	ss -H -ltn | awk '{print "tcp", $4}'
@@ -158,6 +160,13 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFin
 		})
 	default:
 		fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ports %s are free on the VPS", strings.Join(names, ", "))})
+	}
+	// CM3: with the edge's nginx running, test each agent from it; a host
+	// agent that times out gets its INPUT rule.
+	if len(cfg.Agents) > 0 && p.Running["nginx"] {
+		for _, f := range PreflightAgents(ctx, c, cfg, nil) {
+			fs.add(f)
+		}
 	}
 	return fs.list
 }
