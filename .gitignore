@@ -1,11 +1,8 @@
-# Your configuration and everything ctl generates from it, including keys.
+# A configuration and generated files from before the web UI wrote them into
+# volumes, including keys.
 /hearthgate.yml
 /generated/
 /.env
 
 # End-to-end test scratch space.
 /tests/e2e/.work/
-
-# Build output.
-/ctl
-/ctl.exe

@@ -114,7 +114,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 		f.Hop = HopEdge
 		f.Message = fmt.Sprintf("%s: cannot connect to the edge at %s: %v", hostname, addr, op.Err)
 		f.Hints = []string{
-			"if the edge stack is not running, start it: " + ctlPush,
+			"if the edge stack is not running, start it from the Edge page",
 			fmt.Sprintf("open %d/tcp in the VPS firewall and in the provider's security group", cfg.HTTPSPort),
 			fmt.Sprintf("check edge.address (%s) in hearthgate.yml", cfg.EdgeAddress),
 		}
@@ -143,7 +143,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 // through addr (EdgeHTTPS) but the app behind it did not answer: status is
 // Caddy's 502 (cannot reach the app) or 504 (the app timed out), or 0 when
 // no HTTP answer came back at all, with err saying why. The hop is HopApp.
-// ctl check sends no requests, so only M5's probe makes it.
+// The checks send no requests, so only M5's probe makes it.
 func AppFailure(cfg *config.Config, hostname, addr string, status int, err error) Finding {
 	app := "the app's container"
 	for _, p := range cfg.Publish {

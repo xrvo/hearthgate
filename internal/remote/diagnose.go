@@ -250,9 +250,9 @@ func (c *Client) explain(p problem, output string) string {
 			break
 		}
 		line("%s presented a different host key from the one saved on the first connection.", c.host())
-		line("ctl stopped before sending anything.")
-		line("  - If you reinstalled or replaced the VPS, this is expected: delete %s and run the", c.KnownHosts)
-		line("    command again. ctl will show the new key's fingerprint.")
+		line("Hearthgate stopped before sending anything.")
+		line("  - If you reinstalled or replaced the VPS, this is expected: delete %s and connect", c.KnownHosts)
+		line("    again. Hearthgate will show the new key's fingerprint.")
 		line("  - If you did not, something may be intercepting the connection. Find out before continuing.")
 
 	case problemNoDocker:

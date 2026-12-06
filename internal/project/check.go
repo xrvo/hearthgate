@@ -1,7 +1,7 @@
 package project
 
-// The check*.go files hold the checks of `ctl check` and deploy's preflight
-// (ticket R2), as functions that return Findings instead of printing them:
+// The check*.go files hold the checks the web UI runs and the edge
+// preflight (ticket R2), as functions that return Findings:
 //
 //   - check_dns.go: does each hostname resolve to the edge (CheckDNS, and
 //     CheckHostnameDNS for one hostname);
@@ -13,14 +13,12 @@ package project
 //     the tunnel's handshake age and hints.
 //
 // The functions that check a whole configuration also pass each Finding, as
-// it is made, to an optional onFinding callback, so ctl can print a line as
-// soon as its check is done; FindingsTo turns a Progress into one.
+// it is made, to an optional onFinding callback, so a caller can show a line
+// as soon as its check is done; FindingsTo turns a Progress into one.
 
-// Commands and pointers the hints name. cmd/ctl prints the same ones in its
-// own messages (cmdUp in ui.go, pushCommand in guard.go).
+// Commands and pointers the hints name.
 const (
 	composeUp = "docker compose up -d"
-	ctlPush   = "docker compose run --rm ctl push"
 	caddyLogs = "the gateway's log says more: docker compose logs caddy"
 )
 

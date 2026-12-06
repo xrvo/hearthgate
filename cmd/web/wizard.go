@@ -61,8 +61,7 @@ const fileWizardRun = "wizard-run"
 
 // setupNeeded reports whether the project has no generated/hearthgate.yml
 // yet, so the wizard has to run. The coordinator's GET / redirects to /setup
-// while it is true. A config that can't be read, or a top-level
-// hearthgate.yml that ctl hasn't moved into generated/, count as a config.
+// while it is true. A config that can't be read counts as a config.
 func (s *server) setupNeeded() bool {
 	f, err := s.configEdit().load()
 	return err == nil && f.Missing()
@@ -323,7 +322,7 @@ func (s *server) wizardPhase() (wizPhase, error) {
 	switch {
 	case f.Missing():
 		return phaseDraft, nil
-	case f.ReadOnly(), !s.wizardMarked():
+	case !s.wizardMarked():
 		return phaseNone, nil
 	}
 	if s.ops.project().HasState() {

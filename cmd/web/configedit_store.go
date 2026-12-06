@@ -2,8 +2,7 @@
 //
 // The file is /data/hearthgate.yml, reached through an os.Root on the data
 // directory so no link leads anywhere else, and written atomically at 0600
-// (project.WriteAtomic; CB6: no top-level link any more, so configReadOnly
-// is no longer reached). Every write records the file's SHA-256 in
+// (project.WriteAtomic). Every write records the file's SHA-256 in
 // last-write.sha256. A file that doesn't match it was changed outside
 // Hearthgate: nothing saves over it until it is adopted (validated, then
 // rewritten in the UI's form).
@@ -40,10 +39,9 @@ const (
 
 // Why a save or adoption is refused. Pages show configRefusal's text.
 var (
-	errConfigStale    = errors.New("hearthgate.yml changed since this page was shown")
-	errConfigOutside  = errors.New("hearthgate.yml was changed outside Hearthgate and must be adopted first")
-	errConfigReadOnly = errors.New("the top-level hearthgate.yml is not the link ctl makes: run `docker compose run --rm ctl apply` once")
-	errConfigMissing  = fmt.Errorf("there is no hearthgate.yml yet: %w", fs.ErrNotExist)
+	errConfigStale   = errors.New("hearthgate.yml changed since this page was shown")
+	errConfigOutside = errors.New("hearthgate.yml was changed outside Hearthgate and must be adopted first")
+	errConfigMissing = fmt.Errorf("there is no hearthgate.yml yet: %w", fs.ErrNotExist)
 	// errConfigInvalid: the form has problems, in its Errs.
 	errConfigInvalid = errors.New("the change has problems")
 	// errConfigNoUndo: the last change (an adoption, a new file, SSH on or
@@ -56,32 +54,26 @@ var (
 type configStatus int
 
 const (
-	configMissing  configStatus = iota + 1 // no hearthgate.yml yet (the wizard writes it)
-	configManaged                          // as the UI last wrote it
-	configOutside                          // changed outside Hearthgate: adopt it to edit it here
-	configReadOnly                         // the top-level file isn't R5's link: ctl apply once
+	configMissing configStatus = iota + 1 // no hearthgate.yml yet (the wizard writes it)
+	configManaged                         // as the UI last wrote it
+	configOutside                         // changed outside Hearthgate: adopt it to edit it here
 )
 
 // configFile is hearthgate.yml as it is now.
 type configFile struct {
 	Status configStatus
-	// Raw is the file. For configReadOnly it is the top-level file, the one
-	// ctl will keep.
+	// Raw is the file.
 	Raw []byte
-	// Hash is Raw's SHA-256, the form hash; "" when there is no file, and
-	// for configReadOnly, where nothing saves.
+	// Hash is Raw's SHA-256, the form hash; "" when there is no file.
 	Hash string
 	Cfg  *config.Config // nil when Raw doesn't parse
 	Err  error          // why it doesn't parse
 	Doc  configDoc      // docOf(Cfg)
-	// Why says what is wrong with the top-level file (configReadOnly).
-	Why string
 }
 
-func (f *configFile) Missing() bool  { return f.Status == configMissing }
-func (f *configFile) Managed() bool  { return f.Status == configManaged }
-func (f *configFile) Outside() bool  { return f.Status == configOutside }
-func (f *configFile) ReadOnly() bool { return f.Status == configReadOnly }
+func (f *configFile) Missing() bool { return f.Status == configMissing }
+func (f *configFile) Managed() bool { return f.Status == configManaged }
+func (f *configFile) Outside() bool { return f.Status == configOutside }
 
 // Editable reports whether a form may save: the file is the UI's, or the
 // wizard is making it.
@@ -237,7 +229,7 @@ func (e *configEditor) put(out []byte, create bool) error {
 //
 // It returns errConfigInvalid when f.Errs has problems, those f had and
 // config.Parse's, by field, and writes nothing; errConfigStale,
-// errConfigOutside or errConfigReadOnly when the file can't be saved over
+// errConfigOutside when the file can't be saved over
 // (configRefusal says why); or edit's own error. It refuses a new edge.ssh
 // on an existing file (errConfigSSH): only the SSH setup sets it.
 func (e *configEditor) save(f *configForm, title string, edit func(d *configDoc) error) error {
@@ -248,8 +240,6 @@ func (e *configEditor) save(f *configForm, title string, edit func(d *configDoc)
 		return err
 	}
 	switch {
-	case cur.ReadOnly():
-		return errConfigReadOnly
 	case f.Hash() != cur.Hash:
 		return errConfigStale
 	case cur.Outside():
@@ -315,8 +305,6 @@ func (e *configEditor) adopt(hash string) error {
 		return err
 	}
 	switch {
-	case cur.ReadOnly():
-		return errConfigReadOnly
 	case cur.Missing():
 		return errConfigMissing
 	case hash != cur.Hash:
@@ -353,8 +341,6 @@ func (e *configEditor) revert(hash string, all bool) error {
 	}
 	n := len(e.edits)
 	switch {
-	case cur.ReadOnly():
-		return errConfigReadOnly
 	case cur.Outside():
 		return errConfigOutside
 	case hash != cur.Hash || n == 0 || e.edits[n-1].hash != cur.Hash:
@@ -398,8 +384,6 @@ func (e *configEditor) rewrite(change func(doc []byte) ([]byte, error)) error {
 		return err
 	}
 	switch {
-	case cur.ReadOnly():
-		return errConfigReadOnly
 	case cur.Missing():
 		return errConfigMissing
 	}
@@ -437,8 +421,6 @@ func configRefusal(err error) string {
 		return "hearthgate.yml changed since this page was shown, so nothing was saved. Here it is as it is now."
 	case errors.Is(err, errConfigOutside):
 		return "hearthgate.yml was changed outside Hearthgate, so nothing was saved. Review the change and adopt it first."
-	case errors.Is(err, errConfigReadOnly):
-		return "hearthgate.yml can't be edited here until `docker compose run --rm ctl apply` has run once."
 	case errors.Is(err, errConfigMissing):
 		return "There is no hearthgate.yml yet. Finish the setup first."
 	case errors.Is(err, errConfigNoUndo):
@@ -455,15 +437,12 @@ func configRefusal(err error) string {
 // configPending is the PendingSource P1's Review, Apply and the tray use.
 type configPending struct{ s *server }
 
-// Config is hearthgate.yml as saved. While the top-level file is not R5's
-// link, it is an error: that file wins once ctl runs.
+// Config is hearthgate.yml as saved.
 func (c configPending) Config() (*config.Config, error) {
 	f, err := c.s.configEdit().load()
 	switch {
 	case err != nil:
 		return nil, err
-	case f.ReadOnly():
-		return nil, errConfigReadOnly
 	case f.Missing():
 		return nil, errConfigMissing
 	case f.Cfg == nil:

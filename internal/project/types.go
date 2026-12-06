@@ -1,11 +1,9 @@
-// Package project holds what ctl and the web UI share: the config model, init
-// and apply, the checks, and the edge operations (plan B step 1, tickets
-// R1–R3).
+// Package project holds what the web UI runs: setup and apply, the checks,
+// and the edge operations (plan B step 1, tickets R1–R3; plan C).
 //
 // This file is the contract those tickets and their consumers build against
 // (ticket C0). Operations report progress by calling a Progress with Events;
-// checks report Findings. ctl prints both exactly as it prints today; the web
-// UI shows them on its progress strip (P1) and the sampler stores them (M5).
+// checks report Findings. The web UI shows them on its progress strip (P1) and the sampler stores them (M5).
 package project
 
 import "time"
@@ -35,7 +33,7 @@ func Hops() []Hop {
 	return []Hop{HopDNS, HopEdge, HopTunnel, HopGateway, HopCertificate, HopApp}
 }
 
-// Status is the outcome of one check. The words match what ctl prints in
+// Status is the outcome of one check. The words match what was printed in
 // front of each check line ("ok", "warn", "FAIL" for StatusFail, "skip").
 // The zero value is not a valid status.
 type Status string
@@ -43,14 +41,14 @@ type Status string
 const (
 	StatusOK   Status = "ok"   // the check passed
 	StatusWarn Status = "warn" // it will cause trouble but is not broken now (DNS elsewhere, say)
-	StatusFail Status = "fail" // broken now; counts towards ctl's "N checks failed"
+	StatusFail Status = "fail" // broken now; counts towards "N checks failed"
 	StatusSkip Status = "skip" // could not be checked, and why is in Message
 )
 
-// Finding is the result of one check, as one line of `ctl check` prints it.
+// Finding is the result of one check, as one line of the checks shows it.
 //
 // Produced by R2 (check, status, deploy's preflight), and by M5 for the
-// probe's failing hop. Consumed by ctl's printer, P1 (progress strip, Review),
+// probe's failing hop. Consumed by P1 (progress strip, Review),
 // P4 (Edge page checks), P5 (the hostname page's hop checklist), V2 (the map
 // names the first broken hop with Hints[0]) and M2 (events carry the hop).
 //
@@ -63,16 +61,16 @@ type Finding struct {
 	// Hostname is the published hostname the finding is about, or "" when it
 	// is about the whole setup (configuration, tunnel, edge containers).
 	Hostname string
-	// Message is one line without a trailing newline: what ctl prints after
+	// Message is one line without a trailing newline: what is shown after
 	// the status word, e.g. "app.example.com: trusted certificate, expires in
 	// 61 days".
 	Message string
 	// Detail is an optional explanation, usually an error's text, that may
-	// run over several lines separated by "\n". ctl prints it indented under
+	// run over several lines separated by "\n". It is shown indented under
 	// Message. Empty when there is none.
 	Detail string
 	// Hints are what usually causes a warning or failure and how to fix it,
-	// in the order ctl prints them ("- " is added by the printer, not stored
+	// in the order they are shown ("- " is added by the printer, not stored
 	// here). Empty for StatusOK.
 	Hints []string
 }
@@ -83,7 +81,7 @@ type EventKind string
 const (
 	// EventStep starts a step: Step and Title are set. A step ends when the
 	// next one starts or the operation returns. For checks, steps are the
-	// sections ctl prints in bold ("DNS", "Public endpoints", ...).
+	// sections shown in bold ("DNS", "Public endpoints", ...).
 	EventStep EventKind = "step"
 	// EventFinding carries one check result in Finding.
 	EventFinding EventKind = "finding"
@@ -95,7 +93,7 @@ const (
 // Event is one progress report from an operation in this package: init,
 // apply, push, deploy, check, the edge operations (R1–R3).
 //
-// Consumed by ctl, which prints it, and by P1's runner, which turns it into
+// Consumed by P1's runner, which turns it into
 // the progress strip (steps across the top, log lines "on demand" below).
 type Event struct {
 	Kind EventKind
@@ -104,8 +102,8 @@ type Event struct {
 	// first EventStep has been sent. P1 keys the strip on it; it is never
 	// shown.
 	Step string
-	// Title is the step's label for people, set on EventStep only: what ctl
-	// prints as a section heading, e.g. "Edge (deploy@203.0.113.5)".
+	// Title is the step's label for people, set on EventStep only: shown
+	// as a section heading, e.g. "Edge (deploy@203.0.113.5)".
 	Title string
 	// Text is one line without a trailing newline, set on EventLog only.
 	Text string
@@ -133,12 +131,11 @@ func (p Progress) Emit(e Event) {
 
 // MaxHandshakeAge is the oldest a WireGuard handshake can be while the tunnel
 // counts as up: WireGuard renews every two minutes while the 25 second
-// keepalive flows. R2 replaces cmd/ctl's private maxHandshakeAge with this;
-// M2, M3, V2 and M6 judge the tunnel hop by it.
+// keepalive flows. M2, M3, V2 and M6 judge the tunnel hop by it.
 const MaxHandshakeAge = 3 * time.Minute
 
 // CertificateRenewalWarning is how close to expiry a trusted certificate must
-// be for `ctl check` to fail it as "not renewed" (14 days). R2 uses it in
+// be for the checks to fail it as "not renewed" (14 days). R2 uses it in
 // place of the literal in check.go; M2 raises "certificate not renewing" at
 // the same point (B7).
 const CertificateRenewalWarning = 14 * 24 * time.Hour

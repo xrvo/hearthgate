@@ -25,7 +25,7 @@ const renewalJump = 24 * time.Hour
 // failed probe makes no incident and a flapping hostname makes no storm.
 //
 //   - hostname.down / hostname.up from ProbeSample.Up, with the failing hop
-//     and ctl check's message from the sample's Finding;
+//     and the check's message from the sample's Finding;
 //   - tunnel.down / tunnel.up from GatewaySample.TunnelUp, as the store's
 //     tunnel series reads it;
 //   - certificate.renewed when a hostname's certificate expiry moves forward
@@ -33,7 +33,7 @@ const renewalJump = 24 * time.Hour
 //     certificates renew several times a day);
 //   - certificate.not_renewing once per certificate, when it has under
 //     project.CertificateRenewalWarning left and tls.ca is letsencrypt (the
-//     same rule as ctl check);
+//     same rule as the checks);
 //   - dns.changed when a hostname's public DNS answer changes.
 //
 // The first state seen after start sets a baseline and makes no event,

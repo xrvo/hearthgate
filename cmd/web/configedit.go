@@ -34,8 +34,7 @@ import (
 const configHeader = `# Managed by the Hearthgate web UI. It rewrites this file whenever a change
 # is saved there, so comments and layout are not kept. You can still edit it
 # by hand: the web UI notices, and asks you to adopt the file before it saves
-# again. Apply a change from the web UI, or with:
-#   docker compose run --rm ctl apply
+# again. Apply a change from the web UI.
 
 `
 

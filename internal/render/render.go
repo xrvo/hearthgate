@@ -13,26 +13,11 @@ import (
 	"io/fs"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"text/template"
 
 	"github.com/xrvo/hearthgate/internal/config"
-	"github.com/xrvo/hearthgate/internal/keys"
-	"github.com/xrvo/hearthgate/internal/state"
 )
-
-// Paths of the rendered files, relative to the project directory.
-const (
-	HomeDir = "generated/home/"
-	EdgeDir = "generated/edge/"
-)
-
-// ExampleConfig is the starting hearthgate.yml that `ctl init` writes when
-// the project directory has none.
-//
-//go:embed templates/hearthgate.example.yml
-var ExampleConfig []byte
 
 //go:embed templates/*.tmpl
 var templateFS embed.FS
@@ -69,96 +54,12 @@ func (f Files) WithPrefix(prefix string) Files {
 	return out
 }
 
-type data struct {
-	*config.Config
-	HomePrivate, HomePublic string
-	EdgePrivate, EdgePublic string
-	Preshared               string
-	RedirectPort            string
-	EdgeHash                string
-	AgentPorts              []int // the agents' listen ports, ascending
-	Images
-}
-
 // Images are the images the edge stack runs: linuxserver/wireguard for the
 // tunnel, and nginx's official image for the proxy. The home stack's compose
-// file names its own and passes them to ctl, so both sides match.
+// file names them in Hearthgate's environment, so both sides match.
 type Images struct {
 	WireGuard string
 	Nginx     string
-}
-
-// Render produces every generated file for both sides, in the layout before
-// design S3 (generated/home/, generated/edge/). The web UI and ctl still use
-// it; CB8 moves them to RenderAll and deletes it with its templates. There is no .env
-// (plan C decision 12): the networks are fixed in compose.
-//
-// Each container gets a directory of its own, mounted read-only, so that the
-// proxies beside a tunnel cannot read its keys.
-func Render(cfg *config.Config, st *state.State, images Images) (Files, error) {
-	homePub, err := keys.Public(st.HomePrivate)
-	if err != nil {
-		return nil, fmt.Errorf("home key: %w", err)
-	}
-	edgePub, err := keys.Public(st.EdgePrivate)
-	if err != nil {
-		return nil, fmt.Errorf("edge key: %w", err)
-	}
-	d := data{
-		Config:      cfg,
-		HomePrivate: st.HomePrivate, HomePublic: homePub,
-		EdgePrivate: st.EdgePrivate, EdgePublic: edgePub,
-		Preshared: st.Preshared,
-		Images:    images,
-	}
-	for _, a := range cfg.Agents {
-		d.AgentPorts = append(d.AgentPorts, a.Listen)
-	}
-	sort.Ints(d.AgentPorts)
-	if cfg.HTTPSPort != 443 {
-		d.RedirectPort = ":" + strconv.Itoa(cfg.HTTPSPort)
-	}
-
-	files := Files{}
-	add := func(path, tmpl string, mode fs.FileMode) error {
-		var buf bytes.Buffer
-		if err := templates.ExecuteTemplate(&buf, tmpl, d); err != nil {
-			return fmt.Errorf("render %s: %w", path, err)
-		}
-		files[path] = File{Content: buf.Bytes(), Mode: mode}
-		return nil
-	}
-
-	steps := []struct {
-		path, tmpl string
-		mode       fs.FileMode
-	}{
-		// The gateway's watcher (docker-compose.yml) reads these three as
-		// data and never runs a line of them: the web UI can write here.
-		{HomeDir + "tunnel/wg0.conf", "home-wg0.conf.tmpl", 0o600},
-		{HomeDir + "tunnel/firewall.rules", "home-firewall.rules.tmpl", 0o644},
-		{HomeDir + "tunnel/agent-ports", "home-agent-ports.tmpl", 0o644},
-		{HomeDir + "caddy/Caddyfile", "home-Caddyfile.tmpl", 0o644},
-		{HomeDir + "stream/nginx.conf", "home-nginx.conf.tmpl", 0o644},
-		{EdgeDir + "tunnel/wg0.conf", "edge-wg0.conf.tmpl", 0o600},
-		{EdgeDir + "tunnel/firewall.sh", "edge-firewall.sh.tmpl", 0o644},
-		{EdgeDir + "tunnel-init/90-hearthgate-boot", "edge-boot.sh.tmpl", 0o755},
-		{EdgeDir + "proxy/nginx.conf", "edge-nginx.conf.tmpl", 0o644},
-	}
-	for _, s := range steps {
-		if err := add(s.path, s.tmpl, s.mode); err != nil {
-			return nil, err
-		}
-	}
-
-	// The hashes change whenever a mounted file changes, which is what makes
-	// `docker compose up -d` recreate the containers that read them.
-	d.EdgeHash = files.WithPrefix(EdgeDir).Hash()
-	if err := add(EdgeDir+"docker-compose.yml", "edge-compose.yml.tmpl", 0o644); err != nil {
-		return nil, err
-	}
-
-	return files, nil
 }
 
 // Hash identifies the content of a set of files.

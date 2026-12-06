@@ -97,14 +97,6 @@ func TestLineWriter(t *testing.T) {
 	}
 }
 
-// The edge directory reaches the remote shell quoted, and the install
-// command still fits in a pair of single quotes.
-func TestInstallScriptQuoting(t *testing.T) {
-	if s := InstallScript("hearthgate"); strings.Contains(s, "'") || s != `mkdir -p "hearthgate" && cd "hearthgate" && tar -xzf - && docker compose up -d --remove-orphans` {
-		t.Errorf("install script = %q", s)
-	}
-}
-
 // A directory or target outside the grammar never reaches a command.
 func TestHostileClientRefused(t *testing.T) {
 	ctx := context.Background()

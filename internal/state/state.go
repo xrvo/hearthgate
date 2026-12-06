@@ -1,4 +1,4 @@
-// Package state stores the secrets that must survive between ctl runs.
+// Package state stores the secrets that must survive between Hearthgate runs.
 package state
 
 import (
@@ -59,7 +59,7 @@ func Load(path string) (*State, error) {
 
 // NotFound is the error for a state file that doesn't exist at path.
 func NotFound(path string) error {
-	return fmt.Errorf("%s not found: run `ctl init` first", path)
+	return fmt.Errorf("%s not found: finish the setup first", path)
 }
 
 // Parse sanity-checks the contents of a state file; name is how errors

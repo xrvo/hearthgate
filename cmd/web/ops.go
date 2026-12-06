@@ -348,7 +348,7 @@ func capLine(s string) string {
 	return string([]rune(s)[:opMaxLineRune-1]) + "…"
 }
 
-// findingLines prints a Finding as `ctl check` does: the status word, the
+// findingLines prints a Finding as the checks always have: the status word, the
 // message, the detail indented, and the hints.
 func findingLines(f project.Finding) []string {
 	word := map[project.Status]string{project.StatusOK: "ok", project.StatusWarn: "warn",

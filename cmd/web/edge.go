@@ -375,7 +375,7 @@ var edgeMessages = map[string]struct{ Class, Text string }{
 	"moved":        {"warn", "The edge files changed since you opened this page, so nothing was marked. Here they are as they stand now."},
 	"ssh-on":       {"ok", "SSH access is on: saved edge.ssh to hearthgate.yml. The remote control panel is live."},
 	"ssh-off":      {"ok", "SSH access is off: removed edge.ssh from hearthgate.yml. Hearthgate no longer connects to the VPS; the key stays, so turning it back on needs only a new test."},
-	"trusted":      {"ok", "Saved the VPS’s host key in generated/known_hosts, the same file ctl uses."},
+	"trusted":      {"ok", "Saved the VPS’s host key. Hearthgate checks it on every connection."},
 	"test-first":   {"warn", "Test the connection first, and trust the VPS’s host key, then turn SSH access on."},
 	"stale-test":   {"warn", "The key you were shown is not the one from the latest test, so nothing was trusted. Compare the key shown now, then trust it or test again."},
 	"bad-user":     {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},

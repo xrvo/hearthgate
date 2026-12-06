@@ -482,7 +482,7 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 }
 
 // runChecks runs the checks Apply ends with: DNS and the public endpoints,
-// and with SSH the home firewall probed from the edge (as `ctl check`).
+// and with SSH the home firewall probed from the edge (as the full checks do).
 func runChecks(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) {
 	p.Emit(project.Event{Kind: project.EventStep, Step: "dns", Title: "DNS"})
 	project.CheckDNS(ctx, net.DefaultResolver.LookupHost, cfg, project.FindingsTo(p, "dns"))

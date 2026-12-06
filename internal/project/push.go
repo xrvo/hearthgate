@@ -1,8 +1,7 @@
 package project
 
 // This file holds installing the edge over SSH and waiting for home to
-// connect afterwards: ctl's push, apply and deploy (ticket R3, the old
-// bundle), and the S3 send the web UI's Apply and Edge page use (CH2:
+// connect afterwards: the S3 send the web UI's Apply and Edge page use (CH2:
 // SendEdge, below).
 
 import (
@@ -23,32 +22,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
 )
-
-// Push installs the edge bundle on the VPS and starts or updates the edge
-// stack. files are the generated files; only those under render.EdgeDir are
-// sent. Recording that the edge has them (ctl's generated/edge.pushed) is
-// the caller's.
-func Push(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, p Progress) error {
-	if cfg.SSH == "" {
-		return errEdgeNoSSH
-	}
-	const step = "push"
-	bundle := files.WithPrefix(render.EdgeDir)
-	defer edgeStderr(c, p, step)()
-	p.Emit(Event{Kind: EventStep, Step: step, Title: "Update the edge"})
-	p.Emit(Event{Kind: EventLog, Step: step, Text: fmt.Sprintf("Connecting to %s (port %d) ...", cfg.SSH, cfg.SSHPort)})
-	return c.Push(ctx, bundle, func(line string) {
-		if line == remote.MarkCopied {
-			n := fmt.Sprintf("%d files", len(bundle))
-			if len(bundle) == 1 {
-				n = "1 file"
-			}
-			p.Emit(Event{Kind: EventLog, Step: step, Text: fmt.Sprintf("Copied %s to %s:%s. Starting the edge stack ...", n, cfg.SSH, cfg.EdgeDir)})
-			return
-		}
-		p.Emit(Event{Kind: EventLog, Step: step, Text: line, Edge: true})
-	})
-}
 
 // ErrNotConnected is WaitForTunnel's error when home has no fresh handshake
 // with the edge by the deadline.
@@ -117,8 +90,7 @@ func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Config, wait 
 
 // ---------------------------------------------------------------------------
 // CH2: installing and updating the S3 edge over SSH (S3-step2-ssh.md § What
-// Hearthgate writes on the VPS). Push and remote's bundle above stay for
-// ctl until CE1.
+// Hearthgate writes on the VPS).
 //
 // What reaches the VPS's shell: the edge directory, checked by the ssh.dir
 // grammar and double-quoted (remote.QuoteDir), and refused when it names no
