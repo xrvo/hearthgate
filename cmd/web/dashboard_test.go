@@ -52,7 +52,7 @@ func newDashHarness(t *testing.T, sc monitor.MapScenario, series bool) *dashHarn
 	if err := os.MkdirAll(gen, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(gen, "hearthgate.yml"), []byte(dashTestConfig), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(h.s.dir, "hearthgate.yml"), []byte(dashTestConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.s.state.WriteFile(lastWriteName, []byte(hashOf([]byte(dashTestConfig))), 0o600); err != nil {

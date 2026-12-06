@@ -1,23 +1,21 @@
 package project
 
-// Confined writes (spike S3). ctl runs as root with the project directory
-// read-write, and the web UI can write everything under generated/. A link
-// the UI plants there (generated/edge/docker-compose.yml ->
-// ../../compose.override.yaml) must not let a root write land outside it:
-// compose would merge that file. So everything under generated/ is opened
-// through an os.Root, which refuses any path or link that leaves it, and the
-// only top-level file ever written is the hearthgate.yml link.
+// Confined writes. Everything Hearthgate writes stays in its volumes: the
+// data directory (Project.Dir, DataDir in the container) and the /out
+// volumes (volume.go). Until CB7 renders S3's files, the old rendered tree
+// lives under Dir/generated/. A link planted there
+// (generated/edge/docker-compose.yml -> ../../compose.override.yaml) must not
+// let a write land outside it, so everything under generated/ is opened
+// through an os.Root, which refuses any path or link that leaves it.
 
 import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/xrvo/hearthgate/internal/render"
@@ -90,15 +88,14 @@ func (p *Project) WriteGenerated(name string, data []byte, mode fs.FileMode) err
 	return writeIn(root, name, data, mode)
 }
 
-// writeIn writes name inside root. Most files are written in place, so a
-// bind mount of the file itself keeps pointing at it. The directories caddy
+// writeIn writes name inside root (the old generated/ tree, until CB7). Most
+// files are written in place, as plan B's bind mounts needed. The directories caddy
 // and stream watch (renamedDirs) are mounted whole, so a file there is
 // written to a temporary file beside it and renamed over it: their reload
 // loops never see a half-written config. A file private to its owner (a key
 // file: state.json, the wg0.conf files) is always replaced by rename too: a
 // crash or a full disk then leaves the old keys, and no wider-mode file ever
-// holds a key. generated/hearthgate.yml (0644) stays in place: the top-level
-// link and the web UI's inode check depend on it.
+// holds a key.
 func writeIn(root *os.Root, name string, data []byte, mode fs.FileMode) error {
 	dir := path.Dir(name)
 	if dir != "." {
@@ -122,32 +119,9 @@ var renamedDirs = []string{
 	strings.TrimPrefix(render.HomeDir, GeneratedDir+"/") + "stream",
 }
 
-// replaceIn writes data to a new temporary file in name's directory and
-// renames it over name, all inside root. A link at name is replaced, not
-// followed.
+// replaceIn writes data as name inside root, atomically (WriteAtomic).
 func replaceIn(root *os.Root, name string, data []byte, mode fs.FileMode) error {
-	tmp := path.Join(path.Dir(name), "."+path.Base(name)+".tmp-"+strconv.FormatUint(rand.Uint64(), 36))
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Chmod(mode)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = root.Rename(tmp, name)
-	}
-	if err != nil {
-		root.Remove(tmp)
-	}
-	return err
+	return WriteAtomic(root, name, data, mode)
 }
 
 // readProjectFile reads a rendered file by its path relative to the project,

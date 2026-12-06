@@ -58,7 +58,7 @@ const (
 	supportMaxEvents = 1000
 )
 
-// supportFile is a file of web-data (or, for plan B's layout, generated/) by
+// supportFile is a file of web-data (or of the project's data directory) by
 // name, and what it holds.
 type supportFile struct{ Name, What string }
 
@@ -215,12 +215,13 @@ func (s *server) supportVersion() string {
 }
 
 // supportRoots are the directories the data and secret files are looked up
-// in, first hit winning: web-data, then plan B's generated/ (state.json and
-// known_hosts are there until CB6 moves them to /data, which is web-data).
+// in, first hit winning: web-data, then the project's data directory (CB6:
+// state.json and known_hosts are flat there; in the container both are
+// /data).
 func (s *server) supportRoots() []*os.Root {
 	roots := []*os.Root{s.state}
 	if s.dir != "" {
-		if rt, err := os.OpenRoot(filepath.Join(s.dir, project.GeneratedDir)); err == nil {
+		if rt, err := os.OpenRoot(s.dir); err == nil {
 			roots = append(roots, rt)
 		}
 	}
@@ -228,7 +229,8 @@ func (s *server) supportRoots() []*os.Root {
 }
 
 // supportFileDirs are the directories whose files are the rendered ones:
-// plan B's generated/home and generated/edge, and S3's /out. CB7: when the
+// plan B's generated/home and generated/edge (until CB7 renders into /out),
+// and S3's /out. CB7: drop the generated/ entries, and when the
 // edge files are no longer on disk, add RenderAll's edge files as entries
 // under files/edge/; scrubSupport takes their keys out.
 func (s *server) supportFileDirs() []supportDir {

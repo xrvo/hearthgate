@@ -580,7 +580,7 @@ func TestSSHRoutesRefuseWithoutEdgeSSH(t *testing.T) {
 	if err := os.MkdirAll(gen, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(gen, "hearthgate.yml")
+	cfgPath := filepath.Join(h.s.dir, "hearthgate.yml")
 	write := func(path, content string) {
 		t.Helper()
 		os.Remove(path)

@@ -94,8 +94,8 @@ func TestInitWritesNothingWhenRenderFails(t *testing.T) {
 	if state.Exists(p.StatePath()) {
 		t.Error("keys were saved although rendering failed")
 	}
-	// generated/ holds only the config applyTestProject wrote, and the lock file.
-	if entries, _ := os.ReadDir(filepath.Join(p.Dir, "generated")); len(entries) != 2 || entries[0].Name() != lockName || entries[1].Name() != ConfigName {
+	// generated/ holds only the lock file (CB6: the config is beside it).
+	if entries, _ := os.ReadDir(filepath.Join(p.Dir, "generated")); len(entries) != 1 || entries[0].Name() != lockName {
 		t.Errorf("generated/ holds %v although rendering failed", entries)
 	}
 	if got := stepsOf(*events); !slices.Equal(got, []string{StepKeys, StepRender}) {

@@ -2,30 +2,27 @@ package project
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
-// Where the configuration lives (spike S3). hearthgate.yml is
-// generated/hearthgate.yml, the one file of the project the web UI can
-// write. The top-level hearthgate.yml is a relative link to it that only ctl
-// makes, so the file stays where users and the docs expect it.
+// Where the settings and the keys live: flat in the project's data
+// directory (Project.Dir; DataDir in the container), each written atomically
+// (WriteAtomic) at DataFileMode. There is no top-level link any more.
 const (
-	ConfigName = "hearthgate.yml"
-	// ConfigLink is the only link ctl accepts at the top-level hearthgate.yml.
-	ConfigLink = GeneratedDir + "/" + ConfigName
-	stateName  = "state.json"
+	ConfigName = SettingsFile
+	stateName  = StateFile
 )
 
 // CC1: where things are inside the S3 hearthgate container (plan C decision
-// 4; spikes/formats.md, "/data" and "Rendered files"). CB6 moves the code
-// above from /work to these; until then nothing uses them.
+// 4; spikes/formats.md, "/data" and "Rendered files").
 const (
 	// DataDir is the hearthgate volume: Hearthgate's own files, never
 	// mounted by another container. The image owns it 65532:0 0750.
@@ -49,7 +46,7 @@ const (
 )
 
 // Config returns the path of hearthgate.yml as messages name it: the -config
-// path, or the top-level link.
+// path, or Dir/hearthgate.yml.
 func (p *Project) Config() string {
 	if p.ConfigPath == "" {
 		return filepath.Join(p.Dir, ConfigName)
@@ -57,13 +54,54 @@ func (p *Project) Config() string {
 	return p.ConfigPath
 }
 
+// openData opens the data directory, Dir, as an os.Root, so no name or link
+// leads a read or a write out of it. With create, a missing Dir is made
+// (0700; in the container the image owns it).
+func (p *Project) openData(create bool) (*os.Root, error) {
+	if create {
+		if _, err := os.Lstat(p.Dir); errors.Is(err, fs.ErrNotExist) {
+			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return openDir(p.Dir)
+}
+
+// readData reads name in Dir, which must be a regular file.
+func (p *Project) readData(name string) ([]byte, error) {
+	root, err := p.openData(false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(p.Dir, name))
+	}
+	return root.ReadFile(name)
+}
+
+// writeData writes name in Dir at mode, atomically (WriteAtomic).
+func (p *Project) writeData(name string, data []byte, mode fs.FileMode) error {
+	root, err := p.openData(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return WriteAtomic(root, name, data, mode)
+}
+
 // ReadConfig reads hearthgate.yml: the -config path as given, or else
-// generated/hearthgate.yml, confined to generated/.
+// Dir/hearthgate.yml, confined to Dir.
 func (p *Project) ReadConfig() ([]byte, error) {
 	if p.ConfigPath != "" {
 		return os.ReadFile(p.ConfigPath)
 	}
-	return p.ReadGenerated(ConfigName)
+	return p.readData(ConfigName)
 }
 
 // HasConfig reports whether there is a hearthgate.yml to read.
@@ -72,157 +110,33 @@ func (p *Project) HasConfig() bool {
 		_, err := os.Stat(p.ConfigPath)
 		return err == nil
 	}
-	_, err := p.statGenerated(ConfigName)
+	_, err := p.readData(ConfigName)
 	return err == nil
 }
 
-// WriteConfig stores a new hearthgate.yml, owned like the project directory:
-// the -config path as given, or else generated/hearthgate.yml. It does not
-// make the top-level link: ctl calls SettleConfig for that. It does not check
-// content: write only a document that config.Parse accepts.
+// WriteConfig stores a new hearthgate.yml: the -config path as given, or else
+// Dir/hearthgate.yml, atomically at DataFileMode. It does not check content:
+// write only a document the parser accepts.
 func (p *Project) WriteConfig(content []byte) error {
 	if p.ConfigPath == "" {
-		return p.WriteGenerated(ConfigName, content, 0o644)
+		return p.writeData(ConfigName, content, DataFileMode)
 	}
 	return os.WriteFile(p.ConfigPath, content, 0o644)
 }
 
-// SettleConfig puts hearthgate.yml in its place before ctl runs a command.
-// Only ctl calls it: the web UI can't write the top level. With -config it
-// does nothing. Otherwise the top-level hearthgate.yml must be missing, a
-// regular file, or exactly the link to generated/hearthgate.yml:
-//   - missing, with a generated/hearthgate.yml (the web UI set it up): ctl
-//     makes the link.
-//   - a regular file and no generated/hearthgate.yml (0.1.x): ctl moves it
-//     there and leaves the link.
-//   - a regular file, and generated/hearthgate.yml too (an editor replaced
-//     the link with a file): if they match, or the top-level one is newer,
-//     ctl moves it there and leaves the link; if generated/hearthgate.yml is
-//     newer, ctl refuses and says which is which.
-//   - any other link, or anything else: ctl refuses.
-//
-// It takes the project lock (Lock) while it may change anything, and not when
-// the top-level file is a link, which it only checks.
-func (p *Project) SettleConfig() error {
-	if p.ConfigPath != "" {
-		return nil
-	}
-	top := filepath.Join(p.Dir, ConfigName)
-	info, err := os.Lstat(top)
-	topMissing := errors.Is(err, fs.ErrNotExist)
-	if err != nil && !topMissing {
-		return err
-	}
-	if topMissing {
-		if _, err := os.Lstat(filepath.Join(p.Dir, GeneratedDir)); errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-	}
-	if info == nil || info.Mode()&fs.ModeSymlink == 0 {
-		// A link is only checked, never changed: no lock for it.
-		unlock, err := p.Lock(context.Background())
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		// Look again under the lock: another command may have settled it.
-		info, err = os.Lstat(top)
-		topMissing = errors.Is(err, fs.ErrNotExist)
-		if err != nil && !topMissing {
-			return err
-		}
-	}
-	gen, err := p.ReadGenerated(ConfigName)
-	genMissing := errors.Is(err, fs.ErrNotExist)
-	if err != nil && !genMissing {
-		return err
-	}
-	switch {
-	case topMissing && genMissing:
-		return nil
-	case topMissing:
-		return p.linkConfig()
-	case info.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(top)
-		if err != nil {
-			return err
-		}
-		if filepath.ToSlash(target) != ConfigLink {
-			return fmt.Errorf("%s is a link to %q. ctl accepts it only as a regular file or as the link to %s that ctl makes: remove the link and run ctl again", top, target, ConfigLink)
-		}
-		return nil
-	case !info.Mode().IsRegular():
-		return fmt.Errorf("%s is not a regular file: remove it and run ctl again", top)
-	}
-
-	data, err := os.ReadFile(top)
-	if err != nil {
-		return err
-	}
-	if !genMissing && !bytes.Equal(data, gen) {
-		genInfo, err := p.statGenerated(ConfigName)
-		if err != nil {
-			return err
-		}
-		if !info.ModTime().After(genInfo.ModTime()) {
-			return fmt.Errorf("%s and %s are both files, and they differ.\n"+
-				"%s is newer: the web UI saves there. %s is older, probably edited by an editor that replaced the link with a file.\n"+
-				"Keep the one you want: copy it to %s, delete %s, and run ctl again", top, ConfigLink, ConfigLink, top, ConfigLink, top)
-		}
-	}
-	if genMissing || !bytes.Equal(data, gen) {
-		if !genMissing {
-			// The top-level file is newer and wins; keep what it replaces.
-			bak := ConfigName + ".bak"
-			mode := fs.FileMode(0o644)
-			if genInfo, err := p.statGenerated(ConfigName); err == nil {
-				mode = genInfo.Mode().Perm()
-			}
-			if err := p.WriteGenerated(bak, gen, mode); err != nil {
-				return fmt.Errorf("keeping the old %s as %s/%s: %w", ConfigLink, GeneratedDir, bak, err)
-			}
-			SettleNotice(fmt.Sprintf("%s was replaced by the newer %s; the old one is kept as %s/%s.", ConfigLink, top, GeneratedDir, bak))
-		}
-		if err := p.WriteGenerated(ConfigName, data, info.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	return p.linkConfig()
-}
-
-// SettleNotice reports something SettleConfig did that the user should know:
-// it prints to standard error. Tests replace it.
-var SettleNotice = func(msg string) { fmt.Fprintln(os.Stderr, "note: "+msg) }
-
-// linkConfig replaces the top-level hearthgate.yml with the link to
-// generated/hearthgate.yml in one rename, so there is no moment without it.
-func (p *Project) linkConfig() error {
-	top := filepath.Join(p.Dir, ConfigName)
-	tmp := filepath.Join(p.Dir, "."+ConfigName+".link")
-	os.Remove(tmp)
-	if err := os.Symlink(ConfigLink, tmp); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, top); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// StatePath returns the path of the saved keys, generated/state.json, as
-// messages name it.
-func (p *Project) StatePath() string { return filepath.Join(p.Dir, GeneratedDir, stateName) }
+// StatePath returns the path of the saved keys, Dir/state.json, as messages
+// name it.
+func (p *Project) StatePath() string { return filepath.Join(p.Dir, stateName) }
 
 // HasState reports whether the keys are saved.
 func (p *Project) HasState() bool {
-	_, err := p.statGenerated(stateName)
+	_, err := p.readData(stateName)
 	return err == nil
 }
 
-// LoadState reads and checks the saved keys, confined to generated/.
+// LoadState reads and checks the saved keys, confined to Dir.
 func (p *Project) LoadState() (*state.State, error) {
-	data, err := p.ReadGenerated(stateName)
+	data, err := p.readData(stateName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, state.NotFound(p.StatePath())
 	}
@@ -234,28 +148,52 @@ func (p *Project) LoadState() (*state.State, error) {
 
 // SaveState saves the keys, readable by their owner only. The file is
 // replaced by rename, so a crash or a full disk leaves the old keys whole;
-// the keys it replaces are kept as generated/state.json.bak (same mode) until
+// the keys it replaces are kept as state.json.bak (same mode) until
 // RemoveStateBackup, which runs once the new keys are in use.
 func (p *Project) SaveState(st *state.State) error {
 	data, err := st.Encode()
 	if err != nil {
 		return err
 	}
-	if old, err := p.ReadGenerated(stateName); err == nil && !bytes.Equal(old, data) {
-		if err := p.WriteGenerated(stateName+".bak", old, state.Mode); err != nil {
+	if old, err := p.readData(stateName); err == nil && !bytes.Equal(old, data) {
+		if err := p.writeData(stateName+".bak", old, state.Mode); err != nil {
 			return fmt.Errorf("keeping the previous keys as %s.bak: %w", stateName, err)
 		}
 	}
-	return p.WriteGenerated(stateName, data, state.Mode)
+	return p.writeData(stateName, data, state.Mode)
 }
 
-// RemoveStateBackup deletes generated/state.json.bak, the keys a rotation
-// replaced. It is kept only so a failed push can be retried or undone; once
-// the edge runs the new keys it would leave the old private keys on disk
-// after a rotation meant to retire them. A missing file is not an error, and
-// a link is removed, not followed.
+// preflightState checks, before Apply writes anything, that state.json and
+// its backup can be replaced: neither is a directory, and Dir takes a new
+// file.
+func (p *Project) preflightState() error {
+	root, err := p.openData(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, name := range []string{stateName, stateName + ".bak"} {
+		if info, err := root.Lstat(name); err == nil && !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
+			return fmt.Errorf("%s is not a regular file: remove it and try again", filepath.Join(p.Dir, name))
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	probe := ".probe-" + strconv.FormatUint(rand.Uint64(), 36)
+	f, err := root.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return root.Remove(probe)
+}
+
+// RemoveStateBackup deletes state.json.bak, the keys a rotation replaced.
+// It is kept only so a failed push can be retried or undone; once the edge
+// runs the new keys it would leave the old private keys on disk. A missing
+// file is not an error, and a link is removed, not followed.
 func (p *Project) RemoveStateBackup() error {
-	root, err := p.openGenerated(false)
+	root, err := p.openData(false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

@@ -40,7 +40,7 @@ func TestProjectPaths(t *testing.T) {
 	if got, want := p.Config(), filepath.Join("work", "hearthgate.yml"); got != want {
 		t.Errorf("Config() = %q, want %q", got, want)
 	}
-	if got, want := p.StatePath(), filepath.Join("work", "generated", "state.json"); got != want {
+	if got, want := p.StatePath(), filepath.Join("work", "state.json"); got != want {
 		t.Errorf("StatePath() = %q, want %q", got, want)
 	}
 	p.ConfigPath = filepath.Join("elsewhere", "my.yml")

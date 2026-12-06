@@ -8,7 +8,13 @@
 // certificate's fingerprint and, while nobody has chosen a password, a
 // single-use setup code, and serves the UI on port 8484.
 //
+// At every start it writes "{}" as Caddy's caddy.json when there is none, so
+// Caddy (which waits on Hearthgate's health) can start; it never rewrites a
+// file that is there (plan C decision 6).
+//
 //	web                  serve the UI
+//	web health           the healthcheck: exit 0 once caddy.json exists and
+//	                     the UI answers on 127.0.0.1:8484
 //	web reset-password   forget the password and print a fresh setup code
 //	                     (docker compose exec hearthgate web reset-password)
 package main
@@ -29,15 +35,20 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 var version = "dev"
 
-// Where things are inside the hearthgate container (plan A step 5).
+// Where things are inside the hearthgate container (plan C decision 4;
+// spikes/formats.md): the project's files and plan B's web data share the
+// hearthgate volume, /data, each under its own names.
 const (
-	projectDir = "/work"                   // the project, read-only except generated/
-	stateDir   = "/var/lib/hearthgate-web" // the web-data volume
+	projectDir = project.DataDir
+	stateDir   = project.DataDir
 	listenAddr = ":8484"
+	// healthTimeout bounds health's connect to the UI.
+	healthTimeout = 2 * time.Second
 )
 
 // Startup is what the process hands the server core (server.go) once it
@@ -46,9 +57,10 @@ type Startup struct {
 	// Context ends when the process starts shutting down (SIGTERM). Background
 	// work and long-lived responses (/live) stop when it does.
 	Context context.Context
-	// Dir is the project directory: read-only, except Dir/generated.
+	// Dir is the project's data directory (/data): hearthgate.yml,
+	// state.json and, until CB7, generated/.
 	Dir string
-	// State is the web-data volume, opened as a root so no name escapes it.
+	// State is the same volume, opened as a root so no name escapes it.
 	// The password hash lives in it as filePassword.
 	State *os.Root
 	// Code is the setup code that opens the claim. Claim with Code.Use.
@@ -80,11 +92,12 @@ type UI interface {
 // Until then the process serves a page that says the UI is missing.
 var newUI func(Startup) (UI, error)
 
-// guardHint is printed when web gets arguments it doesn't know. Someone who
-// moves only the image tag in an old compose file, whose ctl service has no
-// entrypoint, would otherwise start the web UI from `docker compose run --rm
-// ctl apply`.
-const guardHint = "This image starts the Hearthgate web UI by default. Run ctl through the compose file's ctl service (replace docker-compose.yml with this release's), or with --entrypoint ctl."
+// usage is printed when web gets arguments it doesn't know: an old compose
+// file's `docker compose run --rm ctl apply` must not start the UI.
+const usage = `usage:
+  hearthgate                  serve the web UI on port 8484
+  hearthgate health           exit 0 once caddy.json exists and the UI answers (the healthcheck)
+  hearthgate reset-password   forget the password and print a fresh setup code`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -95,8 +108,10 @@ func main() {
 // options holds what tests replace: the paths and the address.
 type options struct {
 	dir, state, addr string
-	out, errw        io.Writer
-	newUI            func(Startup) (UI, error)
+	// vol is where the home files go (/out), beside the data volume.
+	vol       project.Volumes
+	out, errw io.Writer
+	newUI     func(Startup) (UI, error)
 	// ready, when set, is told the address the server listens on.
 	ready func(net.Addr)
 }
@@ -104,6 +119,7 @@ type options struct {
 func defaultOptions() options {
 	return options{
 		dir: projectDir, state: stateDir, addr: listenAddr,
+		vol: project.DefaultVolumes,
 		out: os.Stdout, errw: os.Stderr,
 		newUI: newUI,
 	}
@@ -115,9 +131,55 @@ func run(ctx context.Context, args []string, o options) int {
 		return serve(ctx, o)
 	case len(args) == 1 && args[0] == "reset-password":
 		return resetPassword(o)
+	case len(args) == 1 && args[0] == "health":
+		return health(o)
 	}
-	fmt.Fprintf(o.errw, "web: unknown arguments %q\n%s\n", strings.Join(args, " "), guardHint)
+	fmt.Fprintf(o.errw, "web: unknown arguments %q\n%s\n", strings.Join(args, " "), usage)
 	return 2
+}
+
+// health is the container's healthcheck: exit 0 when caddy.json is a regular
+// file and a TCP connect to the UI succeeds within healthTimeout, otherwise
+// exit 1 with one line on stderr. It doesn't wait for the wizard: first start
+// writes caddy.json, and Caddy's own start waits on this.
+func health(o options) int {
+	if err := o.vol.CaddyReady(); err != nil {
+		fmt.Fprintln(o.errw, "unhealthy: no caddy.json yet:", err)
+		return 1
+	}
+	addr := healthAddr(o.addr)
+	c, err := net.DialTimeout("tcp", addr, healthTimeout)
+	if err != nil {
+		fmt.Fprintf(o.errw, "unhealthy: the UI doesn't answer on %s: %v\n", addr, err)
+		return 1
+	}
+	c.Close()
+	return 0
+}
+
+// healthAddr is where health finds the UI that listens on listen: loopback
+// for an empty or unspecified host.
+func healthAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// firstStart writes Caddy's first config when there is none (decision 6).
+func firstStart(o options) error {
+	wrote, err := o.vol.FirstStart()
+	if err != nil {
+		return fmt.Errorf("writing Caddy's first config: %w", err)
+	}
+	if wrote {
+		fmt.Fprintln(o.out, "Wrote an empty caddy.json so Caddy can start; Apply writes the real one.")
+	}
+	return nil
 }
 
 // openState opens web-data.
@@ -142,6 +204,9 @@ func serve(ctx context.Context, o options) int {
 		return fail(err)
 	}
 	defer state.Close()
+	if err := firstStart(o); err != nil {
+		return fail(err)
+	}
 
 	cert, made, err := loadOrCreateCert(state, time.Now())
 	if err != nil {

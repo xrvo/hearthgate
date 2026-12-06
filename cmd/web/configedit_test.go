@@ -29,7 +29,8 @@ agents:
 `
 
 // configHarness is a signed-in harness with a project directory holding
-// generated/ and, when doc isn't "", generated/hearthgate.yml.
+// generated/ and, when doc isn't "", hearthgate.yml (CB6: in the data
+// directory itself).
 type configHarness struct {
 	*harness
 	token, csrfToken string
@@ -50,7 +51,7 @@ func newConfigHarness(t *testing.T, doc string) *configHarness {
 	return c
 }
 
-func (c *configHarness) path() string { return filepath.Join(c.s.dir, "generated", "hearthgate.yml") }
+func (c *configHarness) path() string { return filepath.Join(c.s.dir, "hearthgate.yml") }
 
 // writeConfig writes hearthgate.yml in place, as an editor that keeps the
 // file would.
@@ -230,7 +231,7 @@ func TestConfigParseErrorsByField(t *testing.T) {
 	}
 }
 
-func TestConfigSaveWritesInPlaceAndRejectsStaleHash(t *testing.T) {
+func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	c := newConfigHarness(t, configTestDoc)
 	c.adopt()
 	before, err := os.Stat(c.path())
@@ -248,8 +249,10 @@ func TestConfigSaveWritesInPlaceAndRejectsStaleHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(before, after) || after.Mode() != before.Mode() {
-		t.Errorf("not written in place: %v %v", before.Mode(), after.Mode())
+	// CB6: a new file renamed over the old one, so a reader never sees part
+	// of one, at project.DataFileMode.
+	if os.SameFile(before, after) || after.Mode().Perm() != project.DataFileMode {
+		t.Errorf("not replaced atomically at %v: %v %v", project.DataFileMode, before.Mode(), after.Mode())
 	}
 	if body := c.page(); strings.Contains(body, "changed outside") || !strings.Contains(body, "Change the certificate settings") {
 		t.Errorf("after the save:\n%s", body)
@@ -329,49 +332,25 @@ func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 	}
 }
 
-func TestConfigTopLevelFileIsReadOnly(t *testing.T) {
-	c := newConfigHarness(t, configTestDoc)
-	c.adopt()
-	saved := c.readConfig()
-	top := filepath.Join(c.s.dir, "hearthgate.yml")
-
-	// R5's link: editable.
-	if err := os.Symlink("generated/hearthgate.yml", top); err != nil {
+// CB6: there is no top-level link any more. A link planted at
+// hearthgate.yml is neither read nor written through.
+func TestConfigLinkIsNotFollowed(t *testing.T) {
+	c := newConfigHarness(t, "")
+	target := filepath.Join(t.TempDir(), "elsewhere.yml")
+	if err := os.WriteFile(target, []byte(configTestDoc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if body := c.page(); strings.Contains(body, `id="config-readonly"`) || !strings.Contains(body, `action="/config/tls"`) {
-		t.Fatalf("behind the link:\n%s", body)
-	}
-	hash := c.hash()
-
-	// An editor replaced the link with a file.
-	os.Remove(top)
-	if err := os.WriteFile(top, []byte(saved+"tls:\n  email: top@example.net\n"), 0o644); err != nil {
+	if err := os.Symlink(target, c.path()); err != nil {
 		t.Fatal(err)
 	}
-	body := c.page()
-	if !strings.Contains(body, `id="config-readonly"`) || strings.Count(body, "docker compose run --rm ctl apply</code> once") != 1 ||
-		!strings.Contains(body, "email: top@example.net") || strings.Contains(body, "<form method=\"post\" action=\"/config/") {
-		t.Errorf("read-only:\n%s", body)
+	if _, err := (configPending{c.s}).Config(); err == nil {
+		t.Error("read hearthgate.yml through a link")
 	}
-	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
-	if c.readConfig() != saved {
-		t.Error("saved while the top-level file was a file")
+	if err := c.s.configEdit().write([]byte("edge: {}\n"), false); err == nil {
+		t.Error("wrote hearthgate.yml through a link")
 	}
-	if _, err := (configPending{c.s}).Config(); !errors.Is(err, errConfigReadOnly) {
-		t.Errorf("Config: %v", err)
-	}
-	if err := c.s.setEdgeSSH("ubuntu@198.51.100.7"); !errors.Is(err, errConfigReadOnly) {
-		t.Errorf("setEdgeSSH: %v", err)
-	}
-
-	// Any other link is refused the same way.
-	os.Remove(top)
-	if err := os.Symlink("generated/state.json", top); err != nil {
-		t.Fatal(err)
-	}
-	if body := c.page(); !strings.Contains(body, `id="config-readonly"`) || !strings.Contains(body, "is a link to &#34;generated/state.json&#34;") {
-		t.Errorf("other link:\n%s", body)
+	if data, _ := os.ReadFile(target); string(data) != configTestDoc {
+		t.Errorf("the link's target changed: %q", data)
 	}
 }
 
