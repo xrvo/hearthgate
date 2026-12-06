@@ -1,9 +1,7 @@
 // CC1: the rendered files of design S3 (plan C). The prose spec is
 // spikes/formats.md ("Rendered files") in the plan folder.
 //
-// Signatures and names only: CB3, CB4, CB5, CM1 and CB7 fill the renderers
-// in, each under the new template names below, so Render above keeps
-// building until CB7 replaces it.
+// CB3, CB4, CB5 and CB7 fill the renderers in; CM1 adds the agents.
 
 package render
 
@@ -111,11 +109,11 @@ func RenderEdgeTunnel(in Input) (Files, error) { return renderEdgeTunnel(in) }
 func RenderEdgeNginx(in Input, edgeHash string) (Files, error) { return renderEdgeNginx(in, edgeHash) }
 
 // RenderEdgeCompose renders EdgeCompose (CB7, CB9). It holds no hash.
-func RenderEdgeCompose(in Input) (Files, error) { return nil, ErrNotImplemented }
+func RenderEdgeCompose(in Input) (Files, error) { return renderEdgeCompose(in) }
 
 // RenderAll renders the seven S3 files (CB7): the edge files with nginx.conf
 // rendered with "", EdgeHash over them, then nginx.conf again with the hash.
-func RenderAll(in Input) (Files, error) { return nil, ErrNotImplemented }
+func RenderAll(in Input) (Files, error) { return renderAll(in) }
 
 // EdgeHash is the hash edge nginx returns on 45899: SHA-256, lowercase hex,
 // over the files under EdgePrefix in sorted key order, each as its key minus
