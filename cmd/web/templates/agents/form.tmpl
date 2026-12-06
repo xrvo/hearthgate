@@ -1,7 +1,7 @@
-{{/* Ticket P3: add or edit an agent. Data: *agentFormData. */}}
+{{/* Ticket P3, CM1: add or edit an agent. Data: *agentFormData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">{{if .Editing}}Edit {{.Original}}{{else}}Add an agent{{end}}</h1>
-<p class="ink2">An agent is a container on the VPS, like <span class="mono">beszel-agent:45876</span>, that a hub at home connects to through the tunnel.</p></div>
+<p class="ink2">An agent is a container on {{.Fixed.EdgeNetwork}}, like <span class="mono">beszel-agent:45876</span>, or a program on the VPS host, like <span class="mono">{{.Fixed.HostTarget}}:9100</span>. A hub at home connects to it at <span class="mono">{{.Fixed.Gateway}}:&lt;port&gt;</span>.</p></div>
 {{- with .Refusal}}
 <p class="notice warn" role="alert">{{.}}</p>
 {{- end}}
@@ -18,10 +18,12 @@
 <label for="name">Name</label>
 <input id="name" class="inp mono" type="text" name="name" spellcheck="false" autocomplete="off" placeholder="beszel" value="{{.Name}}" required autofocus>
 {{- end}}
-<label for="target">Container on the VPS</label>
+<label for="target">Agent on the VPS</label>
 <input id="target" class="inp mono" type="text" name="target" spellcheck="false" autocomplete="off" placeholder="container:port" value="{{.Target}}" required>
-<label for="listen">Port at home (optional)</label>
-<input id="listen" class="inp mono" type="text" name="listen" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="the container's own port" value="{{.Listen}}">
+<p class="hint">The container's name and port on {{.Fixed.EdgeNetwork}}, or <span class="mono">{{.Fixed.HostTarget}}:&lt;port&gt;</span> for an agent on the VPS host.</p>
+<label for="port">Port for hubs</label>
+<input id="port" class="inp mono" type="text" name="port" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="the next free one" value="{{.Port}}">
+<p class="hint">From {{.Fixed.First}} to {{.Fixed.Last}}; {{.Fixed.Reserved}} is Hearthgate's own. Hubs connect to <span class="mono">{{.Fixed.Gateway}}:&lt;port&gt;</span>.</p>
 <div class="actions"><button class="btn" type="submit">{{if .Editing}}Save{{else}}Add{{end}}</button><a class="btn2" href="/agents">Cancel</a></div>
 </form>
 </section>

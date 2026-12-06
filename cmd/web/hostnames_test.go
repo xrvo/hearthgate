@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -165,46 +164,7 @@ func TestHostnameEditPageAndMissing(t *testing.T) {
 	}
 }
 
-func TestAgentsAddEditRemove(t *testing.T) {
-	c := p3(t)
-	wantContains(t, "/agents", c.body("/agents"), "beszel", "beszel-agent:45876", `aria-current="page">Agents`)
-	wantRedirect(t, c.send("/agents/add", "name", "node", "target", "node-agent:9100", "listen", "9101"), "/agents?msg=added")
-	var got []string
-	for _, a := range c.cfg().Agents {
-		got = append(got, a.Name+" "+a.Target.String()+" "+strconv.Itoa(a.Listen))
-	}
-	if strings.Join(got, "|") != "beszel beszel-agent:45876 45876|node node-agent:9100 9101" {
-		t.Fatalf("agents = %q", got)
-	}
-	wantRedirect(t, c.send("/agents/edit", "name", "node", "new-name", "node2", "target", "node-agent:9100"), "/agents?msg=saved")
-	wantRedirect(t, c.send("/agents/remove", "name", "node2", "back", "/agents"), "/agents")
-	if a := c.cfg().Agents; len(a) != 1 || a[0].Name != "beszel" {
-		t.Fatalf("agents = %+v", a)
-	}
-	// The field name the coordinator fixed works too.
-	wantRedirect(t, c.send("/agents/add", "hostname", "x", "target", "x:1"), "/agents?msg=added")
-	wantRedirect(t, c.send("/agents/remove", "hostname", "x"), "/agents?msg=removed")
-	want := []string{"Add the agent node", "Change the agent node", "Remove the agent node2", "Add the agent x", "Remove the agent x"}
-	if got := c.editTitles()[1:]; strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("tray edits = %q", got)
-	}
-}
-
-func TestAgentFormsShowTheProblems(t *testing.T) {
-	c := p3(t)
-	for _, tc := range []formCase{
-		{"/agents/add", []string{"name", "beszel", "target", "a:1"}, "already an agent"},
-		{"/agents/add", []string{"name", "z", "target", "a:1", "listen", "banana"}, "port number"},
-		{"/agents/add", []string{"name", "z", "target", "nocolon"}, "agents"},
-		{"/agents/edit", []string{"name", "gone", "target", "a:1"}, "an agent any more"},
-	} {
-		w := c.send(tc.path, tc.kv...)
-		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), tc.want) {
-			t.Errorf("%s %v: %d, want 422 with %q\n%s", tc.path, tc.kv, w.Code, tc.want, w.Body)
-		}
-	}
-	wantContains(t, "edit", c.body("/agents/edit?name=beszel"), `value="beszel-agent:45876"`)
-}
+// CM1: the Agents page tests are in agents_test.go.
 
 func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 	c := p3(t)

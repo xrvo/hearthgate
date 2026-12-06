@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"sort"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/keys"
@@ -30,7 +31,20 @@ type edgeData struct {
 
 	EdgePrivate, HomePublic, Preshared string
 
-	EdgeAnswer string // what the EdgeHashPort server returns (CM1)
+	EdgeAnswer   string // what the EdgeHashPort server returns (CM1)
+	EdgeHashPort int
+
+	// CM1: one stream server per agent, in port order. Every field has
+	// passed config.CheckAgents.
+	Agents []edgeAgent
+}
+
+// edgeAgent is one agent's nginx server: Name only in a comment, Port in
+// listen, Upstream in set $u.
+type edgeAgent struct {
+	Name     string
+	Port     int
+	Upstream string
 }
 
 func newEdgeData() edgeData {
@@ -47,6 +61,7 @@ func newEdgeData() edgeData {
 		ChainPre:     ChainPre,
 		ChainPost:    ChainPost,
 		RulesPath:    EdgeRulesInContainer,
+		EdgeHashPort: config.EdgeHashPort,
 	}
 }
 
@@ -60,6 +75,10 @@ func checkEdgeInput(in Input) error {
 		return errors.New("render edge: no settings")
 	}
 	if _, err := in.Settings.Encode(); err != nil {
+		return fmt.Errorf("render edge: %w", err)
+	}
+	// CM1: Encode keys agents by name, so it can't see a name used twice.
+	if err := config.CheckAgents(in.Settings.Agents); err != nil {
 		return fmt.Errorf("render edge: %w", err)
 	}
 	if in.State == nil {
@@ -114,6 +133,10 @@ func renderEdgeNginx(in Input, edgeHash string) (Files, error) {
 	}
 	d := newEdgeData()
 	d.EdgeAnswer = EdgeAnswer(edgeHash)
+	for _, a := range in.Settings.Agents {
+		d.Agents = append(d.Agents, edgeAgent{Name: a.Name, Port: a.Port, Upstream: a.Upstream()})
+	}
+	sort.Slice(d.Agents, func(i, j int) bool { return d.Agents[i].Port < d.Agents[j].Port })
 	files := Files{}
 	if err := executeEdge(files, EdgeNginxConf, TmplEdgeNginx, d); err != nil {
 		return nil, err

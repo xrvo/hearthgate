@@ -158,6 +158,86 @@ func (a EdgeAgent) Upstream() string {
 	return net.JoinHostPort(host, strconv.Itoa(a.Target.Port))
 }
 
+// CM1: the agent grammar, for the Agents page and the edge nginx renderer.
+// ParseSettings applies the same rules to the file; these check agents held
+// in memory, where Encode's map would hide a duplicate name.
+
+// CheckAgentPort refuses a port hubs can't use: outside
+// AgentPortFirst..AgentPortLast, or EdgeHashPort.
+func CheckAgentPort(p int) error {
+	if p == EdgeHashPort {
+		return fmt.Errorf("port %d is reserved for Hearthgate's edge check; it must be in %d-%d", p, AgentPortFirst, AgentPortLast)
+	}
+	if p < AgentPortFirst || p > AgentPortLast {
+		return fmt.Errorf("port %d must be in %d-%d", p, AgentPortFirst, AgentPortLast)
+	}
+	return nil
+}
+
+// ValidAgentName reports whether n is an agent name: a DNS label of at most
+// MaxAgentNameLen lowercase letters, digits and '-'.
+func ValidAgentName(n string) bool { return reAgentName.MatchString(n) }
+
+// ParseAgentTarget reads an agent target as typed: container:port on
+// hearthgate-edge, or HostTarget:port for the VPS host.
+func ParseAgentTarget(s string) (Target, error) { return parseTarget(s) }
+
+// CheckAgent checks one agent: its name, its target and its port.
+func CheckAgent(a EdgeAgent) error {
+	var errs []error
+	if !reAgentName.MatchString(a.Name) {
+		errs = append(errs, fmt.Errorf("name %q must be lowercase letters, digits and '-', starting and ending with a letter or digit (at most %d)", a.Name, MaxAgentNameLen))
+	}
+	if !reContainer.MatchString(a.Target.Host) || !validPort(a.Target.Port) {
+		errs = append(errs, fmt.Errorf("target %q must be container:port or %s:port", a.Target.String(), HostTarget))
+	}
+	if err := CheckAgentPort(a.Port); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// CheckAgents checks every agent and that no name or port is used twice.
+func CheckAgents(agents []EdgeAgent) error {
+	var errs []error
+	if len(agents) > MaxAgents {
+		errs = append(errs, fmt.Errorf("agents has %d entries; at most %d are allowed", len(agents), MaxAgents))
+	}
+	names, ports := map[string]bool{}, map[int]string{}
+	for _, a := range agents {
+		if err := CheckAgent(a); err != nil {
+			errs = append(errs, fmt.Errorf("agent %q: %w", a.Name, err))
+			continue
+		}
+		if names[a.Name] {
+			errs = append(errs, fmt.Errorf("agent %q is listed twice", a.Name))
+			continue
+		}
+		names[a.Name] = true
+		if other, ok := ports[a.Port]; ok {
+			errs = append(errs, fmt.Errorf("agent %q: port %d is already used by agent %q", a.Name, a.Port, other))
+			continue
+		}
+		ports[a.Port] = a.Name
+	}
+	return errors.Join(errs...)
+}
+
+// NextAgentPort returns the lowest port in AgentPortFirst..AgentPortLast not
+// in used, or false when every one is taken.
+func NextAgentPort(used []int) (int, bool) {
+	taken := map[int]bool{}
+	for _, p := range used {
+		taken[p] = true
+	}
+	for p := AgentPortFirst; p <= AgentPortLast; p++ {
+		if !taken[p] {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
 // rawSettings is hearthgate.yml as written. Encode leaves the removed
 // sections nil, so they are never written.
 type rawSettings struct {
@@ -314,8 +394,8 @@ func ParseSettings(data []byte) (*Settings, error) {
 			fail("agents.%s: target %v", name, err)
 			continue
 		}
-		if ra.Port < AgentPortFirst || ra.Port > AgentPortLast {
-			fail("agents.%s: port %d must be in %d-%d", name, ra.Port, AgentPortFirst, AgentPortLast)
+		if err := CheckAgentPort(ra.Port); err != nil {
+			fail("agents.%s: %v", name, err)
 			continue
 		}
 		if other, ok := usedPort[ra.Port]; ok {

@@ -130,10 +130,13 @@ func TestEdgeRulesAreStatic(t *testing.T) {
 	}
 	in.Settings = s
 	b := renderEdgeFiles(t, in, strings.Repeat("ab", 32))
-	for _, k := range []string{EdgeRules, EdgeNginxConf} {
-		if !bytes.Equal(a[k].Content, b[k].Content) {
-			t.Errorf("%s depends on the settings or the state", k)
-		}
+	if !bytes.Equal(a[EdgeRules].Content, b[EdgeRules].Content) {
+		t.Errorf("%s depends on the settings or the state", EdgeRules)
+	}
+	// CM1: nginx.conf depends on the agents and the edge hash, and on nothing else.
+	in.Settings.Agents = edgeTestInput(t).Settings.Agents
+	if c := renderEdgeFiles(t, in, ""); !bytes.Equal(a[EdgeNginxConf].Content, c[EdgeNginxConf].Content) {
+		t.Errorf("%s depends on more than the agents and the hash", EdgeNginxConf)
 	}
 	if bytes.Equal(a[EdgeWireGuardConf].Content, b[EdgeWireGuardConf].Content) {
 		t.Error("wg0.conf ignores the keys")
