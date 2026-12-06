@@ -451,7 +451,7 @@ func watchItems(in watchInput) []wizItem {
 		case st.Running:
 			it.State, it.Sub = "run", "copying the four files to ~/"+cfg.EdgeDir+" and starting the containers"
 		case st.Seen && st.OK:
-			it.State, it.Sub = "ok", "tunnel and proxy containers started"
+			it.State, it.Sub = "ok", "wireguard and nginx containers started" // CH3: S3 names
 		case st.Seen:
 			it.State, it.Sub = "fail", st.Text
 		}

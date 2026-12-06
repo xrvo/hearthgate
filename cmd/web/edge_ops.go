@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -442,8 +443,8 @@ func edgeStateFindings(cfg *config.Config, st *project.EdgeState, bundle render.
 		add(project.HopNone, project.StatusOK, "the edge has the configuration generated at home")
 	}
 	switch age, err := st.HandshakeAge(); {
-	case !st.Running["tunnel"]:
-		add(project.HopTunnel, project.StatusSkip, "tunnel: not checked while the tunnel container is stopped")
+	case !st.Running["wireguard"]:
+		add(project.HopTunnel, project.StatusSkip, "tunnel: not checked while the wireguard container is stopped")
 	case err != nil:
 		add(project.HopTunnel, project.StatusFail, "tunnel: "+err.Error(), project.TunnelHints(cfg)...)
 	case age > project.MaxHandshakeAge:
@@ -489,7 +490,7 @@ func (s *server) logsSpec(service string) opSpec {
 
 func (s *server) edgeLogsPost(w http.ResponseWriter, r *http.Request) {
 	service := r.PostFormValue("service")
-	if service != "tunnel" && service != "proxy" {
+	if !slices.Contains(project.EdgeServices, service) {
 		http.Redirect(w, r, "/edge?msg=no-service", http.StatusSeeOther)
 		return
 	}
@@ -534,7 +535,7 @@ func (s *server) checksSpec() opSpec {
 				c := s.client(cfg)
 				defer c.Close()
 				defer s.kickEdgePoll()
-				if st := s.inspectEdge(ctx, cfg, c, p); st != nil && st.Running["tunnel"] {
+				if st := s.inspectEdge(ctx, cfg, c, p); st != nil && st.Running["wireguard"] {
 					p.Emit(project.Event{Kind: project.EventStep, Step: "home-firewall", Title: "Home firewall, probed from the edge"})
 					es.steps.probeHome(ctx, c, cfg, count("home-firewall"))
 				}
@@ -657,7 +658,7 @@ func (s *server) outdatedImages() []imageRow {
 	if err != nil {
 		return nil
 	}
-	want := map[string]string{"tunnel": images.WireGuard, "proxy": images.Nginx}
+	want := map[string]string{"wireguard": images.WireGuard, "nginx": images.Nginx}
 	var out []imageRow
 	for _, c := range sample.Containers {
 		if home, ok := want[c.Service]; ok && c.Image != "" && c.Image != home {

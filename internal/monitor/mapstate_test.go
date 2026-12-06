@@ -175,7 +175,7 @@ func TestMapScenarios(t *testing.T) {
 				if m.Tunnel.State != monitor.MapBad || m.Tunnel.First {
 					t.Errorf("tunnel %+v: broken too, but not the first", m.Tunnel)
 				}
-				if m.Broken.Message != "the edge's containers are not running: proxy, tunnel" {
+				if m.Broken.Message != "the edge's containers are not running: nginx, wireguard" {
 					t.Errorf("message %q", m.Broken.Message)
 				}
 			},

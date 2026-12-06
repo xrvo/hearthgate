@@ -129,8 +129,8 @@ The edge is stopped. It stays stopped, also after the VPS reboots, until you sta
 Next:
   docker compose run --rm ctl edge up  # bring the edge back
 `, "cd \"hearthgate\" && docker compose stop 2>&1\n"},
-		{[]string{"edge", "logs", "-tail", "5", "proxy"}, 0, "line one\n[31mred[0m\n",
-			"cd \"hearthgate\" && docker compose logs --no-color --tail 5 proxy 2>&1\n"},
+		{[]string{"edge", "logs", "-tail", "5", "nginx"}, 0, "line one\n[31mred[0m\n",
+			"cd \"hearthgate\" && docker compose logs --no-color --tail 5 nginx 2>&1\n"},
 	} {
 		code, out := ctl(t, dir, "", tc.args...)
 		if code != tc.code || out != tc.out {
@@ -147,7 +147,7 @@ Next:
 
 func TestPushAndStatusOverSSH(t *testing.T) {
 	dir := project(t, edgeTestConfig)
-	edge := edgeFakeSSH(t, dir, "::files\nabc  docker-compose.yml\n::running\ntunnel\n\033[2Jproxy\n::tunnel\nKEY=\t1700000000\nnow\n1700000042\n")
+	edge := edgeFakeSSH(t, dir, "::files\nabc  docker-compose.yml\n::running\nwireguard\n\033[2Jnginx\n::tunnel\nKEY=\t1700000000\nnow\n1700000042\n")
 	if code, out := ctl(t, dir, "", "init"); code != 0 {
 		t.Fatalf("init failed:\n%s", out)
 	}
@@ -176,8 +176,8 @@ Next:
 
 	code, out = ctl(t, dir, "", "edge", "status")
 	want = `Edge (me@198.51.100.7)
-  ok    tunnel container is running
-  FAIL  proxy container is not running
+  ok    wireguard container is running
+  FAIL  nginx container is not running
         - start the edge: docker compose run --rm ctl edge up
         - if it stops again, see why: docker compose run --rm ctl edge logs
   FAIL  the edge is out of date: 5 files differ there from generated/edge (docker-compose.yml, proxy/nginx.conf, tunnel-init/90-hearthgate-boot, tunnel/firewall.sh, tunnel/wg0.conf)
@@ -190,7 +190,7 @@ Next:
 		t.Errorf("edge status: code %d, output:\n%s\nwant:\n%s", code, out, want)
 	}
 	calls = "\n" + edge.calls()
-	if !strings.Contains(calls, "\ncd hearthgate 2>/dev/null || { echo ::absent; exit 0; }\n") ||
+	if !strings.Contains(calls, "\ncd \"hearthgate\" 2>/dev/null || { echo ::absent; exit 0; }\n") ||
 		!strings.Contains(calls, "\nsha256sum /dev/null docker-compose.yml proxy/nginx.conf tunnel-init/90-hearthgate-boot tunnel/firewall.sh tunnel/wg0.conf 2>/dev/null\n") {
 		t.Errorf("edge status ran:\n%s", calls)
 	}
@@ -201,7 +201,7 @@ Next:
 func TestDeployWaitsForTunnel(t *testing.T) {
 	stubDNS(t, map[string][]string{"photos.example.net": {"198.51.100.7"}})
 	dir := project(t, edgeTestConfig)
-	edge := edgeFakeSSH(t, dir, "::files\n::running\ntunnel\nproxy\n::tunnel\nKEY=\t1700000000\nnow\n1700009000\n")
+	edge := edgeFakeSSH(t, dir, "::files\n::running\nwireguard\nnginx\n::tunnel\nKEY=\t1700000000\nnow\n1700009000\n")
 	if code, out := ctl(t, dir, "", "init"); code != 0 {
 		t.Fatalf("init failed:\n%s", out)
 	}

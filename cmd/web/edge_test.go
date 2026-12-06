@@ -93,7 +93,7 @@ func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
 	}
 	h.s.store = e.store
 	h.s.ops.apply.waitHome = func(context.Context, *opsState, time.Time, project.Progress) {}
-	e.edgeState = &project.EdgeState{Installed: true, Running: map[string]bool{"tunnel": true, "proxy": true}}
+	e.edgeState = &project.EdgeState{Installed: true, Running: map[string]bool{"wireguard": true, "nginx": true}}
 	e.fakeSteps()
 	e.token = h.claim()
 	e.csrfToken = h.csrf(e.token)
@@ -539,11 +539,11 @@ func TestEdgeHostileLogLinesRenderInert(t *testing.T) {
 		"\xff\xfe broken utf-8",
 	}
 	wantRedirect(t, e.post("/edge/logs", url.Values{"service": {"redis"}}), "/edge?msg=no-service")
-	r := e.postOp("/edge/logs", url.Values{"service": {"tunnel"}})
+	r := e.postOp("/edge/logs", url.Values{"service": {"wireguard"}})
 	if !r.OK {
 		t.Fatalf("logs: %+v", r.Result)
 	}
-	wantStrings(t, "calls", e.callList(), []string{"logs tunnel"})
+	wantStrings(t, "calls", e.callList(), []string{"logs wireguard"})
 	body := e.page("")
 	start := strings.Index(body, `<pre class="term">`)
 	end := strings.Index(body[start:], "</pre>")
@@ -613,7 +613,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	// The checks with SSH: configuration, DNS and endpoints, the edge, the
 	// home firewall.
 	e.calls = nil
-	e.edgeState = &project.EdgeState{Installed: true, Running: map[string]bool{"tunnel": true},
+	e.edgeState = &project.EdgeState{Installed: true, Running: map[string]bool{"wireguard": true},
 		Files: map[string]string{}, HandshakeRaw: "<b>junk</b>"}
 	r := e.postOp("/edge/check", nil)
 	if r.OK || r.Kind != "check" {
@@ -621,7 +621,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	}
 	wantStrings(t, "calls", e.callList(), []string{"public", "query", "probe-home"})
 	body := e.page("")
-	for _, want := range []string{"proxy container is not running", "the edge is out of date: 5 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
+	for _, want := range []string{"nginx container is not running", "the edge is out of date: 5 files differ", "&lt;b&gt;junk&lt;/b&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the status lacks %q", want)
 		}
@@ -647,7 +647,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 func TestEdgeWithoutSSH(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	for _, p := range []string{"/edge/up", "/edge/down", "/edge/restart", "/edge/push", "/edge/status", "/edge/logs", "/edge/ssh/off"} {
-		wantStatus(t, e.post(p, url.Values{"confirm": {"stop"}, "service": {"tunnel"}}), http.StatusConflict)
+		wantStatus(t, e.post(p, url.Values{"confirm": {"stop"}, "service": {"wireguard"}}), http.StatusConflict)
 	}
 	body := e.page("")
 	for _, want := range []string{"Locked: needs SSH access", "Set up SSH access", "Edge files", "Download all four as a .tar.gz", "mkdir -p ~/hearthgate/tunnel ~/hearthgate/proxy"} {
@@ -682,8 +682,8 @@ func TestEdgeOutdatedImages(t *testing.T) {
 		t.Error("offered without a poll")
 	}
 	e.store.edge = monitor.EdgeSample{Installed: true, Containers: []monitor.EdgeContainer{
-		{Service: "proxy", Running: true, Image: "nginx:9.98-alpine"},
-		{Service: "tunnel", Running: true, Image: "linuxserver/wireguard:1.0.20250521"},
+		{Service: "nginx", Running: true, Image: "nginx:9.98-alpine"},
+		{Service: "wireguard", Running: true, Image: "linuxserver/wireguard:1.0.20250521"},
 	}}
 	e.store.hasEdg = true
 	body := e.page("")

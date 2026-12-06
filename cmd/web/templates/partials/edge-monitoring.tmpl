@@ -58,7 +58,7 @@ after edgeText has cleaned and cut it. */}}
 {{define "edge-follow"}}<div class="sechead"><h3 class="h3">Follow the logs</h3>
 {{- if not .Other}}
 <div class="actions">
-<form method="post" action="/edge/follow" class="seg">{{template "csrf" .}}<button type="submit" name="service" value="tunnel"{{if and .Active (eq .Service "tunnel")}} aria-pressed="true"{{end}}>tunnel</button><button type="submit" name="service" value="proxy"{{if and .Active (eq .Service "proxy")}} aria-pressed="true"{{end}}>proxy</button></form>
+<form method="post" action="/edge/follow" class="seg">{{template "csrf" .}}<button type="submit" name="service" value="wireguard"{{if and .Active (eq .Service "wireguard")}} aria-pressed="true"{{end}}>wireguard</button><button type="submit" name="service" value="nginx"{{if and .Active (eq .Service "nginx")}} aria-pressed="true"{{end}}>nginx</button></form>
 {{- if .Active}}
 <form method="post" action="/edge/follow/stop">{{template "csrf" .}}<button class="btn2" type="submit">Stop following</button></form>
 {{- end}}

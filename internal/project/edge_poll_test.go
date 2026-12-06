@@ -13,15 +13,15 @@ import (
 const edgePollOutput = `::files
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  docker-compose.yml
 ::running
-tunnel
-proxy
+wireguard
+nginx
 ::tunnel
 KEY=	1700000000
 now
 1700000042
 ::containers
-tunnel true 2026-11-20T10:00:00.123456789Z 2 linuxserver/wireguard:1.0.20260223
-proxy false 0001-01-01T00:00:00Z 0 nginx:1.30-alpine
+wireguard true 2026-11-20T10:00:00.123456789Z 2 linuxserver/wireguard:1.0.20260223
+nginx false 0001-01-01T00:00:00Z 0 nginx:1.30-alpine
 ::loadavg
 0.12 0.34 0.56 1/234 5678
 ::meminfo
@@ -34,12 +34,12 @@ Filesystem     1024-blocks    Used Available Capacity Mounted on
 
 func TestParseEdgePoll(t *testing.T) {
 	st := ParseEdgeState(edgePollOutput)
-	if !st.Installed || !st.Running["tunnel"] || len(st.Files) != 1 {
+	if !st.Installed || !st.Running["wireguard"] || len(st.Files) != 1 {
 		t.Fatalf("base sections = %+v", st)
 	}
 	want := []EdgeContainer{
-		{Service: "tunnel", Running: true, Started: time.Date(2026, 11, 20, 10, 0, 0, 123456789, time.UTC), Restarts: 2, Image: "linuxserver/wireguard:1.0.20260223"},
-		{Service: "proxy", Image: "nginx:1.30-alpine"},
+		{Service: "wireguard", Running: true, Started: time.Date(2026, 11, 20, 10, 0, 0, 123456789, time.UTC), Restarts: 2, Image: "linuxserver/wireguard:1.0.20260223"},
+		{Service: "nginx", Image: "nginx:1.30-alpine"},
 	}
 	if len(st.Containers) != 2 || st.Containers[0] != want[0] || st.Containers[1] != want[1] {
 		t.Errorf("containers = %+v", st.Containers)
@@ -64,14 +64,14 @@ func TestParseEdgePollHostile(t *testing.T) {
 	huge := strings.Repeat("A", 1<<20)
 	out := "::containers\n" +
 		"<script>alert(1)</script> true 2026-11-20T10:00:00Z 0 nginx:1\n" + // unknown service
-		"tunnel yes 2026-11-20T10:00:00Z 0 nginx:1\n" + // not a boolean
-		"tunnel true 2026-11-20T10:00:00Z -3 nginx:1\n" + // negative count
-		"tunnel true 2026-11-20T10:00:00Z 99999999999999999999 nginx:1\n" + // overflow
-		"tunnel true 2026-11-20T10:00:00Z +4 nginx:1\n" + // not plain digits
-		"tunnel true 2026-11-20T10:00:00Z 1 extra nginx:1\n" + // too many fields
-		"tunnel true \x1b[31mnot-a-time\x1b[0m 1 \x1b]0;pwned\x07evil<b>:1\n" + // escapes: time and image dropped
-		"tunnel false 2026-11-20T10:00:00Z 5 other:1\n" + // a second tunnel is ignored
-		"proxy true 2026-11-20T10:00:00Z 0 " + huge + "\n" + // huge image
+		"wireguard yes 2026-11-20T10:00:00Z 0 nginx:1\n" + // not a boolean
+		"wireguard true 2026-11-20T10:00:00Z -3 nginx:1\n" + // negative count
+		"wireguard true 2026-11-20T10:00:00Z 99999999999999999999 nginx:1\n" + // overflow
+		"wireguard true 2026-11-20T10:00:00Z +4 nginx:1\n" + // not plain digits
+		"wireguard true 2026-11-20T10:00:00Z 1 extra nginx:1\n" + // too many fields
+		"wireguard true \x1b[31mnot-a-time\x1b[0m 1 \x1b]0;pwned\x07evil<b>:1\n" + // escapes: time and image dropped
+		"wireguard false 2026-11-20T10:00:00Z 5 other:1\n" + // a second wireguard is ignored
+		"nginx true 2026-11-20T10:00:00Z 0 " + huge + "\n" + // huge image
 		"::loadavg\nNaN 1 1\n" +
 		"::loadavg\n-1 0 0\n::loadavg\n1e400 0 0\n::loadavg\nInf 0 0\n" +
 		"::meminfo\nMemTotal: 18446744073709551615 kB\nMemAvailable: 10 kB\n" +
@@ -81,10 +81,10 @@ func TestParseEdgePollHostile(t *testing.T) {
 		t.Fatalf("containers = %+v", st.Containers)
 	}
 	tun, proxy := st.Containers[0], st.Containers[1]
-	if tun.Service != "tunnel" || !tun.Running || !tun.Started.IsZero() || tun.Restarts != 1 || tun.Image != "" {
+	if tun.Service != "wireguard" || !tun.Running || !tun.Started.IsZero() || tun.Restarts != 1 || tun.Image != "" {
 		t.Errorf("tunnel = %+v", tun)
 	}
-	if proxy.Service != "proxy" || proxy.Image != "" {
+	if proxy.Service != "nginx" || proxy.Image != "" {
 		t.Errorf("proxy kept image of %d bytes", len(proxy.Image))
 	}
 	if st.HasLoad || st.HasMem || st.HasDisk {
@@ -114,7 +114,7 @@ func TestEdgeImageKept(t *testing.T) {
 		"nginx:1.30-alpine": true, "linuxserver/wireguard:1.0.20260223": true, "ghcr.io/xrvo/hearthgate:0.2.0": true,
 		"Nginx": false, "<b>x</b>": false, "a;b": false, "nginx:1[0m": false, strings.Repeat("a", 300): false,
 	} {
-		c, ok := parseContainer("proxy true 2026-11-20T10:00:00Z 0 " + image)
+		c, ok := parseContainer("nginx true 2026-11-20T10:00:00Z 0 " + image)
 		if !ok || (c.Image != "") != keep {
 			t.Errorf("image %.40q: kept %q, ok %v", image, c.Image, ok)
 		}
@@ -122,9 +122,12 @@ func TestEdgeImageKept(t *testing.T) {
 }
 
 func TestEdgePollScript(t *testing.T) {
-	paths := []string{"docker-compose.yml", "tunnel/wg0.conf"}
-	s := EdgePollScript("hearthgate", paths)
-	base := EdgeStateScript("hearthgate", paths)
+	paths := []string{"compose.yml", "wireguard/wg0.conf"}
+	s, err1 := EdgePollScript("hearthgate", paths)
+	base, err2 := EdgeStateScript("hearthgate", paths)
+	if err1 != nil || err2 != nil {
+		t.Fatal(err1, err2)
+	}
 	if !strings.HasPrefix(s, strings.TrimSuffix(base, "exit 0")) || !strings.HasSuffix(s, "\nexit 0") {
 		t.Errorf("poll script does not extend the state script:\n%s", s)
 	}

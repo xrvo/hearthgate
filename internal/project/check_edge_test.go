@@ -79,7 +79,7 @@ func TestPreflightEdge(t *testing.T) {
 		}
 	}
 
-	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\ntunnel\n::listen\ntcp [::]:443\n", nil)
+	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\n::listen\ntcp [::]:443\n", nil)
 	if got := messages(fs); !strings.Contains(got, "ok the edge is already running there") || strings.Contains(got, "fail") {
 		t.Errorf("edge running:\n%s", got)
 	}
@@ -90,8 +90,8 @@ func TestPreflightEdge(t *testing.T) {
 }
 
 func TestParsePreflight(t *testing.T) {
-	p := ParsePreflight("::docker\n29.9.3\n::compose\nv2.40.1\n::running\ntunnel\n::listen\ntcp [::]:443\nudp *:51820\n")
-	if p.Docker != "29.9.3" || p.Compose != "v2.40.1" || !p.Running["tunnel"] || !p.CanList || !p.Listening["tcp:443"] || !p.Listening["udp:51820"] {
+	p := ParsePreflight("::docker\n29.9.3\n::compose\nv2.40.1\n::running\nwireguard\n::listen\ntcp [::]:443\nudp *:51820\n")
+	if p.Docker != "29.9.3" || p.Compose != "v2.40.1" || !p.Running["wireguard"] || !p.CanList || !p.Listening["tcp:443"] || !p.Listening["udp:51820"] {
 		t.Errorf("preflight = %+v", p)
 	}
 	if !ComposeTooOld("v2.16.9") || ComposeTooOld("2.17.0") || ComposeTooOld("dev") {
@@ -104,7 +104,8 @@ func TestProbeHome(t *testing.T) {
 	probe := func(out string, err error) []Finding {
 		r := &fakeRemote{out: out, err: err}
 		fs := ProbeHome(context.Background(), r, cfg, nil)
-		if len(r.called) != 1 || !strings.Contains(r.called[0], "for p in 22 53 80 443 2019 45876;") || !strings.Contains(r.called[0], " 10.210.0.2 ") {
+		if len(r.called) != 1 || !strings.HasPrefix(r.called[0], "exec -T wireguard sh -c '") ||
+			!strings.Contains(r.called[0], "for p in 22 53 80 443 2019 45876 45899;") || !strings.Contains(r.called[0], " 10.210.0.2 ") {
 			t.Errorf("probe command: %q", r.called)
 		}
 		return fs
@@ -115,8 +116,8 @@ func TestProbeHome(t *testing.T) {
 		t.Errorf("failed probe: %+v", fs)
 	}
 
-	fs = probe("22 closed\n53 closed\n80 open\n443 open\n2019 closed\n45876 closed\n", nil)
-	if len(fs) != 6 || strings.Contains(messages(fs), "fail") {
+	fs = probe("22 closed\n53 closed\n80 open\n443 open\n2019 closed\n45876 closed\n45899 closed\n", nil)
+	if len(fs) != 7 || strings.Contains(messages(fs), "fail") {
 		t.Errorf("sealed home:\n%s", messages(fs))
 	}
 	for _, f := range fs {
@@ -138,6 +139,30 @@ func TestProbeHome(t *testing.T) {
 			t.Errorf("leaky home lacks %q:\n%s", want, got)
 		}
 	}
+	// CB10/CE1: passes only when 443 and 80 answer and nothing else does.
+	for _, tc := range []struct{ out, want string }{
+		{"22 closed\n53 closed\n80 closed\n443 open\n2019 closed\n45876 closed\n45899 closed\n", "fail edge cannot reach the home gateway on 80"},
+		{"22 closed\n53 closed\n80 open\n443 closed\n2019 closed\n45876 closed\n45899 closed\n", "fail edge cannot reach the home gateway on 443"},
+		{"22 closed\n53 closed\n80 open\n443 open\n2019 closed\n45876 closed\n45899 open\n", "fail home port 45899 is OPEN to the edge"},
+		{"22 closed\n53 closed\n80 open\n443 open\n2019 closed\n45876 open\n45899 closed\n", "fail home port 45876 is OPEN to the edge"},
+	} {
+		if got := messages(probe(tc.out, nil)); !strings.Contains(got, tc.want) {
+			t.Errorf("%q: lacks %q:\n%s", tc.out, tc.want, got)
+		}
+	}
+
+	// An agent port outside 1–65535 (config refuses it; this keeps an
+	// unchecked one off the shell line) is not probed.
+	bad := parse(t, sshConfig)
+	bad.Agents[0].Listen = -1
+	bad.Agents = append(bad.Agents, bad.Agents[0])
+	bad.Agents[1].Listen = 70000
+	r := &fakeRemote{}
+	ProbeHome(context.Background(), r, bad, nil)
+	if len(r.called) != 1 || !strings.Contains(r.called[0], "for p in 22 53 80 443 2019 45899;") {
+		t.Errorf("probe with bad agent ports: %q", r.called)
+	}
+
 	if got := ParseHomeProbe("22 closed\nnoise line here\n443 open\n"); len(got) != 2 || got[443] != "open" {
 		t.Errorf("ParseHomeProbe = %v", got)
 	}

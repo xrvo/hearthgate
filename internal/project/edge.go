@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,9 +60,10 @@ func (p *Project) Client(cfg *config.Config, keys KeySource, stderr io.Writer) *
 	}
 }
 
-// EdgeServices are the services of the edge stack, as named in its compose
-// file.
-var EdgeServices = []string{"tunnel", "proxy"}
+// EdgeServices are the services of the S3 edge stack, as named in its
+// compose.yml (render's s3-edge-compose.yml.tmpl). CH3: renamed from tunnel
+// and proxy.
+var EdgeServices = []string{"wireguard", "nginx"}
 
 // errEdgeNoSSH is returned, before anything runs, by an operation that needs
 // SSH when edge.ssh is unset. Callers check cfg.SSH first and say it in their
@@ -73,8 +76,8 @@ var errEdgeNoSSH = errors.New("edge.ssh is not set, so the edge cannot be reache
 // counting, never for showing as it is. M6's edge poll extends it with the
 // rest of what B5 lists.
 type EdgeState struct {
-	// Installed is false when edge.dir on the VPS holds no
-	// docker-compose.yml; nothing below is set then.
+	// Installed is false when edge.dir on the VPS holds no compose.yml;
+	// nothing below is set then.
 	Installed bool
 	// Files maps each file the query asked about to its SHA-256 on the edge,
 	// in lower-case hex. A missing file has no entry.
@@ -82,8 +85,8 @@ type EdgeState struct {
 	// Running holds the services of EdgeServices that are running.
 	Running map[string]bool
 	// HandshakeRaw is the output of `wg show wg0 latest-handshakes` inside
-	// the tunnel container, then a line "now" and the edge's Unix time;
-	// empty when the tunnel container did not answer. It is edge text: read
+	// the wireguard container, then a line "now" and the edge's Unix time;
+	// empty when the wireguard container did not answer. It is edge text: read
 	// it only through HandshakeAge.
 	HandshakeRaw string
 
@@ -116,23 +119,45 @@ func (s *EdgeState) HandshakeAge() (time.Duration, error) {
 // sections that each start with a "::name" line, which ParseEdgeState reads;
 // M6 appends its own sections before the final exit. dir is edge.dir and
 // paths are bundle paths, both from the config and the renderer, never from
-// the edge.
-func EdgeStateScript(dir string, paths []string) string {
+// the edge. Neither reaches the shell unchecked: dir must pass the ssh.dir
+// grammar and is double-quoted (remote.QuoteDir), and each path must pass
+// validEdgePath; otherwise no script is made.
+func EdgeStateScript(dir string, paths []string) (string, error) {
 	return edgeStateScript(dir, paths, "")
 }
 
 // edgeStateScript is EdgeStateScript with extra, lines of shell that each
-// end in a newline, run before the final exit.
-func edgeStateScript(dir string, paths []string, extra string) string {
+// end in a newline, run before the final exit. extra is a constant of this
+// package.
+func edgeStateScript(dir string, paths []string, extra string) (string, error) {
+	qdir, err := remote.QuoteDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range paths {
+		if !validEdgePath(p) {
+			return "", fmt.Errorf("edge file path %q is not a plain relative path", p)
+		}
+	}
 	return fmt.Sprintf(`cd %s 2>/dev/null || { echo ::absent; exit 0; }
-test -f docker-compose.yml || { echo ::absent; exit 0; }
+test -f compose.yml || { echo ::absent; exit 0; }
 echo ::files
 sha256sum %s 2>/dev/null
 echo ::running
 docker compose ps --services --status running || exit $?
 echo ::tunnel
-docker compose exec -T tunnel sh -c "wg show wg0 latest-handshakes; echo now; date +%%s" 2>/dev/null
-%sexit 0`, dir, strings.Join(append([]string{"/dev/null"}, paths...), " "), extra)
+docker compose exec -T wireguard sh -c "wg show wg0 latest-handshakes; echo now; date +%%s" 2>/dev/null
+%sexit 0`, qdir, strings.Join(append([]string{"/dev/null"}, paths...), " "), extra), nil
+}
+
+// reEdgePath is what a bundle path may be on the shell line that checksums
+// it: relative, made of name characters and '/', at most 255 bytes.
+var reEdgePath = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,254}$`)
+
+// validEdgePath reports whether p may go on the poll's shell line: it passes
+// reEdgePath and has no ".." element.
+func validEdgePath(p string) bool {
+	return reEdgePath.MatchString(p) && !slices.Contains(strings.Split(p, "/"), "..")
 }
 
 // QueryEdge asks the edge, in one connection, what is installed and running.
@@ -142,7 +167,11 @@ func QueryEdge(ctx context.Context, c CheckRemote, cfg *config.Config, paths []s
 	if cfg.SSH == "" {
 		return nil, errEdgeNoSSH
 	}
-	out, err := c.Run(ctx, EdgeStateScript(cfg.EdgeDir, paths), nil)
+	script, err := EdgeStateScript(cfg.EdgeDir, paths)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, script, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -247,8 +276,8 @@ const MaxLogTail = 100000
 // ValidateLogs checks EdgeLogs' arguments: service is "" (all) or one of
 // EdgeServices, and tail is 0 to MaxLogTail.
 func ValidateLogs(service string, tail int) error {
-	if service != "" && service != "tunnel" && service != "proxy" {
-		return fmt.Errorf("unknown service %q: the edge runs tunnel and proxy", service)
+	if service != "" && !slices.Contains(EdgeServices, service) {
+		return fmt.Errorf("unknown service %q: the edge runs %s", service, strings.Join(EdgeServices, " and "))
 	}
 	if tail < 0 || tail > MaxLogTail {
 		return fmt.Errorf("-tail %d is out of range", tail)

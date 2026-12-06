@@ -256,7 +256,7 @@ type EdgePoll interface {
 // container rows and meters, P8's file marks).
 type EdgeSample struct {
 	At        time.Time // when the poll started, from the Clock
-	Installed bool      // edge.dir holds a docker-compose.yml; when false, nothing below is set
+	Installed bool      // edge.dir holds a compose.yml; when false, nothing below is set
 
 	// Files maps each requested path that exists on the edge to its
 	// SHA-256, lower-case hex. A missing file has no entry.
@@ -277,7 +277,7 @@ type EdgeSample struct {
 
 // EdgeContainer is one of the edge stack's containers.
 type EdgeContainer struct {
-	Service  string    // a compose service of the edge bundle ("tunnel", "proxy"); anything else is dropped
+	Service  string    // a compose service of the edge bundle ("wireguard", "nginx"); anything else is dropped
 	Running  bool      //
 	Started  time.Time // when it last started; zero when unknown or never
 	Restarts int       // Docker's restart count, non-negative

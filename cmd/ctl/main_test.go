@@ -408,7 +408,7 @@ func TestEdgeCommandParsing(t *testing.T) {
 		}
 	}
 	// Without edge.ssh there is nothing to reach, whatever the command.
-	for _, args := range [][]string{{"edge", "up"}, {"edge", "down", "-yes"}, {"edge", "logs", "-f", "-tail", "5", "tunnel"}, {"edge", "status"}} {
+	for _, args := range [][]string{{"edge", "up"}, {"edge", "down", "-yes"}, {"edge", "logs", "-f", "-tail", "5", "wireguard"}, {"edge", "status"}} {
 		code, out := ctl(t, dir, "", args...)
 		if code != 1 || !strings.Contains(out, "edge.ssh is not set") {
 			t.Errorf("%v: code %d\n%s", args, code, out)

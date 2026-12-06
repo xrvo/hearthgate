@@ -83,8 +83,8 @@ func MapScenarios() []MapScenario {
 		w.edge = EdgeSample{
 			At: now.Add(-90 * time.Second), Installed: true,
 			Containers: []EdgeContainer{
-				{Service: "proxy", Running: true, Started: started, Image: "nginx:1.27-alpine"},
-				{Service: "tunnel", Running: true, Started: started, Image: "lscr.io/linuxserver/wireguard:latest"},
+				{Service: "nginx", Running: true, Started: started, Image: "nginx:1.27-alpine"},
+				{Service: "wireguard", Running: true, Started: started, Image: "lscr.io/linuxserver/wireguard:latest"},
 			},
 			HasHandshake: true, HandshakeAge: 20 * time.Second,
 			Load1: 0.08, Load5: 0.05, Load15: 0.01,

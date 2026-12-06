@@ -156,7 +156,7 @@ func TestWizardSSHPath(t *testing.T) {
 		t.Errorf("files not marked after the push: %v", stale)
 	}
 	p = w.page("?step=install&how=ssh")
-	if !strings.Contains(p, "SSH access is on") || strings.Contains(p, "Test connection") || !strings.Contains(p, "tunnel and proxy containers started") {
+	if !strings.Contains(p, "SSH access is on") || strings.Contains(p, "Test connection") || !strings.Contains(p, "wireguard and nginx containers started") {
 		t.Errorf("the page after the install:\n%s", p)
 	}
 }

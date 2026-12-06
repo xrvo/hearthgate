@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -314,7 +315,7 @@ type monMeter struct {
 	Meter template.HTML
 }
 
-var containerWhat = map[string]string{"tunnel": "WireGuard and the firewall", "proxy": "nginx, passing 443 through"}
+var containerWhat = map[string]string{"wireguard": "the tunnel and its firewall", "nginx": "passes 443 and 80 through, relays the agents"}
 
 func (s *server) monVPS(cfg *config.Config) *monVPS {
 	now := s.now()
@@ -327,12 +328,12 @@ func (s *server) monVPS(cfg *config.Config) *monVPS {
 	}
 	v.Age = s.monAge(e.At, edgePollCadence(st))
 	if !e.Installed {
-		v.Empty = "The edge directory ~/" + cfg.EdgeDir + " has no docker-compose.yml yet: install the edge files first."
+		v.Empty = "The edge directory ~/" + cfg.EdgeDir + " has no compose.yml yet: install the edge files first."
 		return v
 	}
 	want := map[string]string{}
 	if img, err := project.EdgeImages(); err == nil {
-		want["tunnel"], want["proxy"] = img.WireGuard, img.Nginx
+		want["wireguard"], want["nginx"] = img.WireGuard, img.Nginx
 	}
 	byName := map[string]monitor.EdgeContainer{}
 	for _, c := range e.Containers {
@@ -652,7 +653,7 @@ func (f *followState) view(s *server, csrf string) *followView {
 
 func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
 	service := r.PostFormValue("service")
-	if service != "tunnel" && service != "proxy" {
+	if !slices.Contains(project.EdgeServices, service) {
 		http.Redirect(w, r, "/edge?msg=no-service", http.StatusSeeOther)
 		return
 	}
