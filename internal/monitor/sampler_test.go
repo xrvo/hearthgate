@@ -17,8 +17,8 @@ import (
 
 var dayStart = time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
 
-// testGateway is a status file read at the clock's time, with the tunnel
-// up unless down is set.
+// testGateway is a probe round at the clock's time, with the tunnel up
+// unless down is set.
 type testGateway struct {
 	clk   monitor.Clock
 	down  atomic.Bool
@@ -32,8 +32,11 @@ func (g *testGateway) Read(ctx context.Context) (monitor.GatewaySample, error) {
 		return monitor.GatewaySample{}, *e
 	}
 	now := g.clk.Now()
-	return monitor.GatewaySample{At: now, Written: now, WG0Up: !g.down.Load(), FirewallLoaded: true,
-		HasHandshake: true, HandshakeAge: 30 * time.Second, RxBytes: uint64(g.reads.Load()) * 1000}, nil
+	st := monitor.TunnelUp
+	if g.down.Load() {
+		st = monitor.TunnelDown
+	}
+	return monitor.GatewaySample{At: now, Tunnel: monitor.PathProbe{Port: 45899, Result: monitor.PathData, At: now}, Status: st}, nil
 }
 
 // testEdge is fake.EdgePoll stamped with the clock's time once it holds the
@@ -421,7 +424,7 @@ func TestSamplerSSHChangeEndsMaster(t *testing.T) {
 func TestSamplerNotSetUp(t *testing.T) {
 	r := newRig(t, false)
 	r.cfg.Store(nil)
-	bad := error(monitor.ErrInvalidStatusFile)
+	bad := errors.New("probe failed")
 	r.gw.err.Store(&bad)
 	r.start(3)
 	for range 12 {
@@ -432,7 +435,7 @@ func TestSamplerNotSetUp(t *testing.T) {
 		t.Error("sampled without a configuration")
 	}
 	if _, ok := r.store.LatestGateway(); ok {
-		t.Error("recorded an invalid status file")
+		t.Error("recorded a failed read")
 	}
 }
 

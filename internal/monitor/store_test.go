@@ -118,23 +118,15 @@ func TestStoreRollup(t *testing.T) {
 
 	// The other series are combined too: tunnel, edge.
 	s2, _ := newStore(t, "", fake.NewClock(t0))
-	for i, rx := range []uint64{1000, 1500, 200} {
-		s2.AddGateway(monitor.GatewaySample{
-			At: t0.Add(time.Duration(i-3) * time.Minute), Written: t0.Add(time.Duration(i-3) * time.Minute),
-			WG0Up: true, HasHandshake: true, HandshakeAge: time.Duration(10*(i+1)) * time.Second,
-			RxBytes: rx, TxBytes: rx * 2,
-		})
+	for i, st := range []monitor.TunnelStatus{monitor.TunnelUp, monitor.TunnelOldFiles, monitor.TunnelUp} {
+		s2.AddGateway(monitor.GatewaySample{At: t0.Add(time.Duration(i-3) * time.Minute), Status: st})
 	}
-	s2.AddGateway(monitor.GatewaySample{At: t0.Add(-30 * time.Second), Stale: true, WG0Up: true, HasHandshake: true, HandshakeAge: time.Hour, RxBytes: 1 << 40})
+	s2.AddGateway(monitor.GatewaySample{At: t0.Add(-30 * time.Second), Status: monitor.TunnelNoInterface})
 	whole := func(m monitor.Metric) []monitor.Point {
 		return s2.Range(monitor.Series{Metric: m}, t0.Add(-time.Hour), t0, time.Hour)
 	}
-	// Rx: 500, then a reset (200 < 1500) counts 200 as new. The stale reading
-	// counts as down and adds neither age nor bytes.
-	checkPoints(t, "rx", whole(monitor.MetricRx), []float64{700}, []int{2})
-	checkPoints(t, "tx", whole(monitor.MetricTx), []float64{1400}, []int{2})
+	// Up and old files count as up; no interface counts as down.
 	checkPoints(t, "tunnel up", whole(monitor.MetricTunnelUp), []float64{0.75}, []int{4})
-	checkPoints(t, "handshake age", whole(monitor.MetricHandshakeAge), []float64{30}, []int{3})
 
 	for i, load := range []float64{1, 3} {
 		s2.AddEdge(monitor.EdgeSample{
@@ -333,8 +325,8 @@ func fill(s *monitor.HistoryStore) {
 		DNS: monitor.DNSElsewhere, DNSAddrs: []string{"203.0.113.77"},
 		Finding: &project.Finding{Message: "secret-finding-text 203.0.113.77"},
 	})
-	s.AddGateway(monitor.GatewaySample{At: t0.Add(-time.Minute), Written: t0.Add(-time.Minute), WG0Up: true, HasHandshake: true, RxBytes: 10})
-	s.AddGateway(monitor.GatewaySample{At: t0, Written: t0, WG0Up: true, HasHandshake: true, RxBytes: 30})
+	s.AddGateway(monitor.GatewaySample{At: t0.Add(-time.Minute), Status: monitor.TunnelUp})
+	s.AddGateway(monitor.GatewaySample{At: t0, Status: monitor.TunnelDown})
 	s.AddEdge(monitor.EdgeSample{At: t0, Installed: true, Load1: 0.5, MemTotal: 10, MemAvailable: 5, Files: map[string]string{"caddy/Caddyfile": "abc"}})
 	s.AddEvent(monitor.Event{At: t0.Add(-time.Hour), Kind: monitor.EventHostnameDown, Hostname: "app.example.com", Hop: project.HopApp, Message: "502"})
 	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventDNSChanged, Hostname: "app.example.com", Addrs: []string{"198.51.100.1"}})
@@ -345,7 +337,6 @@ var everySeries = []monitor.Series{
 	{Metric: monitor.MetricConnect, Hostname: "app.example.com"},
 	{Metric: monitor.MetricTLSP95, Hostname: "app.example.com"},
 	{Metric: monitor.MetricCertExpiry, Hostname: "app.example.com"},
-	{Metric: monitor.MetricRx},
 	{Metric: monitor.MetricTunnelUp},
 	{Metric: monitor.MetricEdgeLoad},
 	{Metric: monitor.MetricEdgeMemUsed},
@@ -425,9 +416,9 @@ func TestStorePersistRoundTrip(t *testing.T) {
 		t.Error("the latest probe was persisted")
 	}
 
-	// The tunnel counters survive: the next reading still gives a delta.
-	back.AddGateway(monitor.GatewaySample{At: t0.Add(time.Minute), Written: t0.Add(time.Minute), WG0Up: true, HasHandshake: true, RxBytes: 45})
-	checkPoints(t, "rx after load", back.Range(monitor.Series{Metric: monitor.MetricRx}, t0.Add(time.Minute), t0.Add(2*time.Minute), time.Minute), []float64{15}, []int{1})
+	// The tunnel series carries on after a load.
+	back.AddGateway(monitor.GatewaySample{At: t0.Add(time.Minute), Status: monitor.TunnelUp})
+	checkPoints(t, "tunnel up after load", back.Range(monitor.Series{Metric: monitor.MetricTunnelUp}, t0.Add(time.Minute), t0.Add(2*time.Minute), time.Minute), []float64{1}, []int{1})
 
 	// Determinism: the same history in another directory, same bytes.
 	dir2 := t.TempDir()
@@ -704,7 +695,7 @@ func TestStoreConcurrentUse(t *testing.T) {
 				case 0:
 					s.AddProbe(monitor.ProbeSample{Hostname: "a.example.com", At: at, Up: true, TLS: time.Millisecond})
 				case 1:
-					s.AddGateway(monitor.GatewaySample{At: at, Written: at, WG0Up: true})
+					s.AddGateway(monitor.GatewaySample{At: at, Status: monitor.TunnelUp})
 				case 2:
 					s.Range(monitor.Series{Metric: monitor.MetricTLSP95, Hostname: "a.example.com"}, t0.Add(-4*time.Hour), t0, time.Minute)
 					s.Events(time.Time{}, t0)

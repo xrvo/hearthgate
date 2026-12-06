@@ -606,9 +606,9 @@ func TestWizardMapBesideEveryStep(t *testing.T) {
 	// With the first samples in, it shows them.
 	w.generate()
 	now := w.s.now()
-	w.store.AddGateway(monitor.GatewaySample{At: now, Written: now, WG0Up: true, FirewallLoaded: true, HasHandshake: true, HandshakeAge: 5 * time.Second})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
 	html = w.page("")
-	if strings.Contains(html, "Waiting for the first samples") || !strings.Contains(html, "handshake") {
+	if strings.Contains(html, "Waiting for the first samples") || !strings.Contains(html, `<span class="val">up <span class="age"`) { // CM2: the tunnel link reads the 45899 probe
 		t.Errorf("the map ignores the gateway's status:\n%s", html)
 	}
 }

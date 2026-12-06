@@ -238,6 +238,7 @@ func serve(ctx context.Context, o options) int {
 		ui.Close()
 		return fail(err)
 	}
+	ln = refuseMgmt(ln) // CM2: nothing arriving on the UI's mgmt address is served
 	srv := newHTTPServer(ui, cert, o.errw)
 
 	fmt.Fprintf(o.out, "Hearthgate web UI %s%s: listening for HTTPS on port %s\n", version, monitor.TimingNote(), portOf(ln.Addr()))

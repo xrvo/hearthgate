@@ -55,7 +55,7 @@ type SamplerOptions struct {
 // Sampler runs every source at its cadence (B1) and feeds the store and the
 // event detector, from Run until its context ends, whether or not anyone is
 // signed in. Only the edge poll takes the OpLock (inside EdgePoll), so
-// probes and the status file keep running during operations. It is the
+// the probes keep running during operations. It is the
 // Control the pages use, and safe for concurrent use.
 type Sampler struct {
 	o      SamplerOptions
@@ -207,8 +207,7 @@ func (s *Sampler) ResetHistory() error {
 }
 
 // AgentPorts returns the agent listen ports of the config last read, for
-// GatewayStatusOptions.AgentPorts. Nil (every agent line kept) before the
-// first config was read.
+// PathProberOptions.AgentPorts. Nil before the first config was read.
 func (s *Sampler) AgentPorts() []int {
 	s.mu.Lock()
 	cfg := s.cfg
@@ -446,22 +445,23 @@ func (s *Sampler) runProbes(ctx context.Context) {
 	wg.Wait()
 }
 
-// runGateway reads the status file. A missing file is quiet (the gateway
-// isn't up yet, or is older than the status file); an invalid one is
-// logged once.
+// runGateway probes the path through home WireGuard. A probe that couldn't
+// run (gateway didn't resolve) is recorded, as an unknown tunnel, and
+// logged once per streak.
 func (s *Sampler) runGateway(ctx context.Context) {
 	g, err := s.o.Gateway.Read(ctx)
 	if ctx.Err() != nil {
 		return
 	}
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			err = nil
-		}
 		s.report(string(SourceGateway), err)
 		return
 	}
-	s.report(string(SourceGateway), nil)
+	var probeErr error
+	if g.Tunnel.Result == PathError {
+		probeErr = errors.New("probing the tunnel: " + g.Tunnel.Detail)
+	}
+	s.report(string(SourceGateway), probeErr)
 	s.o.Store.AddGateway(g)
 	s.events.Gateway(g)
 }

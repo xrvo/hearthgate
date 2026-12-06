@@ -243,18 +243,18 @@ func TestProbeClassification(t *testing.T) {
 	for _, c := range []tls.Certificate{good, expired, other, closeToExpiry} {
 		roots.AddCert(c.Leaf)
 	}
-	written := pt0.Add(-5 * time.Second)
+	probed := pt0.Add(-5 * time.Second)
 	tunnelDown := func() (monitor.GatewaySample, bool) {
-		return monitor.GatewaySample{At: pt0, Written: written, WG0Up: true, HasHandshake: true, HandshakeAge: 10 * time.Minute}, true
+		return monitor.GatewaySample{At: probed, Status: monitor.TunnelDown}, true
 	}
 	tunnelNever := func() (monitor.GatewaySample, bool) {
-		return monitor.GatewaySample{At: pt0, Written: written, WG0Up: true}, true
+		return monitor.GatewaySample{At: probed, Status: monitor.TunnelNoInterface}, true
 	}
 	tunnelUp := func() (monitor.GatewaySample, bool) {
-		return monitor.GatewaySample{At: pt0, Written: written, WG0Up: true, HasHandshake: true, HandshakeAge: time.Minute}, true
+		return monitor.GatewaySample{At: probed, Status: monitor.TunnelOldFiles}, true
 	}
 	tunnelStale := func() (monitor.GatewaySample, bool) {
-		return monitor.GatewaySample{At: pt0, Written: pt0.Add(-time.Hour), WG0Up: false}, true
+		return monitor.GatewaySample{At: pt0.Add(-time.Hour), Status: monitor.TunnelDown}, true
 	}
 	elsewhere := &lookupTable{addrs: map[string][]string{probeHost: {"203.0.113.9", "127.0.0.1", "203.0.113.9"}}}
 	missing := &lookupTable{}
@@ -289,11 +289,11 @@ func TestProbeClassification(t *testing.T) {
 			hop: project.HopGateway, status: project.StatusFail},
 		{name: "gateway: the tunnel's status is stale", port: closingPort, setup: probeSetup{tunnel: tunnelStale},
 			hop: project.HopGateway, status: project.StatusFail},
-		{name: "tunnel: no answer and an old handshake", port: closingPort, setup: probeSetup{tunnel: tunnelDown},
-			hop: project.HopTunnel, status: project.StatusFail, message: "the tunnel to home is down: the last handshake was 10m5s ago",
+		{name: "tunnel: no answer and the probe of 45899 timed out", port: closingPort, setup: probeSetup{tunnel: tunnelDown},
+			hop: project.HopTunnel, status: project.StatusFail, message: "the tunnel to home is down: Hearthgate's probe of gateway:45899 got no answer",
 			hints: project.TunnelHints},
-		{name: "tunnel: never connected", port: closingPort, setup: probeSetup{tunnel: tunnelNever},
-			hop: project.HopTunnel, status: project.StatusFail, message: "never completed a handshake"},
+		{name: "tunnel: home has no tunnel interface", port: closingPort, setup: probeSetup{tunnel: tunnelNever},
+			hop: project.HopTunnel, status: project.StatusFail, message: "home WireGuard has no tunnel interface"},
 		{name: "certificate: wrong name, not verified", ca: config.CAInternal,
 			port: func(t *testing.T) int { return gatewayPort(t, other, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: other.Leaf.NotAfter,

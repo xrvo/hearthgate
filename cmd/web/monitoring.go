@@ -49,8 +49,9 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		Logf: s.log.Printf,
 	})
 	var smp *monitor.Sampler
-	gateway := monitor.NewGatewayStatusFile(monitor.GatewayStatusOptions{
+	gateway := monitor.NewPathProber(monitor.PathProberOptions{ // CM2: probes gateway:45899 and the agents from mgmt
 		AgentPorts: func() []int { return smp.AgentPorts() }, // read only once smp runs
+		EdgeHash:   s.lastEdgeHash,
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
 		Store:   store,
@@ -89,3 +90,10 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 	}()
 	return done, nil
 }
+
+// lastEdgeHash is the hash of the edge files Hearthgate last rendered
+// (render.EdgeHash), which the probe compares edge nginx's answer on 45899
+// against. CM2: "" until cmd/web applies through plan C's pipeline (CB8)
+// and keeps the edge hash, so until then every answer reads as older edge
+// files.
+func (s *server) lastEdgeHash() string { return "" }

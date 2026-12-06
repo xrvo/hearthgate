@@ -58,7 +58,7 @@ func (p *Probe) Calls() []monitor.ProbeTarget {
 }
 
 // GatewayStatus is a monitor.GatewayStatus that returns what Set gave it.
-// Until Set is called, Read returns an error, like a missing status file.
+// Until Set is called, Read returns ErrNotSet.
 type GatewayStatus struct {
 	mu     sync.Mutex
 	set    bool
@@ -69,8 +69,8 @@ type GatewayStatus struct {
 
 var _ monitor.GatewayStatus = (*GatewayStatus)(nil)
 
-// ErrNoStatusFile is what GatewayStatus.Read returns before Set.
-var ErrNoStatusFile = errors.New("fake: no status file")
+// ErrNotSet is what GatewayStatus.Read returns before Set.
+var ErrNotSet = errors.New("fake: no gateway sample set")
 
 // Set makes later reads return s and err.
 func (g *GatewayStatus) Set(s monitor.GatewaySample, err error) {
@@ -85,7 +85,7 @@ func (g *GatewayStatus) Read(ctx context.Context) (monitor.GatewaySample, error)
 	defer g.mu.Unlock()
 	g.reads++
 	if !g.set {
-		return monitor.GatewaySample{}, ErrNoStatusFile
+		return monitor.GatewaySample{}, ErrNotSet
 	}
 	if g.err != nil {
 		return monitor.GatewaySample{}, g.err

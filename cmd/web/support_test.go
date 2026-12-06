@@ -118,7 +118,7 @@ func supportFixture(t *testing.T, c *configHarness, st *fake.Store) (secrets []s
 	now := c.s.now()
 	st.AddEvent(monitor.Event{At: now.Add(-time.Hour), Kind: monitor.EventApplied, Message: "pasted " + s3.EdgePrivate + "\n" + sshKey + " " + string(pw)})
 	st.AddEvent(monitor.Event{At: now.Add(-2 * time.Hour), Kind: monitor.EventTunnelDown})
-	st.AddGateway(monitor.GatewaySample{At: now, WG0Up: true})
+	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp}) // CM2: the sample is the 45899 probe now
 	st.AddEdge(monitor.EdgeSample{At: now, Installed: true})
 
 	for _, k := range []*state.State{planB, s3} {
