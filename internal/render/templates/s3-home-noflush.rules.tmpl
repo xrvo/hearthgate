@@ -6,9 +6,11 @@
 :{{.Post}} - [0:0]
 -A PREROUTING -j {{.Pre}}
 -A POSTROUTING -j {{.Post}}
-# Tunnel -> Caddy :{{.HTTPS}}; SNAT so Caddy's replies come back this way. The PROXY header carries the client.
+# Tunnel -> Caddy :{{.HTTPS}} and :{{.HTTP}}; SNAT so Caddy's replies come back this way. The PROXY header carries the client.
 -A {{.Pre}} -i wg0 -s {{.TunnelEdge}} -d {{.TunnelHome}} -p tcp --dport {{.HTTPS}} -j DNAT --to-destination {{.Caddy}}:{{.HTTPS}}
+-A {{.Pre}} -i wg0 -s {{.TunnelEdge}} -d {{.TunnelHome}} -p tcp --dport {{.HTTP}} -j DNAT --to-destination {{.Caddy}}:{{.HTTP}}
 -A {{.Post}} -d {{.Caddy}} -p tcp --dport {{.HTTPS}} -j SNAT --to-source {{.DMZHome}}
+-A {{.Post}} -d {{.Caddy}} -p tcp --dport {{.HTTP}} -j SNAT --to-source {{.DMZHome}}
 # Hubs on mgmt -> gateway:{{.FwdFirst}}-{{.FwdLast}} -> the edge, which relays each port to its agent.
 -A {{.Pre}} -s {{.Mgmt}} -d {{.MgmtHome}} -p tcp --dport {{.FwdFirst}}:{{.FwdLast}} -j DNAT --to-destination {{.TunnelEdge}}
 -A {{.Post}} -o wg0 -s {{.Mgmt}} -d {{.TunnelEdge}} -p tcp --dport {{.FwdFirst}}:{{.FwdLast}} -j SNAT --to-source {{.TunnelHome}}
@@ -21,6 +23,7 @@ COMMIT
 -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A FORWARD -i wg0 -s {{.TunnelEdge}} -d {{.Caddy}} -p tcp --dport {{.HTTPS}} -m conntrack --ctstate DNAT -j ACCEPT
+-A FORWARD -i wg0 -s {{.TunnelEdge}} -d {{.Caddy}} -p tcp --dport {{.HTTP}} -m conntrack --ctstate DNAT -j ACCEPT
 -A FORWARD -o wg0 -s {{.Mgmt}} -d {{.TunnelEdge}} -p tcp --dport {{.FwdFirst}}:{{.FwdLast}} -m conntrack --ctstate DNAT -j ACCEPT
 # Home sends nothing into the tunnel itself but replies; the probes, forwarded from mgmt, are the nudge.
 -A OUTPUT -o wg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT

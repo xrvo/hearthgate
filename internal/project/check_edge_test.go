@@ -115,12 +115,12 @@ func TestProbeHome(t *testing.T) {
 		t.Errorf("failed probe: %+v", fs)
 	}
 
-	fs = probe("22 closed\n53 closed\n80 closed\n443 open\n2019 closed\n45876 closed\n", nil)
+	fs = probe("22 closed\n53 closed\n80 open\n443 open\n2019 closed\n45876 closed\n", nil)
 	if len(fs) != 6 || strings.Contains(messages(fs), "fail") {
 		t.Errorf("sealed home:\n%s", messages(fs))
 	}
 	for _, f := range fs {
-		if want := map[bool]Hop{true: HopGateway, false: HopNone}[strings.Contains(f.Message, "443")]; f.Hop != want {
+		if want := map[bool]Hop{true: HopGateway, false: HopNone}[strings.Contains(f.Message, "gateway on")]; f.Hop != want {
 			t.Errorf("hop of %q = %q, want %q", f.Message, f.Hop, want)
 		}
 	}
@@ -131,6 +131,7 @@ func TestProbeHome(t *testing.T) {
 		"fail home port 22 is OPEN to the edge",
 		"--force-recreate",
 		"fail edge cannot reach the home gateway on 443",
+		"fail edge cannot reach the home gateway on 80",
 		"fail port 45876: no probe result",
 	} {
 		if !strings.Contains(got, want) {

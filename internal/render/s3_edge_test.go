@@ -383,6 +383,7 @@ func TestEdgeRulesForwardOnlyNginxAndTheAgentRange(t *testing.T) {
 		want want
 	}{
 		{"nginx to home 443", edgePacket{nginx, wg, "eth", "tcp", 443}, want{"ACCEPT", "10.210.0.2:443"}},
+		{"nginx to home 80", edgePacket{nginx, wg, "eth", "tcp", 80}, want{"ACCEPT", "10.210.0.2:80"}},
 		{"home to the first agent port", edgePacket{home, edge, "wg0", "tcp", 45800}, want{"ACCEPT", "10.211.0.3:45800"}},
 		{"home to an agent port", edgePacket{home, edge, "wg0", "tcp", 45850}, want{"ACCEPT", "10.211.0.3:45850"}},
 		{"home to the edge hash port", edgePacket{home, edge, "wg0", "tcp", 45899}, want{"ACCEPT", "10.211.0.3:45899"}},
@@ -394,6 +395,9 @@ func TestEdgeRulesForwardOnlyNginxAndTheAgentRange(t *testing.T) {
 		{"nginx to home 22", edgePacket{nginx, home, "eth", "tcp", 22}, want{"DROP", ""}},
 		{"nginx to the tunnel address", edgePacket{nginx, edge, "eth", "tcp", 443}, want{"DROP", ""}},
 		{"an agent to 443", edgePacket{agent, wg, "eth", "tcp", 443}, want{"DROP", ""}},
+		{"an agent to 80", edgePacket{agent, wg, "eth", "tcp", 80}, want{"DROP", ""}},
+		{"nginx to home 80 without DNAT", edgePacket{nginx, home, "eth", "tcp", 80}, want{"DROP", ""}},
+		{"udp from nginx to 80", edgePacket{nginx, wg, "eth", "udp", 80}, want{"DROP", ""}},
 		{"an agent to home", edgePacket{agent, home, "eth", "tcp", 443}, want{"DROP", ""}},
 		{"the VPS host to 443", edgePacket{host, wg, "eth", "tcp", 443}, want{"DROP", ""}},
 		{"a client straight to WireGuard 443", edgePacket{internet, wg, "eth", "tcp", 443}, want{"DROP", ""}},
@@ -416,14 +420,14 @@ func TestEdgeRulesForwardOnlyNginxAndTheAgentRange(t *testing.T) {
 	}
 
 	// Nothing on the edge network or outside can send anything into wg0 but
-	// nginx's 443, and the tunnel reaches only nginx's agent range.
+	// nginx's 443 and 80, and the tunnel reaches only nginx's agent range.
 	for _, src := range []netip.Addr{nginx, agent, host, internet, wg} {
 		for _, dst := range []netip.Addr{wg, home, edge, nginx, agent, ip("10.210.1.3"), ip("10.210.2.2")} {
 			for _, proto := range []string{"tcp", "udp"} {
 				for _, port := range []int{22, 53, 80, 443, 8080, 45800, 45899, 51820} {
 					p := edgePacket{src, dst, "eth", proto, port}
 					chain, v, to, out := fw.verdict(p)
-					if chain == "FORWARD" && v == "ACCEPT" && (out != "wg0" || src != nginx || dst != wg || proto != "tcp" || port != 443) {
+					if chain == "FORWARD" && v == "ACCEPT" && (out != "wg0" || src != nginx || dst != wg || proto != "tcp" || (port != 443 && port != 80)) {
 						t.Errorf("%v forwarded to %s via %s", p, to, out)
 					}
 					if chain == "INPUT" && v == "ACCEPT" && (proto != "udp" || port != 51820) {
