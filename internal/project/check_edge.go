@@ -283,7 +283,7 @@ func TunnelHints(cfg *config.Config) []string {
 		"if the home stack is not running, start it: " + composeUp + " (`docker compose ps` shows whether the gateway is healthy)",
 		fmt.Sprintf("open %d/udp in the VPS firewall and in the provider's security group: home dials out to that port", cfg.WireGuardPort),
 		fmt.Sprintf("check edge.address (%s) in hearthgate.yml: it is the address home connects to", cfg.EdgeAddress),
-		// CB1: the hint about `ctl rotate` went with key rotation.
+		// CB1: the hint about key rotation went with it.
 	}
 }
 

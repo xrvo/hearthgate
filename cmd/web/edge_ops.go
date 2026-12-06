@@ -423,7 +423,7 @@ func (s *server) edgeStatusPost(w http.ResponseWriter, r *http.Request) {
 	s.startEdgeOp(w, r, s.statusSpec())
 }
 
-// inspectEdge asks the edge what it runs and reports it as `ctl status`
+// inspectEdge asks the edge what it runs and reports it as the status check
 // does, keeping the result for the page. It returns the edge's state, nil
 // when the edge couldn't be asked.
 func (s *server) inspectEdge(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) *project.EdgeState {
@@ -461,7 +461,7 @@ func (s *server) inspectEdge(ctx context.Context, cfg *config.Config, c *remote.
 	return st
 }
 
-// edgeStateFindings is ctl's report of the edge (cmd/ctl reportEdge), with
+// edgeStateFindings is the report of the edge, with
 // the page's actions as hints. compare is false when the edge files at home
 // can't be read.
 func edgeStateFindings(cfg *config.Config, st *project.EdgeState, bundle render.Files, compare bool) []project.Finding {
@@ -554,7 +554,7 @@ func (s *server) edgeLogsPost(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Checks
 
-// checksSpec runs the checks: with SSH the full `ctl check`; without, the
+// checksSpec runs the checks: with SSH the full checks; without, the
 // configuration, DNS and the public endpoints, with the edge skipped.
 func (s *server) checksSpec() opSpec {
 	steps := []opStep{{Key: "config", Title: "Configuration"}, {Key: "dns", Title: "DNS"},
@@ -605,7 +605,7 @@ func (s *server) checksSpec() opSpec {
 		}}
 }
 
-// configFindings is `ctl check`'s Configuration section.
+// configFindings is the checks' Configuration section.
 func (s *server) configFindings() []project.Finding {
 	pd, err := s.ops.compute()
 	if err != nil {

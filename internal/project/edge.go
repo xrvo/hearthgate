@@ -2,8 +2,7 @@ package project
 
 // This file holds the edge operations (ticket R3): asking the edge what it
 // runs, and starting, stopping, restarting it and reading its logs over SSH.
-// ctl's `edge` and `status` commands and the web UI's Remote control panel
-// (P4) both call them; M6's edge poll extends the edge-state query.
+// The web UI's Remote control panel (P4) calls them; M6's edge poll extends the edge-state query.
 
 import (
 	"bytes"
@@ -25,8 +24,7 @@ import (
 )
 
 // KeySource is where a remote.Client finds the SSH key it offers the edge
-// and the host keys it trusts. ctl passes the folder mounted at /ssh; the web
-// UI passes its own data folder, which holds its key and known_hosts.
+// and the host keys it trusts. The web UI passes its own data folder, which holds its key and known_hosts.
 type KeySource struct {
 	// KeyDir holds the private keys (id_ed25519, id_ecdsa, id_rsa); it may
 	// not exist.
@@ -35,7 +33,7 @@ type KeySource struct {
 	// to a folder mounted in the container; "" names KeyDir itself.
 	KeyDirName string
 	// KnownHosts is the known_hosts file holding the pinned host keys; ""
-	// means the project's generated/known_hosts, ctl's. CH1: the agent
+	// means the project's generated/known_hosts. CH1: the agent
 	// socket went with OpenSSH.
 	KnownHosts string
 }

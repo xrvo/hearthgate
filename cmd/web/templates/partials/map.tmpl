@@ -82,7 +82,7 @@ never colour alone (B10). No inline script or style. */}}
 {{- if .HasAge}} <span class="age{{if .Stale}} stale{{end}}" data-since="{{.SinceAttr}}" data-stale-after="{{.StaleAfterAttr}}">{{.Age}}</span>{{end}}</span>{{end}}{{end}}
 
 {{/* map-notice: the first broken hop, or the first warning, in a sentence
-with ctl check's hint. Data: monitor.MapNotice. */}}
+with the check's hint. Data: monitor.MapNotice. */}}
 {{define "map-notice"}}<div class="note {{if eq .State "bad"}}bad{{else}}warn{{end}} map-notice" role="status">
 {{template "map-icon" .State}}
 <p><strong>{{.Where}} {{if eq .State "bad"}}is the first broken hop{{else}}needs a look{{end}}.</strong> {{.Message}}

@@ -112,7 +112,7 @@ type MapState struct {
 	Agents    []MapAgent
 
 	// Broken names the first broken hop on the path, in project.Hops()
-	// order, with ctl check's message and first hint; nil when nothing is
+	// order, with the check's message and first hint; nil when nothing is
 	// broken. Warning is the first warning (DNS elsewhere, a certificate
 	// not renewing, a stalled watcher); the partial shows it only when
 	// nothing is broken.
@@ -171,8 +171,8 @@ type MapNotice struct {
 	Hop      project.Hop
 	Hostname string // "" for a setup-wide hop (edge, tunnel)
 	Where    string // the hop in words: "The tunnel", "docs.example.com's app"
-	Message  string // ctl check's message
-	Hint     string // ctl check's first hint; may be ""
+	Message  string // the check's message
+	Hint     string // the check's first hint; may be ""
 }
 
 // MapValue is a number (or short text) with its age. Text is shown as is;
@@ -439,7 +439,7 @@ func (b *mapBuilder) edgeNode(link MapLink) MapNode {
 		if fresh {
 			b.problems = append(b.problems, mapProblem{state: MapBad, hop: project.HopEdge,
 				msg:  fmt.Sprintf("the edge stack is not installed in %s on the VPS", b.cfg.EdgeDir),
-				hint: "install it from the Edge page, or run: docker compose run --rm ctl push"})
+				hint: "install it from the Edge page"})
 		}
 	} else {
 		var stopped []string
@@ -473,7 +473,7 @@ func (b *mapBuilder) edgeNode(link MapLink) MapNode {
 		if len(stopped) > 0 && fresh {
 			b.problems = append(b.problems, mapProblem{state: MapBad, hop: project.HopEdge,
 				msg:  "the edge's containers are not running: " + strings.Join(stopped, ", "),
-				hint: "start the edge stack from the Edge page, or run: docker compose run --rm ctl push"})
+				hint: "start the edge stack from the Edge page"})
 		}
 	}
 	if !fresh {

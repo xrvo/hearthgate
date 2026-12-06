@@ -1,7 +1,6 @@
 package project
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -45,14 +44,9 @@ const (
 	DataFileMode fs.FileMode = 0o600
 )
 
-// Config returns the path of hearthgate.yml as messages name it: the -config
-// path, or Dir/hearthgate.yml.
-func (p *Project) Config() string {
-	if p.ConfigPath == "" {
-		return filepath.Join(p.Dir, ConfigName)
-	}
-	return p.ConfigPath
-}
+// Config returns the path of hearthgate.yml as messages name it:
+// Dir/hearthgate.yml.
+func (p *Project) Config() string { return filepath.Join(p.Dir, ConfigName) }
 
 // openData opens the data directory, Dir, as an os.Root, so no name or link
 // leads a read or a write out of it. With create, a missing Dir is made
@@ -95,33 +89,19 @@ func (p *Project) writeData(name string, data []byte, mode fs.FileMode) error {
 	return WriteAtomic(root, name, data, mode)
 }
 
-// ReadConfig reads hearthgate.yml: the -config path as given, or else
-// Dir/hearthgate.yml, confined to Dir.
-func (p *Project) ReadConfig() ([]byte, error) {
-	if p.ConfigPath != "" {
-		return os.ReadFile(p.ConfigPath)
-	}
-	return p.readData(ConfigName)
-}
+// ReadConfig reads Dir/hearthgate.yml, confined to Dir.
+func (p *Project) ReadConfig() ([]byte, error) { return p.readData(ConfigName) }
 
 // HasConfig reports whether there is a hearthgate.yml to read.
 func (p *Project) HasConfig() bool {
-	if p.ConfigPath != "" {
-		_, err := os.Stat(p.ConfigPath)
-		return err == nil
-	}
 	_, err := p.readData(ConfigName)
 	return err == nil
 }
 
-// WriteConfig stores a new hearthgate.yml: the -config path as given, or else
-// Dir/hearthgate.yml, atomically at DataFileMode. It does not check content:
-// write only a document the parser accepts.
+// WriteConfig stores a new Dir/hearthgate.yml, atomically at DataFileMode.
+// It does not check content: write only a document the parser accepts.
 func (p *Project) WriteConfig(content []byte) error {
-	if p.ConfigPath == "" {
-		return p.writeData(ConfigName, content, DataFileMode)
-	}
-	return os.WriteFile(p.ConfigPath, content, 0o644)
+	return p.writeData(ConfigName, content, DataFileMode)
 }
 
 // StatePath returns the path of the saved keys, Dir/state.json, as messages
@@ -147,37 +127,27 @@ func (p *Project) LoadState() (*state.State, error) {
 }
 
 // SaveState saves the keys, readable by their owner only. The file is
-// replaced by rename, so a crash or a full disk leaves the old keys whole;
-// the keys it replaces are kept as state.json.bak (same mode) until
-// RemoveStateBackup, which runs once the new keys are in use.
+// replaced by rename, so a crash or a full disk leaves the old keys whole.
 func (p *Project) SaveState(st *state.State) error {
 	data, err := st.Encode()
 	if err != nil {
 		return err
 	}
-	if old, err := p.readData(stateName); err == nil && !bytes.Equal(old, data) {
-		if err := p.writeData(stateName+".bak", old, state.Mode); err != nil {
-			return fmt.Errorf("keeping the previous keys as %s.bak: %w", stateName, err)
-		}
-	}
 	return p.writeData(stateName, data, state.Mode)
 }
 
-// preflightState checks, before Apply writes anything, that state.json and
-// its backup can be replaced: neither is a directory, and Dir takes a new
-// file.
+// preflightState checks, before ApplyPlan writes anything, that state.json
+// can be replaced: it is not a directory, and Dir takes a new file.
 func (p *Project) preflightState() error {
 	root, err := p.openData(true)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	for _, name := range []string{stateName, stateName + ".bak"} {
-		if info, err := root.Lstat(name); err == nil && !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
-			return fmt.Errorf("%s is not a regular file: remove it and try again", filepath.Join(p.Dir, name))
-		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+	if info, err := root.Lstat(stateName); err == nil && !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s is not a regular file: remove it and try again", filepath.Join(p.Dir, stateName))
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	probe := ".probe-" + strconv.FormatUint(rand.Uint64(), 36)
 	f, err := root.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -186,25 +156,6 @@ func (p *Project) preflightState() error {
 	}
 	f.Close()
 	return root.Remove(probe)
-}
-
-// RemoveStateBackup deletes state.json.bak, the keys a rotation replaced.
-// It is kept only so a failed push can be retried or undone; once the edge
-// runs the new keys it would leave the old private keys on disk. A missing
-// file is not an error, and a link is removed, not followed.
-func (p *Project) RemoveStateBackup() error {
-	root, err := p.openData(false)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	if err := root.Remove(stateName + ".bak"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 // loadStateAt is LoadState for a state file named by its path, confined to

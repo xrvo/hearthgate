@@ -147,7 +147,7 @@ type ProbeSample struct {
 	// handshake is up. DNS doesn't decide Up, because the probe dials
 	// edge.address directly; DNS problems show in DNS and Finding.
 	Up bool
-	// Finding is the first hop that failed or warned, with ctl check's
+	// Finding is the first hop that failed or warned, with the check's
 	// message and hints (from R2's classification), or nil when every hop
 	// passed. Up can be true with a StatusWarn finding (DNS elsewhere).
 	Finding *project.Finding
@@ -499,7 +499,7 @@ type EventKind string
 // Transitions are produced by M2 (debounced: DebounceSamples in a row);
 // the others by the ticket named.
 const (
-	EventHostnameDown     EventKind = "hostname.down"            // Hostname, Hop (the failing hop), Message (ctl check's)
+	EventHostnameDown     EventKind = "hostname.down"            // Hostname, Hop (the failing hop), Message (the check's)
 	EventHostnameUp       EventKind = "hostname.up"              // Hostname
 	EventTunnelDown       EventKind = "tunnel.down"              //
 	EventTunnelUp         EventKind = "tunnel.up"                //

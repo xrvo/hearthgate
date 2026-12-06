@@ -79,7 +79,7 @@ func cases() map[string]template.HTML {
 		"line_extreme":     Line(extreme, LineOptions{Size: wide, Area: true}),
 		"line_negative":    Line(negative, LineOptions{Size: wide, Area: true}),
 		"line_ratio_fixed": Line(ratio, LineOptions{Size: wide, Title: "Availability", YMin: 0.9, YMax: 1}),
-		"line_traffic": Line(reqs, LineOptions{Size: Size{1000, 240}, Title: "Requests through the edge", Area: true, Errors: &errs,
+		"line_bands": Line(reqs, LineOptions{Size: Size{1000, 240}, Title: "Requests through the edge", Area: true, Errors: &errs,
 			Bands: []Band{
 				{From: t0.Add(4 * hour), To: t0.Add(6 * hour), Status: StatusCritical, Label: "Tunnel down for 2 hours"},
 				{From: t0.Add(22 * hour), Status: StatusWarning},

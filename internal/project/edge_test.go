@@ -1,9 +1,6 @@
 package project
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -173,7 +170,6 @@ func TestEdgeOperationsNeedSSH(t *testing.T) {
 		"down":    EdgeDown(ctx, nil, cfg, p),
 		"restart": EdgeRestart(ctx, nil, cfg, p),
 		"logs":    EdgeLogs(ctx, nil, cfg, "", 5, false, p),
-		"push":    Push(ctx, nil, cfg, render.Files{}, p),
 		"wait":    WaitForTunnel(ctx, nil, cfg, time.Second, p),
 	} {
 		if !errors.Is(err, errEdgeNoSSH) {
@@ -217,40 +213,5 @@ func TestClientKeySources(t *testing.T) {
 	keys.KnownHosts = "/data/known_hosts"
 	if c := (&Project{Dir: dir}).Client(cfg, keys, nil); c.KnownHosts != keys.KnownHosts {
 		t.Errorf("known_hosts = %q", c.KnownHosts)
-	}
-}
-
-func TestBundle(t *testing.T) {
-	files := render.Files{
-		render.EdgeDir + "docker-compose.yml": {Content: []byte("services: {}\n"), Mode: 0o644},
-		render.EdgeDir + "tunnel/wg0.conf":    {Content: []byte("[Interface]\n"), Mode: 0o600},
-		render.HomeDir + "Caddyfile":          {Content: []byte("home only\n"), Mode: 0o644},
-	}
-	data, err := Bundle(files, time.Unix(1700000000, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, _ := Bundle(files, time.Unix(1700000000, 0))
-	if !bytes.Equal(data, again) {
-		t.Error("the same files bundled twice differ")
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := tar.NewReader(gz)
-	var names []string
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, hdr.Name)
-	}
-	if strings.Join(names, " ") != "docker-compose.yml tunnel/wg0.conf" {
-		t.Errorf("bundle holds %v, want only the edge files relative to %s", names, render.EdgeDir)
 	}
 }

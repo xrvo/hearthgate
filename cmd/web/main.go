@@ -1,5 +1,5 @@
 // Command web is Hearthgate's web UI: a long-running HTTPS server for setting
-// up and running a project, installed beside ctl in the same image and
+// up and running a project, the only program in its image, and
 // started by default (the hearthgate service in docker-compose.yml).
 //
 // It runs as the user compose starts it as: it changes no file's owner and
@@ -96,7 +96,8 @@ type UI interface {
 var newUI func(Startup) (UI, error)
 
 // usage is printed when web gets arguments it doesn't know: an old compose
-// file's `docker compose run --rm ctl apply` must not start the UI.
+// file's ctl service (`web apply`, from before ctl was removed) must not start
+// the UI.
 const usage = `usage:
   hearthgate                  serve the web UI on port 8484
   hearthgate health           exit 0 once caddy.json exists and the UI answers (the healthcheck)

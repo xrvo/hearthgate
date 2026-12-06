@@ -4,21 +4,17 @@
 package remote
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/xrvo/hearthgate/internal/config"
-	"github.com/xrvo/hearthgate/internal/render"
 )
 
 // HostKeyPolicy is what the client does with a host whose key is not pinned
@@ -238,40 +234,9 @@ func (c *Client) user() string {
 	return user
 }
 
-// MarkCopied is the line the push script prints once the bundle is unpacked
-// on the edge, before it starts the stack.
+// MarkCopied is the line the send script prints once the files are in
+// place on the edge, before it runs the actions (project.SendEdge).
 const MarkCopied = "hearthgate:copied"
-
-// Push installs the edge bundle and starts or updates the edge stack. Each
-// line the edge prints is handed to onLine as it arrives.
-func (c *Client) Push(ctx context.Context, bundle render.Files, onLine func(string)) error {
-	if err := c.checkDir(); err != nil {
-		return err
-	}
-	archive, err := Archive(bundle, time.Now())
-	if err != nil {
-		return err
-	}
-	script := "set -eu\n" + unpackScript(c.Dir) + "\necho " + MarkCopied + "\n" + startScript + " 2>&1"
-	_, err = c.run(ctx, script, bytes.NewReader(archive), onLine)
-	return err
-}
-
-// unpackScript unpacks the bundle into dir. CH1: no .env any more; the
-// edge compose file names no PUID (CB9). CH2 replaces this with a
-// checksum-driven update.
-func unpackScript(dir string) string {
-	return fmt.Sprintf("mkdir -p %[1]s && cd %[1]s && tar -xzf -", quotedDir(dir))
-}
-
-const startScript = "docker compose up -d --remove-orphans"
-
-// InstallScript is the shell command that installs a bundle archive read from
-// standard input into dir and starts the edge stack. dir must be validated.
-// It contains no single quotes, so it can be passed to ssh inside a pair.
-func InstallScript(dir string) string {
-	return unpackScript(dir) + " && " + startScript
-}
 
 // Compose runs `docker compose <args>` in the edge directory. Arguments must
 // be trusted: they are passed to the remote shell as written.
@@ -290,35 +255,6 @@ func (c *Client) ComposeStream(ctx context.Context, args string, onLine func(str
 	}
 	_, err := c.run(ctx, fmt.Sprintf("cd %s && docker compose %s 2>&1", quotedDir(c.Dir), args), nil, onLine)
 	return err
-}
-
-// Archive packs the bundle as a gzipped tarball.
-func Archive(bundle render.Files, modTime time.Time) ([]byte, error) {
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	for _, p := range bundle.Paths() {
-		f := bundle[p]
-		hdr := &tar.Header{
-			Name:    p,
-			Mode:    int64(f.Mode.Perm()),
-			Size:    int64(len(f.Content)),
-			ModTime: modTime,
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return nil, err
-		}
-		if _, err := tw.Write(f.Content); err != nil {
-			return nil, err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		return nil, err
-	}
-	if err := gz.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 // capWriter passes on at most max bytes. Past that it calls over once, which

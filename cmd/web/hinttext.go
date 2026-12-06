@@ -2,7 +2,7 @@ package main
 
 import "strings"
 
-// The hints internal/project writes for ctl mark commands with backticks
+// The hints internal/project writes mark commands with backticks
 // ("`docker compose ps` shows …"), which read well in a terminal. Pages show
 // them through the hint-text template: the backticked parts as <code>, the
 // rest as text, every part escaped by html/template.

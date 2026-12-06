@@ -238,9 +238,12 @@ func TestNothingWrittenOutsideTheVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{SettingsFile, StateFile, StateFile + ".bak"} {
+	for _, name := range []string{SettingsFile, StateFile} {
 		if info, err := os.Lstat(filepath.Join(v.Data, name)); err != nil || info.Mode().Perm() != DataFileMode {
 			t.Errorf("%s: %v, %v", name, info, err)
 		}
+	}
+	if _, err := os.Lstat(filepath.Join(v.Data, StateFile+".bak")); err == nil {
+		t.Error("SaveState kept the replaced keys as state.json.bak")
 	}
 }

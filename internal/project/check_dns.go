@@ -103,7 +103,7 @@ func LookupDNS(ctx context.Context, lookup Lookup, edge []string, hostname strin
 	return a
 }
 
-// Finding is the answer as `ctl check` reports it under "DNS". A mismatch is
+// Finding is the answer as the checks report it under "DNS". A mismatch is
 // a warning, not a failure: DNS may be about to change, and tls.ca
 // "internal" is there for trying things out without it. ca is tls.ca, which
 // changes what a missing record means.

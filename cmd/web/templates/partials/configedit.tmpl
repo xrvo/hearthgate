@@ -9,14 +9,9 @@ form (P2, P3, P6). Data noted on each. */}}
 <p class="error" role="alert">{{.}}</p>
 {{- end}}{{end}}
 
-{{/* The read-only notice, or the changed-outside banner. Data: *configFile. */}}
+{{/* The changed-outside banner. Data: *configFile. */}}
 {{define "configedit-banner"}}
-{{- if .ReadOnly}}
-<div class="notice warn" role="alert" id="config-readonly">
-<p><strong>hearthgate.yml is read-only here for now.</strong> {{.Why}}</p>
-<p>Run <code>docker compose run --rm ctl apply</code> once: ctl moves the file into <span class="mono">generated/</span> and puts the link back. Then reload this page.</p>
-</div>
-{{- else if .Outside}}
+{{- if .Outside}}
 <div class="notice warn" role="alert" id="config-outside">
 <p><strong>hearthgate.yml was changed outside Hearthgate.</strong> Nothing is saved from here until you check the change and adopt the file.</p>
 <p><a href="/config#adopt">Review and adopt it</a></p>

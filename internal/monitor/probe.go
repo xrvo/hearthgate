@@ -171,7 +171,7 @@ func (p *PublicProbe) Probe(ctx context.Context, cfg *config.Config, t ProbeTarg
 
 // path runs the connect, TLS and HEAD steps. fail is the hop that took the
 // hostname down, nil when it is up; warn is a certificate that works but
-// fails ctl check (close to expiry).
+// fails the checks (close to expiry).
 func (p *PublicProbe) path(ctx context.Context, cfg *config.Config, t ProbeTarget, s *ProbeSample) (fail, warn *project.Finding) {
 	hostname, addr := t.Hostname, project.EdgeHTTPS(cfg)
 	failed := func(f project.Finding) (*project.Finding, *project.Finding) { return &f, warn }

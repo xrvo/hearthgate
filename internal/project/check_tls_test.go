@@ -89,7 +89,7 @@ func TestTLSFailure(t *testing.T) {
 		want []string
 	}{
 		{"dial refused", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, HopEdge,
-			[]string{"cannot connect to the edge at 198.51.100.7:443: connection refused", "ctl push", "open 443/tcp", "edge.address (198.51.100.7)"}},
+			[]string{"cannot connect to the edge at 198.51.100.7:443: connection refused", "from the Edge page", "open 443/tcp", "edge.address (198.51.100.7)"}},
 		{"no TLS answer", io.EOF, HopGateway,
 			[]string{"accepted the connection, but no TLS answer came back from home", "docker compose up -d", "DNS for " + host + " must point at 198.51.100.7", "docker compose logs caddy"}},
 		{"untrusted", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, HopCertificate,
