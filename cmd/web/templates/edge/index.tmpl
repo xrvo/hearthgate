@@ -106,7 +106,8 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 <h3 class="h3">SSH access</h3>
 <dl class="kv">
 <dt>Hearthgate’s own key</dt><dd class="mono small">{{.Access.KeyFP}}</dd>
-<dt>VPS host key, trusted in generated/known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none saved yet: the next connection saves it{{end}}{{end}}</dd>
+{{- with .Access.KeyLine}}<dt>Its authorized_keys line</dt><dd class="mono small wrap">{{.}}</dd>{{end}}
+<dt>VPS host key, pinned in known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none pinned: Hearthgate connects to no host it hasn’t been told to trust. Turn SSH access off and set it up again to compare the VPS’s key.{{end}}{{end}}</dd>
 </dl>
 <form method="post" action="/edge/ssh/off" class="actions">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}}>Turn off SSH access</button><span class="hint">Removes edge.ssh from hearthgate.yml. The dashboard keeps working from home; only this panel locks.</span></form>
 </div>
@@ -131,31 +132,40 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 <input type="hidden" name="setup" value="1">
 <label for="su">SSH user on the VPS that can run docker</label>
 <input id="su" class="inp mono" type="text" name="user" spellcheck="false" autocomplete="off" value="{{.User}}">
+<label for="sh">SSH host</label>
+<input id="sh" class="inp mono" type="text" name="host" spellcheck="false" autocomplete="off" value="{{.Host}}">
+<label for="sp">SSH port</label>
+<input id="sp" class="inp mono" type="text" inputmode="numeric" name="port" value="{{.Port}}">
+<p class="hint">The host is the VPS’s address unless SSH reaches it by another name.</p>
 <button class="btnq" type="submit">Show the command for this user</button>
 </form>
 {{- if .AuthCmd}}
-<div><strong>Authorise Hearthgate’s key on the VPS</strong><p class="hint">From a computer that can already log in to the VPS, run:</p><pre class="term">{{.AuthCmd}}</pre></div>
+<div><strong>Authorise Hearthgate’s key on the VPS</strong><p class="hint">From a computer that can already log in to the VPS, run:</p><pre class="term">{{.AuthCmd}}</pre>
+<p class="hint">Or add this line to <span class="mono">~/.ssh/authorized_keys</span> of that user yourself:</p><pre class="term wrap">{{.Key.Line}}</pre></div>
 {{- end}}
-<form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}}>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{.Target}} and checks that docker runs there.</span></form>
+<form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="port" value="{{.Port}}"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}}>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{.Target}}{{if ne .Port 22}} on port {{.Port}}{{end}} and checks that docker runs there.</span></form>
 {{- with .Test}}
 {{- if not .Done}}
 <p class="note info" role="status">Testing the connection to {{.Target}} …</p>
-{{- else if not .Passed}}
-<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> The output at the top of the page says why. Fix that and test again.</p>
-{{- else if not .Trusted}}
+{{- else if .NewFPs}}
 <div class="note info">
-<strong>First connection to {{.Target}}</strong>
-<p>The VPS presented this host key. Compare it with the one your provider’s console shows, or run <span class="kbd">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</span> on the VPS.</p>
+<strong>{{if .KnownFPs}}A different host key from {{.Target}}{{else}}First connection to {{.Target}}{{end}}</strong>
+<p>The VPS presented this host key. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</p>
 {{- range .NewFPs}}
 <p class="mono small">{{.}}</p>
 {{- end}}
+{{- if .KnownFPs}}<p class="small">It would replace the key Hearthgate trusted for this address: {{range .KnownFPs}}<span class="mono">{{.}}</span> {{end}}. Trust it only if you reinstalled or replaced the VPS.</p>{{end}}
 <div class="actions">
 <form method="post" action="/edge/ssh/trust">{{template "csrf" $.Data}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/edge/ssh/cancel">{{template "csrf" $.Data}}<button class="btn2" type="submit">It doesn’t match</button></form>
 </div>
 </div>
+{{- else if .JustTrusted}}
+<p class="note info" role="status"><strong>The host key of {{.Target}} is trusted.</strong> Test again: Hearthgate signs in with it and checks that docker runs there.</p>
+{{- else if not .Passed}}
+<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> The output at the top of the page says why. Fix that and test again.</p>
 {{- else}}
-<div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there. The host key is saved in generated/known_hosts, the same file ctl uses.</p></div>
+<div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there. The host key is pinned in Hearthgate’s known_hosts.</p></div>
 {{- end}}
 {{- end}}
 <div class="actions">

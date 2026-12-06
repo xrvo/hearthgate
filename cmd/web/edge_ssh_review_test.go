@@ -1,21 +1,26 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
+	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
 
 var trustTokenRE = regexp.MustCompile(`name="test" value="([^"]+)"`)
@@ -30,86 +35,167 @@ func trustToken(t *testing.T, body string) string {
 	return m[1]
 }
 
-// fakeSSHOnPath puts an ssh on PATH that appends hostKey to the known_hosts
-// file it is told to use, then prints "ok".
-func fakeSSHOnPath(t *testing.T, hostKey string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("needs a POSIX shell")
+// fakeCapture is the connection test's first contact with a VPS whose host
+// key is the known_hosts line line: that key, pinned when c's known_hosts
+// pins it for c's address, as remote.CaptureHostKey reports it.
+func fakeCapture(c *remote.Client, line string) (*remote.HostKey, error) {
+	_, _, key, _, _, err := ssh.ParseKnownHosts([]byte(line))
+	if err != nil {
+		return nil, err
 	}
-	dir := t.TempDir()
-	script := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in UserKnownHostsFile=*) kh=\"${a#UserKnownHostsFile=}\";; esac; done\n" +
-		"echo '" + hostKey + "' >> \"$kh\"\necho ok\n"
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+	_, host, _ := strings.Cut(c.Target, "@")
+	hk := remote.DescribeHostKey(host, c.Port, key)
+	known, _ := os.ReadFile(c.KnownHosts)
+	for _, k := range remote.PinnedKeys(known, host, c.Port) {
+		if bytes.Equal(k.Marshal(), key.Marshal()) {
+			hk.Pinned = true
+		}
+	}
+	return hk, nil
+}
+
+// fpOf is a known_hosts line's key as the page shows it.
+func fpOf(t *testing.T, line string) string {
+	t.Helper()
+	_, _, key, _, _, err := ssh.ParseKnownHosts([]byte(line))
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return "ED25519 " + ssh.FingerprintSHA256(key)
+}
+
+// knownHosts is Hearthgate's known_hosts, in its data folder.
+func (e *edgeHarness) knownHosts() string {
+	e.t.Helper()
+	data, err := e.s.readKnownHosts()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return string(data)
 }
 
 const edgeTestHostKey2 = "198.51.100.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1"
 
-// The real ssh path: ssh succeeds, the temporary known_hosts gains the VPS's
-// key, and the client has no Stderr of its own. This used to panic, so the
-// test never finished and "It matches: trust it" never appeared.
-func TestSSHTestSeesANewHostKeyThroughTheRealClient(t *testing.T) {
+// Hearthgate's key is made when the server starts, in its data folder, as
+// OpenSSH writes one (ssh.MarshalPrivateKey), and the page shows its
+// authorized_keys line.
+func TestSSHKeyMadeAtFirstStart(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	fakeSSHOnPath(t, edgeTestHostKey)
-	var policies []remote.HostKeyPolicy
-	e.s.edge().steps.preflight = func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
-		policies = append(policies, c.EffectiveHostKeys())
-		f := project.Finding{Status: project.StatusOK, Message: "ssh works"}
-		if _, err := c.Run(ctx, "true", nil); err != nil {
-			f = project.Finding{Status: project.StatusFail, Message: err.Error()}
-		}
-		on(f)
-		return []project.Finding{f}
+	fi, err := e.s.state.Stat(fileDeployKey)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("key: %v %v", fi, err)
 	}
-	e.post("/edge/ssh/setup", nil)
-	r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
-	if !r.OK {
-		t.Fatalf("test: %+v %v", r.Result, r.Lines)
+	f, _ := e.s.state.Open(fileDeployKey)
+	data, _ := io.ReadAll(f)
+	f.Close()
+	signer, err := ssh.ParsePrivateKey(data)
+	if err != nil || !bytes.HasPrefix(data, []byte("-----BEGIN OPENSSH PRIVATE KEY-----")) {
+		t.Fatalf("not an OpenSSH private key: %v", err)
 	}
-	test := e.s.edge().getTest()
-	if test == nil || !test.Done || !test.Passed || len(test.NewKeys) != 1 || test.Err != "" {
-		t.Fatalf("test: %+v", test)
+	k, err := e.s.readDeployKey()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(policies) != 1 || policies[0] != remote.HostKeysAcceptNew {
-		t.Errorf("the test's host key policy: %v", policies)
+	want := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) + " " + deployKeyComment
+	if k.Line != want || k.Fingerprint != "ED25519 "+ssh.FingerprintSHA256(signer.PublicKey()) {
+		t.Errorf("public half %q %q, want %q", k.Line, k.Fingerprint, want)
 	}
-	if e.readFile("generated/known_hosts") != "" {
-		t.Error("the host key was saved before it was confirmed")
+	if again, err := e.s.ensureDeployKey(); err != nil || again != k {
+		t.Errorf("a second call made a new key: %v", err)
 	}
-	if body := e.page(""); !strings.Contains(body, "It matches: trust it") {
-		t.Errorf("no way to trust the key:\n%s", body)
+	if body := e.page("?setup=1&user=ubuntu"); !strings.Contains(body, htmlText(k.Line)) || !strings.Contains(body, "authorized_keys") {
+		t.Errorf("the setup doesn't show the authorized_keys line:\n%s", body)
 	}
 }
 
-// Every client the web UI makes but the connection test's is strict.
-func TestWebClientsRefuseUnknownHosts(t *testing.T) {
-	if remote.DefaultHostKeys != remote.HostKeysStrict {
-		t.Fatalf("the web UI's default host key policy is %v", remote.DefaultHostKeys)
+// The whole test through the real client, against an SSH server in the test
+// standing in for the VPS: first contact shows the host key and signs in to
+// nothing; Trust pins it in known_hosts in the data folder; the next test
+// signs in with Hearthgate's key and runs the preflight.
+func TestSSHTestThroughTheRealClient(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	k, err := e.s.readDeployKey()
+	if err != nil {
+		t.Fatal(err)
 	}
+	authorized, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.Line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := remotetest.New(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
+		if strings.Contains(cmd, "echo ::docker") {
+			io.WriteString(stdout, "::docker\n27.0.1\n::compose\n2.29.1\n::listen\ntcp 0.0.0.0:22\n")
+		}
+		return 0
+	}, remotetest.Options{RSA: true, Authorized: authorized})
+	old := remote.DialContext
+	remote.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "198.51.100.7:22" {
+			t.Errorf("dialled %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(srv.Host, strconv.Itoa(srv.Port)))
+	}
+	t.Cleanup(func() {
+		remote.DialContext = old
+		(&remote.Client{Target: edgeTestTarget, Port: 22}).Disconnect()
+	})
+	real := defaultEdgeSteps()
+	e.s.edge().steps.capture, e.s.edge().steps.preflight = real.capture, real.preflight
+
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
+		t.Fatalf("first contact: %+v", r.Result)
+	}
+	if srv.Logins() != 0 || e.knownHosts() != "" {
+		t.Fatalf("first contact signed in (%d) or trusted (%q)", srv.Logins(), e.knownHosts())
+	}
+	body := e.page("")
+	fp := "ED25519 " + ssh.FingerprintSHA256(srv.HostKey)
+	if !strings.Contains(body, htmlText(fp)) || !strings.Contains(body, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
+		t.Fatalf("the host key isn't shown, ED25519 first:\n%s", body)
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, body)}}), "/edge?setup=1&msg=trusted")
+	if got, want := e.knownHosts(), remote.HostKeyLine("198.51.100.7", 22, srv.HostKey)+"\n"; got != want {
+		t.Errorf("known_hosts %q, want %q", got, want)
+	}
+	if body := e.page(""); !strings.Contains(body, "is trusted.</strong> Test again") {
+		t.Errorf("no prompt to test again:\n%s", body)
+	}
+
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
+		t.Fatalf("second test: %+v %v", r.Result, r.Lines)
+	}
+	if srv.Logins() != 1 {
+		t.Errorf("%d logins", srv.Logins())
+	}
+	if cmds := srv.Commands(); len(cmds) != 1 || !strings.Contains(cmds[0], "echo ::docker") {
+		t.Errorf("ran %q", cmds)
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
+}
+
+// Every client the web UI makes is strict, and reads the key and known_hosts
+// from the data folder.
+func TestWebClientsAreStrict(t *testing.T) {
 	e := newEdgeHarness(t, true)
 	cfg, err := readConfig(e.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := e.s.client(cfg)
-	defer c.Close()
-	if c.EffectiveHostKeys() != remote.HostKeysStrict {
-		t.Error("the operations' client accepts new host keys")
+	check := func(what string, c *remote.Client) {
+		t.Helper()
+		if c.HostKeys != remote.HostKeysStrict || c.KnownHosts != e.s.knownHostsPath() || c.KeyDir != e.s.state.Name() {
+			t.Errorf("%s: policy %v, known_hosts %q, keys %q", what, c.HostKeys, c.KnownHosts, c.KeyDir)
+		}
 	}
+	check("operations", e.s.client(cfg))
 	// The apply path and the edge poller take theirs from this project.
-	pc := e.s.ops.project().Client(cfg, e.s.ops.keys(), nil)
-	defer pc.Close()
-	if pc.EffectiveHostKeys() != remote.HostKeysStrict {
-		t.Error("the project's client accepts new host keys")
-	}
-	var got []remote.HostKeyPolicy
+	check("project", e.s.ops.project().Client(cfg, e.s.ops.keys(), nil))
+	var got []*remote.Client
 	var mu sync.Mutex
 	e.s.edge().steps.compose = func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error {
 		mu.Lock()
-		got = append(got, c.EffectiveHostKeys())
+		got = append(got, c)
 		mu.Unlock()
 		return nil
 	}
@@ -119,20 +205,15 @@ func TestWebClientsRefuseUnknownHosts(t *testing.T) {
 	if len(got) == 0 {
 		t.Fatal("no operation ran")
 	}
-	for _, p := range got {
-		if p != remote.HostKeysStrict {
-			t.Errorf("an operation's client has policy %v", p)
-		}
+	for _, c := range got {
+		check("an operation", c)
 	}
 }
 
 // A test that stops early, by a panic here, still finishes, as not passed.
 func TestSSHTestFinishesWhenItStopsEarly(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	e.s.edge().steps.preflight = func(context.Context, *remote.Client, *config.Config, func(project.Finding)) []project.Finding {
-		panic("boom")
-	}
-	e.post("/edge/ssh/setup", nil)
+	e.capture = func(*remote.Client) (*remote.HostKey, error) { panic("boom") }
 	r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
 	if r.OK {
 		t.Error("a test that panicked ended OK")
@@ -146,24 +227,19 @@ func TestSSHTestFinishesWhenItStopsEarly(t *testing.T) {
 	}
 }
 
+// newKeyTest runs a test against a VPS presenting key.
 func (e *edgeHarness) newKeyTest(key string) {
 	e.t.Helper()
-	e.preflight = func(c *remote.Client) []project.Finding {
-		f, _ := os.OpenFile(c.KnownHosts, os.O_APPEND|os.O_WRONLY, 0o600)
-		f.WriteString(key + "\n")
-		f.Close()
-		return []project.Finding{{Status: project.StatusOK, Message: "ssh works"}}
-	}
+	e.hostKey = key
 	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
 		e.t.Fatalf("test: %+v", r.Result)
 	}
 }
 
-// "It matches" on a page whose keys were replaced by a later test trusts
+// "It matches" on a page whose key was replaced by a later test trusts
 // nothing.
 func TestSSHTrustNeedsTheTestThatWasShown(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	e.post("/edge/ssh/setup", nil)
 	e.newKeyTest(edgeTestHostKey)
 	old := trustToken(t, e.page(""))
 	e.newKeyTest(edgeTestHostKey2)
@@ -174,32 +250,57 @@ func TestSSHTrustNeedsTheTestThatWasShown(t *testing.T) {
 
 	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {old}}), "/edge?setup=1&msg=stale-test")
 	wantRedirect(t, e.post("/edge/ssh/trust", nil), "/edge?setup=1&msg=stale-test")
-	if got := e.readFile("generated/known_hosts"); got != "" {
+	if got := e.knownHosts(); got != "" {
 		t.Fatalf("a stale click trusted %q", got)
 	}
 	if body := e.page("?setup=1&msg=stale-test"); !strings.Contains(body, "nothing was trusted") {
 		t.Errorf("no message:\n%s", body)
 	}
 	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {fresh}}), "/edge?setup=1&msg=trusted")
-	if got := e.readFile("generated/known_hosts"); got != edgeTestHostKey2+"\n" {
+	if got := e.knownHosts(); got != edgeTestHostKey2+"\n" {
 		t.Errorf("known_hosts: %q", got)
 	}
 	// A second click on the same form is harmless.
 	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {fresh}}), "/edge?setup=1&msg=trusted")
+	if got := e.knownHosts(); got != edgeTestHostKey2+"\n" {
+		t.Errorf("known_hosts after a second click: %q", got)
+	}
+}
+
+// A VPS whose key differs from the pinned one is not signed in to: the new
+// key is shown beside the old for the user to compare, and trusting it
+// replaces the old line, keeping other hosts' lines.
+func TestSSHChangedHostKeyAsksAgain(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	other := "[vps.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+	if err := writeFileAtomic(e.s.state, fileKnownHosts, []byte(other+edgeTestHostKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.newKeyTest(edgeTestHostKey2)
+	for _, c := range e.callList() {
+		if strings.HasPrefix(c, "preflight") {
+			t.Fatal("signed in to a host with a changed key")
+		}
+	}
+	body := e.page("")
+	if !strings.Contains(body, "A different host key") || !strings.Contains(body, htmlText(fpOf(t, edgeTestHostKey))) ||
+		!strings.Contains(body, htmlText(fpOf(t, edgeTestHostKey2))) {
+		t.Fatalf("the change isn't shown:\n%s", body)
+	}
+	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, body)}}), "/edge?setup=1&msg=trusted")
+	if got := e.knownHosts(); got != other+edgeTestHostKey2+"\n" {
+		t.Errorf("known_hosts: %q", got)
+	}
 }
 
 // Cancelling a test that is still running is not undone when it finishes.
 func TestSSHCancelSticksWhileTheTestRuns(t *testing.T) {
 	e := newEdgeHarness(t, false)
-	e.post("/edge/ssh/setup", nil)
 	started, release := make(chan struct{}), make(chan struct{})
-	e.preflight = func(c *remote.Client) []project.Finding {
+	e.capture = func(c *remote.Client) (*remote.HostKey, error) {
 		close(started)
 		<-release
-		f, _ := os.OpenFile(c.KnownHosts, os.O_APPEND|os.O_WRONLY, 0o600)
-		f.WriteString(edgeTestHostKey + "\n")
-		f.Close()
-		return []project.Finding{{Status: project.StatusOK, Message: "ssh works"}}
+		return fakeCapture(c, edgeTestHostKey)
 	}
 	if w := e.post("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); w.Code != http.StatusSeeOther {
 		t.Fatal(w.Code)

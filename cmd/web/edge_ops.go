@@ -55,6 +55,9 @@ type edgeSteps struct {
 	query      func(ctx context.Context, c *remote.Client, cfg *config.Config, paths []string) (*project.EdgeState, error)
 	preflight  func(ctx context.Context, c *remote.Client, cfg *config.Config, onFinding func(project.Finding)) []project.Finding
 	probeHome  func(ctx context.Context, c *remote.Client, cfg *config.Config, onFinding func(project.Finding)) []project.Finding
+	// capture is the connection test's first contact (CH1): the host key
+	// the VPS presents, without signing in.
+	capture func(ctx context.Context, c *remote.Client) (*remote.HostKey, error)
 	// public runs the checks that need no SSH: DNS and the public
 	// endpoints, as P1's runChecks without a client.
 	public func(ctx context.Context, cfg *config.Config, p project.Progress)
@@ -87,7 +90,8 @@ func defaultEdgeSteps() edgeSteps {
 		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
 			return project.ProbeHome(ctx, c, cfg, on)
 		},
-		public: func(ctx context.Context, cfg *config.Config, p project.Progress) { runChecks(ctx, cfg, nil, p) },
+		capture: func(ctx context.Context, c *remote.Client) (*remote.HostKey, error) { return c.CaptureHostKey(ctx) },
+		public:  func(ctx context.Context, cfg *config.Config, p project.Progress) { runChecks(ctx, cfg, nil, p) },
 	}
 }
 

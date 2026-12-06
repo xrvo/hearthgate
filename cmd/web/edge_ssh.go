@@ -1,28 +1,26 @@
-// Ticket P4: SSH access to the VPS (plan A § Steps 4, SSH path, and the
-// defaults: "SSH on/off is edge.ssh in hearthgate.yml, set only after a
-// successful Test connection. Turning it off removes edge.ssh and keeps the
-// key, so turning it back on needs only a new test.")
+// Ticket P4, reworked by CH1 (plan C decision 9; S3-step2-ssh.md §
+// Connecting): SSH access to the VPS, spoken by Hearthgate itself with
+// golang.org/x/crypto/ssh.
 //
-// Setup: "Set up SSH access" makes Hearthgate's own key (an ed25519 deploy
-// key in web-data, where P1's operations look for it) → the user authorises
-// it on the VPS with the one-line command shown → "Test connection" runs as
-// an operation against a copy of generated/known_hosts → a host key seen
-// for the first time is shown and must be confirmed ("It matches: trust
-// it"), which saves it to generated/known_hosts, the file ctl uses → "Turn
-// on SSH access" writes edge.ssh. The server refuses that last step unless
-// a test of this very target passed, and its host key is trusted, within
-// sshTestValid.
+// Hearthgate makes its ed25519 key at first start, in its data folder
+// (/data), and shows its authorized_keys line. "Test connection"
+// takes a user, host (default edge.address) and port (default 22): it first
+// captures the VPS's host key without signing in. A key known_hosts does not
+// pin is shown, with its SHA256 fingerprint and the ssh-keygen command that
+// prints it on the VPS, until the user trusts it ("It matches: trust it"),
+// which pins it in known_hosts in the data folder. The next test then signs
+// in, strictly, and runs the preflight. "Turn on SSH access" writes the
+// tested user@host and port to hearthgate.yml, only after a passed test
+// within sshTestValid.
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -38,6 +36,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 
 	"github.com/xrvo/hearthgate/internal/config"
@@ -46,11 +45,6 @@ import (
 )
 
 func init() {
-	// Every SSH client the web UI makes refuses a host it has no saved key
-	// for; only the connection test, working on a copy of known_hosts,
-	// accepts a new one, and the user confirms that key before it is saved.
-	remote.DefaultHostKeys = remote.HostKeysStrict
-
 	addRoute("POST", "/edge/ssh/setup", (*server).sshSetup)
 	addRoute("POST", "/edge/ssh/test", (*server).sshTestPost)
 	addRoute("POST", "/edge/ssh/trust", (*server).sshTrust)
@@ -59,11 +53,11 @@ func init() {
 	addSSHRoute("POST", "/edge/ssh/off", (*server).sshOff)
 }
 
-// The deploy key's files in web-data. remote.Client offers id_ed25519 from
-// its KeyDir, which P1 sets to web-data.
+// The SSH files in the data folder (formats.md, "/data").
 const (
-	fileDeployKey    = "id_ed25519"
-	fileDeployPublic = "id_ed25519.pub"
+	fileDeployKey    = project.SSHKeyFile
+	fileDeployPublic = project.SSHPublicKeyFile
+	fileKnownHosts   = project.KnownHostsFile
 	deployKeyComment = "hearthgate-web"
 )
 
@@ -71,48 +65,7 @@ const (
 const sshTestValid = 30 * time.Minute
 
 // ---------------------------------------------------------------------------
-// The deploy key
-
-// sshString is the SSH wire encoding of a string.
-func sshString(b []byte) []byte {
-	out := binary.BigEndian.AppendUint32(nil, uint32(len(b)))
-	return append(out, b...)
-}
-
-func ed25519Blob(pub ed25519.PublicKey) []byte {
-	return append(sshString([]byte("ssh-ed25519")), sshString(pub)...)
-}
-
-// marshalDeployKey returns priv in OpenSSH's private key format,
-// unencrypted, and its public key line.
-func marshalDeployKey(priv ed25519.PrivateKey, comment string) (private, public []byte, err error) {
-	pub := priv.Public().(ed25519.PublicKey)
-	var check [4]byte
-	if _, err := rand.Read(check[:]); err != nil {
-		return nil, nil, err
-	}
-	var body []byte
-	body = append(body, check[:]...)
-	body = append(body, check[:]...)
-	body = append(body, sshString([]byte("ssh-ed25519"))...)
-	body = append(body, sshString(pub)...)
-	body = append(body, sshString(priv)...)
-	body = append(body, sshString([]byte(comment))...)
-	for i := byte(1); len(body)%8 != 0; i++ {
-		body = append(body, i)
-	}
-	var out []byte
-	out = append(out, "openssh-key-v1\x00"...)
-	out = append(out, sshString([]byte("none"))...)
-	out = append(out, sshString([]byte("none"))...)
-	out = append(out, sshString(nil)...)
-	out = binary.BigEndian.AppendUint32(out, 1)
-	out = append(out, sshString(ed25519Blob(pub))...)
-	out = append(out, sshString(body)...)
-	private = pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: out})
-	public = []byte("ssh-ed25519 " + base64.StdEncoding.EncodeToString(ed25519Blob(pub)) + " " + comment + "\n")
-	return private, public, nil
-}
+// Hearthgate's key
 
 // deployKey is Hearthgate's own key, as the page shows it.
 type deployKey struct {
@@ -120,8 +73,11 @@ type deployKey struct {
 	Fingerprint string // "ED25519 SHA256:..."
 }
 
-// readDeployKey reads the public half of the deploy key from web-data. It
-// accepts only an ed25519 key line and rebuilds it from the decoded key.
+// deployKeyMu serialises making the key: first start and the setup may race.
+var deployKeyMu sync.Mutex
+
+// readDeployKey reads the public half of the key from the data folder. It
+// accepts only an ed25519 key and rebuilds the line from the parsed key.
 func (s *server) readDeployKey() (deployKey, error) {
 	f, err := s.state.Open(fileDeployPublic)
 	if err != nil {
@@ -132,46 +88,45 @@ func (s *server) readDeployKey() (deployKey, error) {
 	if err != nil {
 		return deployKey{}, err
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) < 2 || fields[0] != "ssh-ed25519" {
-		return deployKey{}, errors.New("web-data/" + fileDeployPublic + " is not an ed25519 public key")
-	}
-	blob, err := base64.StdEncoding.DecodeString(fields[1])
-	if err != nil || len(blob) != 51 || !bytes.Equal(blob[:15], sshString([]byte("ssh-ed25519"))) {
-		return deployKey{}, errors.New("web-data/" + fileDeployPublic + " is not an ed25519 public key")
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(data)
+	if err != nil || pub.Type() != ssh.KeyAlgoED25519 {
+		return deployKey{}, errors.New(fileDeployPublic + " is not an ed25519 public key")
 	}
 	return deployKey{
-		Line:        "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob) + " " + deployKeyComment,
-		Fingerprint: "ED25519 " + sha256Fingerprint(blob),
+		Line:        strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) + " " + deployKeyComment,
+		Fingerprint: "ED25519 " + ssh.FingerprintSHA256(pub),
 	}, nil
 }
 
-func sha256Fingerprint(blob []byte) string {
-	sum := sha256.Sum256(blob)
-	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
-}
-
-// ensureDeployKey makes the deploy key unless web-data has one.
+// ensureDeployKey makes the key unless the data folder has one. newServer
+// calls it at first start.
 func (s *server) ensureDeployKey() (deployKey, error) {
+	deployKeyMu.Lock()
+	defer deployKeyMu.Unlock()
 	if k, err := s.readDeployKey(); err == nil {
 		return k, nil
 	}
 	if _, err := s.state.Stat(fileDeployKey); err == nil {
-		return deployKey{}, errors.New("web-data holds " + fileDeployKey + " without a readable " + fileDeployPublic +
-			"; remove both from the web-data volume to make a new key")
+		return deployKey{}, errors.New("the data folder holds " + fileDeployKey + " without a readable " + fileDeployPublic +
+			"; remove both to make a new key")
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return deployKey{}, err
 	}
-	private, public, err := marshalDeployKey(priv, deployKeyComment)
+	block, err := ssh.MarshalPrivateKey(priv, deployKeyComment)
 	if err != nil {
 		return deployKey{}, err
 	}
-	if err := writeFileAtomic(s.state, fileDeployKey, private, 0o600); err != nil {
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
 		return deployKey{}, err
 	}
-	if err := writeFileAtomic(s.state, fileDeployPublic, public, 0o644); err != nil {
+	public := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " " + deployKeyComment + "\n"
+	if err := writeFileAtomic(s.state, fileDeployKey, pem.EncodeToMemory(block), project.DataFileMode); err != nil {
+		return deployKey{}, err
+	}
+	if err := writeFileAtomic(s.state, fileDeployPublic, []byte(public), 0o644); err != nil {
 		return deployKey{}, err
 	}
 	return s.readDeployKey()
@@ -180,57 +135,17 @@ func (s *server) ensureDeployKey() (deployKey, error) {
 // ---------------------------------------------------------------------------
 // Host keys
 
-// knownHostsName is how known_hosts names the edge: host, or [host]:port.
-func knownHostsName(host string, port int) string {
-	if port == config.DefaultSSHPort {
-		return host
-	}
-	return "[" + host + "]:" + strconv.Itoa(port)
-}
-
-var hostKeyTypes = map[string]string{
-	"ssh-ed25519": "ED25519", "ssh-rsa": "RSA",
-	"ecdsa-sha2-nistp256": "ECDSA", "ecdsa-sha2-nistp384": "ECDSA", "ecdsa-sha2-nistp521": "ECDSA",
-}
-
-// hostKeyLine checks one known_hosts line for name: exactly the name, a
-// known key type and a key that decodes. It returns the line rebuilt from
-// its parts, and its fingerprint as "ED25519 SHA256:...".
-func hostKeyLine(line, name string) (clean, fp string, ok bool) {
-	f := strings.Fields(line)
-	if len(f) != 3 || f[0] != name {
-		return "", "", false
-	}
-	kind, known := hostKeyTypes[f[1]]
-	if !known {
-		return "", "", false
-	}
-	blob, err := base64.StdEncoding.DecodeString(f[2])
-	if err != nil || len(blob) < 4 || len(blob) > 4096 {
-		return "", "", false
-	}
-	return f[0] + " " + f[1] + " " + base64.StdEncoding.EncodeToString(blob), kind + " " + sha256Fingerprint(blob), true
-}
-
-// hostKeys returns the lines of a known_hosts file (data) for name, cleaned.
-func hostKeys(data []byte, name string) (lines, fps []string) {
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 8192), 8192)
-	for sc.Scan() {
-		if l, fp, ok := hostKeyLine(sc.Text(), name); ok && !contains(lines, l) {
-			lines, fps = append(lines, l), append(fps, fp)
-		}
-	}
-	return lines, fps
-}
-
-// knownHostsMu serialises writes to generated/known_hosts.
+// knownHostsMu serialises writes to known_hosts.
 var knownHostsMu sync.Mutex
 
-// readKnownHosts reads generated/known_hosts through generated/; a missing
-// file is empty.
+// knownHostsPath is known_hosts in the data folder, as remote.Client reads it.
+func (s *server) knownHostsPath() string {
+	return filepath.Join(s.state.Name(), fileKnownHosts)
+}
+
+// readKnownHosts reads known_hosts; a missing file is empty.
 func (s *server) readKnownHosts() ([]byte, error) {
-	f, err := os.OpenInRoot(filepath.Join(s.dir, "generated"), "known_hosts")
+	f, err := s.state.Open(fileKnownHosts)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -241,45 +156,49 @@ func (s *server) readKnownHosts() ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
-// trustHostKeys appends lines (already cleaned by hostKeyLine) to
-// generated/known_hosts, skipping those it holds.
-func (s *server) trustHostKeys(lines []string) error {
+// keyFP is a host key as the page shows it: "ED25519 SHA256:...".
+func keyFP(host string, port int, k ssh.PublicKey) string {
+	hk := remote.DescribeHostKey(host, port, k)
+	return hk.Type + " " + hk.Fingerprint
+}
+
+// pinnedFPs are the fingerprints of the keys known_hosts pins for host and
+// port.
+func pinnedFPs(known []byte, host string, port int) []string {
+	var fps []string
+	for _, k := range remote.PinnedKeys(known, host, port) {
+		fps = append(fps, keyFP(host, port, k))
+	}
+	return fps
+}
+
+// pinHostKey makes key the one key known_hosts pins for host and port: the
+// lines that named that address go, and the new line is added. The file is
+// replaced whole, which also ends a shared connection made from the old one.
+func (s *server) pinHostKey(host string, port int, key ssh.PublicKey) error {
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
 	old, err := s.readKnownHosts()
 	if err != nil {
 		return err
 	}
-	have := map[string]bool{}
-	for _, l := range strings.Split(string(old), "\n") {
-		have[strings.Join(strings.Fields(l), " ")] = true
-	}
-	var add bytes.Buffer
-	if len(old) > 0 && !bytes.HasSuffix(old, []byte("\n")) {
-		add.WriteByte('\n')
-	}
-	for _, l := range lines {
-		if !have[l] {
-			add.WriteString(l + "\n")
+	name := remote.KnownHostsName(host, port)
+	var out bytes.Buffer
+	for _, line := range strings.Split(string(old), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		drop := false
+		for _, h := range strings.Split(f[0], ",") {
+			drop = drop || h == name
+		}
+		if !drop {
+			out.WriteString(line + "\n")
 		}
 	}
-	if add.Len() == 0 {
-		return nil
-	}
-	root, err := os.OpenRoot(filepath.Join(s.dir, "generated"))
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	f, err := root.OpenFile("known_hosts", os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(add.Bytes()); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	out.WriteString(remote.HostKeyLine(host, port, key) + "\n")
+	return writeFileAtomic(s.state, fileKnownHosts, out.Bytes(), project.DataFileMode)
 }
 
 // ---------------------------------------------------------------------------
@@ -295,11 +214,12 @@ func (s *server) readConfigDoc() ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
-// withEdgeSSH returns doc with edge.ssh set to target, or removed when
-// target is "", and the config it parses to. The result is validated by
-// config.Parse, and edge.ssh must come out as target, so nothing the user
-// typed reaches the file or a command unchecked.
-func withEdgeSSH(doc []byte, target string) ([]byte, *config.Config, error) {
+// withEdgeSSH returns doc with edge.ssh set to target (removed when target
+// is "") and, when port is not 0, edge.ssh_port set to port; and the config
+// it parses to. config.Parse validates the result (the user, host and port
+// grammars), and both must come out as written, so nothing the user typed
+// reaches the file or a connection unchecked.
+func withEdgeSSH(doc []byte, target string, port int) ([]byte, *config.Config, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(doc, &root); err != nil {
 		return nil, nil, err
@@ -318,29 +238,45 @@ func withEdgeSSH(doc []byte, target string) ([]byte, *config.Config, error) {
 		return nil, nil, errors.New("hearthgate.yml has no edge section")
 	}
 	edge.Style = 0 // block style, so the new key reads like the others
-	found := false
-	for i := 0; i+1 < len(edge.Content); i += 2 {
-		if edge.Content[i].Value != "ssh" {
-			continue
+	set := func(key, value, after string) {
+		for i := 0; i+1 < len(edge.Content); i += 2 {
+			if edge.Content[i].Value != key {
+				continue
+			}
+			if value == "" {
+				edge.Content = append(edge.Content[:i], edge.Content[i+2:]...)
+			} else {
+				edge.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+			}
+			return
 		}
-		found = true
-		if target == "" {
-			edge.Content = append(edge.Content[:i], edge.Content[i+2:]...)
-		} else {
-			edge.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: target}
+		if value == "" {
+			return
 		}
-		break
-	}
-	if !found && target != "" {
-		// After address, where ctl's example puts it.
 		at := len(edge.Content)
 		for i := 0; i+1 < len(edge.Content); i += 2 {
-			if edge.Content[i].Value == "address" {
+			if edge.Content[i].Value == after {
 				at = i + 2
 			}
 		}
-		kv := []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "ssh"}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: target}}
+		kv := []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: value}}
 		edge.Content = append(edge.Content[:at], append(kv, edge.Content[at:]...)...)
+	}
+	set("ssh", target, "address")
+	if port != 0 {
+		v := strconv.Itoa(port)
+		if port == config.DefaultSSHPort {
+			v = "" // the default needs no line
+		}
+		set("ssh_port", v, "ssh")
+		if v != "" {
+			// An integer, not a string.
+			for i := 0; i+1 < len(edge.Content); i += 2 {
+				if edge.Content[i].Value == "ssh_port" {
+					edge.Content[i+1].Tag = "!!int"
+				}
+			}
+		}
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -353,44 +289,55 @@ func withEdgeSSH(doc []byte, target string) ([]byte, *config.Config, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if cfg.SSH != target {
+	if cfg.SSH != target || (port != 0 && cfg.SSHPort != port) {
 		return nil, nil, errors.New("edge.ssh didn't come out as written")
 	}
 	return buf.Bytes(), cfg, nil
 }
 
-// setEdgeSSH writes edge.ssh (or removes it, with "") in
-// generated/hearthgate.yml through P0's editor, which writes it in place, so
-// the file keeps its owner and the top-level link keeps pointing at it, and
-// keeps it the UI's when it was.
-func (s *server) setEdgeSSH(target string) error {
+// setEdgeSSH writes edge.ssh and edge.ssh_port (or removes edge.ssh, with
+// "") in hearthgate.yml through P0's editor, which writes it in
+// place.
+func (s *server) setEdgeSSH(target string, port int) error {
 	return s.configEdit().rewrite(func(doc []byte) ([]byte, error) {
-		out, _, err := withEdgeSSH(doc, target)
+		out, _, err := withEdgeSSH(doc, target, port)
 		return out, err
 	})
 }
 
-// candidate returns the config with edge.ssh set for user: a user name, or
-// user@host. It is how the setup validates what was typed.
-func (s *server) candidate(user string) (*config.Config, error) {
-	user = strings.TrimSpace(user)
+// candidate returns the config with edge.ssh set to user@host and
+// edge.ssh_port to port: host "" is edge.address, port 0 keeps edge.ssh_port.
+// It is how the setup validates what was typed: user must be a bare user
+// name, and all three pass config.Parse's grammar.
+func (s *server) candidate(user, host string, port int) (*config.Config, error) {
+	user, host = strings.TrimSpace(user), strings.TrimSpace(host)
+	if user == "" || strings.Contains(user, "@") {
+		return nil, errors.New("the SSH user is a user name")
+	}
 	cfg, err := readConfig(s.dir)
 	if err != nil {
 		return nil, err
 	}
-	target := user
-	if !strings.Contains(user, "@") {
-		target = user + "@" + cfg.EdgeAddress
-	}
-	if hostOf(target) != cfg.EdgeAddress {
-		return nil, errors.New("edge.ssh must name the edge's address")
+	if host == "" {
+		host = cfg.EdgeAddress
 	}
 	doc, err := s.readConfigDoc()
 	if err != nil {
 		return nil, err
 	}
-	_, cand, err := withEdgeSSH(doc, target)
+	_, cand, err := withEdgeSSH(doc, user+"@"+host, port)
 	return cand, err
+}
+
+// formPort reads an SSH port field: "" is 0 (keep edge.ssh_port), anything
+// else must be a number; config.Parse checks its range.
+func formPort(v string) (int, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(v)
+	return n, err == nil && n > 0
 }
 
 // ---------------------------------------------------------------------------
@@ -405,16 +352,23 @@ type sshTest struct {
 	Port   int
 	At     time.Time
 	Done   bool   // the test finished
-	Passed bool   // ssh worked and the VPS can run the edge
+	Passed bool   // Hearthgate signed in, with the pinned host key, and the VPS can run the edge
 	Err    string // why a test that stopped early did not pass
-	// NewKeys are host key lines seen for the first time, cleaned; they
-	// wait for the user's confirmation. Known are the fingerprints of the
-	// keys generated/known_hosts already trusts for the host.
-	NewKeys, NewFPs []string
-	KnownFPs        []string
-	Trusted         bool // NewKeys were confirmed and saved, or there were none
+	// NewFPs is the host key the VPS presented when known_hosts does not
+	// pin it, waiting for the user to compare and trust it; KeygenCmd
+	// prints its fingerprint on the VPS. KnownFPs are the keys known_hosts
+	// pins for the address: when there are some, the new key would replace
+	// them.
+	NewFPs    []string
+	KeygenCmd string
+	KnownFPs  []string
+	Trusted   bool // the host key is pinned: it was before the test, or the user trusted it since
+	// JustTrusted: the user trusted the key this test showed; the next test
+	// signs in with it.
+	JustTrusted bool
 
-	token string // see Token
+	newKey ssh.PublicKey // the key behind NewFPs
+	token  string        // see Token
 }
 
 // sshTestIDs numbers the tests.
@@ -431,24 +385,21 @@ func (t *sshTest) seal() {
 	t.token = base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
 }
 
-// Token names this test and the host keys it shows. The trust form posts it,
-// so a click on a page that showed other keys, or an earlier test, trusts
-// nothing. It stays the same when the keys are trusted.
+// Token names this test and the host key it shows. The trust form posts it,
+// so a click on a page that showed another key, or an earlier test, trusts
+// nothing. It stays the same when the key is trusted.
 func (t *sshTest) Token() string { return t.token }
 
-// ready reports whether t lets SSH be turned on for cfg's edge now.
-func (t *sshTest) ready(cfg *config.Config, now time.Time) bool {
-	if t == nil || !t.Done || !t.Passed || !t.Trusted || now.Sub(t.At) > sshTestValid {
-		return false
-	}
-	_, host, _ := strings.Cut(t.Target, "@")
-	return host == cfg.EdgeAddress && t.Port == cfg.SSHPort
+// ready reports whether t lets SSH be turned on now, for the target and
+// port it tested.
+func (t *sshTest) ready(now time.Time) bool {
+	return t != nil && t.Done && t.Passed && now.Sub(t.At) <= sshTestValid
 }
 
-// sshSetup makes the deploy key if needed and opens the setup.
+// sshSetup makes the key if needed and opens the setup.
 func (s *server) sshSetup(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.ensureDeployKey(); err != nil {
-		s.log.Printf("making the deploy key: %v", err)
+		s.log.Printf("making the SSH key: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "No key", sentence("Hearthgate couldn't make its SSH key: "+err.Error()))
 		return
 	}
@@ -456,9 +407,14 @@ func (s *server) sshSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) sshTestPost(w http.ResponseWriter, r *http.Request) {
-	user := r.PostFormValue("user")
-	cand, err := s.candidate(user)
-	if err != nil || cand.SSH == "" {
+	user, host := r.PostFormValue("user"), r.PostFormValue("host")
+	port, ok := formPort(r.PostFormValue("port"))
+	var cand *config.Config
+	var err error
+	if ok {
+		cand, err = s.candidate(user, host, port)
+	}
+	if !ok || err != nil || cand.SSH == "" {
 		http.Redirect(w, r, "/edge?setup=1&msg=bad-user", http.StatusSeeOther)
 		return
 	}
@@ -466,15 +422,17 @@ func (s *server) sshTestPost(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusInternalServerError, "No key", sentence("Hearthgate couldn't make its SSH key: "+err.Error()))
 		return
 	}
-	s.startEdgeOpTo(w, r, s.sshTestSpec(cand), "/edge?setup=1&user="+url.QueryEscape(strings.TrimSpace(user)))
+	q := url.Values{"setup": {"1"}, "user": {strings.TrimSpace(user)}, "host": {hostOf(cand.SSH)}, "port": {strconv.Itoa(cand.SSHPort)}}
+	s.startEdgeOpTo(w, r, s.sshTestSpec(cand), "/edge?"+q.Encode())
 }
 
-// sshTestSpec connects as cand.SSH with the deploy key and checks the VPS
-// can run the edge (R2's preflight), against a copy of known_hosts: a new
-// host key is kept aside until the user confirms it.
+// sshTestSpec tests SSH as cand.SSH on cand.SSHPort. It first captures the
+// host key without signing in; one known_hosts does not pin is kept for the
+// user to compare, and the test ends there. With the key pinned, it signs in
+// strictly and checks the VPS can run the edge (the preflight).
 func (s *server) sshTestSpec(cand *config.Config) opSpec {
 	es := s.edge()
-	name := knownHostsName(hostOf(cand.SSH), cand.SSHPort)
+	host := hostOf(cand.SSH)
 	return opSpec{
 		Kind: "ssh-test", Title: "Testing SSH to " + cand.SSH, Done: "Tested SSH to " + cand.SSH,
 		Steps: []opStep{{Key: "ssh-test", Title: "Connect as " + cand.SSH}},
@@ -501,20 +459,30 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 			if err != nil {
 				return opResult{}, err
 			}
-			dir, err := os.MkdirTemp("", "hg-hostkeys-")
-			if err != nil {
-				return opResult{}, err
-			}
-			defer os.RemoveAll(dir)
-			tmp := filepath.Join(dir, "known_hosts")
-			if err := os.WriteFile(tmp, known, 0o600); err != nil {
-				return opResult{}, err
-			}
 			c := s.ops.project().Client(cand, s.ops.keys(), io.Discard)
 			defer c.Close()
-			c.KnownHosts = tmp
-			// The copy is where a new key may land; the real file never is.
-			c.HostKeys = remote.HostKeysAcceptNew
+			res := sshTest{ID: t.ID, Target: t.Target, Port: t.Port, At: t.At, Done: true, KnownFPs: pinnedFPs(known, host, cand.SSHPort)}
+
+			hk, err := es.steps.capture(ctx, c)
+			if err != nil {
+				if ctx.Err() != nil {
+					return opResult{}, ctx.Err()
+				}
+				project.FindingsTo(p, "ssh-test")(project.Finding{Status: project.StatusFail, Message: err.Error()})
+				res.seal()
+				finished = true
+				es.finishTest(&res)
+				return opResult{Failed: true, FailTitle: "SSH to " + cand.SSH + " didn't work",
+					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
+			}
+			if !hk.Pinned {
+				res.NewFPs, res.KeygenCmd, res.newKey = []string{hk.Type + " " + hk.Fingerprint}, hk.KeygenCmd, hk.Key
+				res.seal()
+				finished = true
+				es.finishTest(&res)
+				return opResult{Text: "The VPS answered. Compare its host key on the page before you trust it; then test again to sign in.", Link: "/edge?setup=1"}, nil
+			}
+			res.Trusted = true
 
 			fails := 0
 			es.steps.preflight(ctx, c, cand, func(f project.Finding) {
@@ -526,26 +494,13 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 			if ctx.Err() != nil {
 				return opResult{}, ctx.Err()
 			}
-			after, _ := os.ReadFile(tmp)
-			oldLines, oldFPs := hostKeys(known, name)
-			newLines, newFPs := hostKeys(after, name)
-			res := sshTest{ID: t.ID, Target: t.Target, Port: t.Port, At: t.At, Done: true, KnownFPs: oldFPs}
-			for i, l := range newLines {
-				if !contains(oldLines, l) {
-					res.NewKeys, res.NewFPs = append(res.NewKeys, l), append(res.NewFPs, newFPs[i])
-				}
-			}
-			res.Trusted = len(res.NewKeys) == 0
-			res.Passed = fails == 0 && len(oldLines)+len(res.NewKeys) > 0
+			res.Passed = fails == 0
 			res.seal()
 			finished = true
 			es.finishTest(&res)
-			switch {
-			case !res.Passed:
+			if !res.Passed {
 				return opResult{Failed: true, FailTitle: "SSH to " + cand.SSH + " didn't work",
 					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
-			case !res.Trusted:
-				return opResult{Text: "Connected. Compare the VPS’s host key on the Edge page before you trust it.", Link: "/edge?setup=1"}, nil
 			}
 			return opResult{Text: "Connected, and Docker with the compose plugin runs there. You can turn on SSH access.", Link: "/edge?setup=1"}, nil
 		},
@@ -557,41 +512,44 @@ func hostOf(target string) string {
 	return host
 }
 
-// errNoPassedTest: there is no passed connection test whose host keys could
-// be trusted.
-var errNoPassedTest = errors.New("there is no passed connection test")
+// errNoPassedTest: there is no finished test with a host key to trust.
+var errNoPassedTest = errors.New("there is no connection test with a host key to trust")
 
-// errStaleTest: the trust form was for another test, or for other host keys,
-// than the current one.
-var errStaleTest = errors.New("the host keys shown are not those of the current test")
+// errStaleTest: the trust form was for another test, or for another host
+// key, than the current one.
+var errStaleTest = errors.New("the host key shown is not that of the current test")
 
-// trustTest saves the new host keys of the last passed test and marks the
-// test trusted. P2: the wizard's install step shares it with sshTrust.
+// trustTest pins the host key the last test showed and marks the test
+// trusted; the next test signs in with it. A second click on the same form
+// does nothing. The wizard's install step shares it with sshTrust.
 func (s *server) trustTest(token string) error {
 	es := s.edge()
 	t := es.getTest()
-	if t == nil || !t.Done || !t.Passed {
+	if t == nil || !t.Done || (t.newKey == nil && !t.JustTrusted) {
 		return errNoPassedTest
 	}
 	if token == "" || token != t.Token() {
 		return errStaleTest
 	}
-	if err := s.trustHostKeys(t.NewKeys); err != nil {
+	if t.newKey == nil {
+		return nil // already trusted
+	}
+	if err := s.pinHostKey(hostOf(t.Target), t.Port, t.newKey); err != nil {
 		return err
 	}
 	es.mu.Lock()
 	if es.test == t {
 		trusted := *t
-		trusted.Trusted = true
-		trusted.KnownFPs = append(append([]string(nil), t.KnownFPs...), t.NewFPs...)
-		trusted.NewKeys, trusted.NewFPs = nil, nil
+		trusted.Trusted, trusted.JustTrusted = true, true
+		trusted.KnownFPs = t.NewFPs
+		trusted.NewFPs, trusted.KeygenCmd, trusted.newKey = nil, "", nil
 		es.test = &trusted
 	}
 	es.mu.Unlock()
 	return nil
 }
 
-// sshTrust saves the new host keys of the last passed test.
+// sshTrust pins the host key of the last test.
 func (s *server) sshTrust(w http.ResponseWriter, r *http.Request) {
 	switch err := s.trustTest(r.PostFormValue("test")); {
 	case errors.Is(err, errNoPassedTest):
@@ -600,7 +558,7 @@ func (s *server) sshTrust(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?setup=1&msg=stale-test", http.StatusSeeOther)
 	case err != nil:
 		s.log.Printf("saving the host key: %v", err)
-		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")
+		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in known_hosts.")
 	default:
 		http.Redirect(w, r, "/edge?setup=1&msg=trusted", http.StatusSeeOther)
 	}
@@ -613,20 +571,15 @@ func (s *server) sshCancel(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/edge", http.StatusSeeOther)
 }
 
-// sshOn writes edge.ssh, only after a passed, trusted test of that target.
+// sshOn writes the tested user@host and port, only after a passed test.
 func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
-	cfg, err := readConfig(s.dir)
-	if err != nil {
-		s.message(w, r, http.StatusConflict, "SSH access is still off", edgeConfigError(err))
-		return
-	}
 	es := s.edge()
 	t := es.getTest()
-	if !t.ready(cfg, s.now()) {
+	if !t.ready(s.now()) {
 		http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
 		return
 	}
-	if err := s.setEdgeSSH(t.Target); err != nil {
+	if err := s.setEdgeSSH(t.Target, t.Port); err != nil {
 		s.log.Printf("writing edge.ssh: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "SSH access is still off", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 		return
@@ -635,9 +588,9 @@ func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/edge?msg=ssh-on", http.StatusSeeOther)
 }
 
-// sshOff removes edge.ssh and keeps the key.
+// sshOff removes edge.ssh and keeps the key and known_hosts.
 func (s *server) sshOff(w http.ResponseWriter, r *http.Request) {
-	if err := s.setEdgeSSH(""); err != nil {
+	if err := s.setEdgeSSH("", 0); err != nil {
 		s.log.Printf("removing edge.ssh: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "SSH access is still on", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 		return
@@ -652,17 +605,21 @@ func (s *server) sshOff(w http.ResponseWriter, r *http.Request) {
 // setupView is the locked Remote control panel and the SSH setup.
 type setupView struct {
 	Open      bool   // the setup is open
-	KeyErr    string // the deploy key can't be read
+	KeyErr    string // the key can't be read
 	Key       deployKey
 	User      string // as typed, validated; "" before
+	Host      string // as typed; edge.address by default
+	Port      int    // edge.ssh_port by default
 	Target    string // user@host, or "<user>@host"
 	AuthCmd   string
 	Test      *sshTest
 	Running   bool // the test runs
 	Ready     bool // Turn on SSH access is allowed
-	TestedFor bool // the test is of the user shown
+	TestedFor bool // the test is of the user, host and port shown
 }
 
+// setupView builds the setup from the query (user, host, port), or else from
+// the last test, or else the defaults: edge.address and edge.ssh_port.
 func (s *server) setupView(cfg *config.Config, q url.Values) *setupView {
 	v := &setupView{}
 	t := s.edge().getTest()
@@ -675,27 +632,46 @@ func (s *server) setupView(cfg *config.Config, q url.Values) *setupView {
 		v.KeyErr = "Hearthgate has no SSH key yet. Open the setup again to make one."
 	}
 	v.Key = k
-	user := strings.TrimSpace(q.Get("user"))
-	if user == "" && t != nil {
-		user, _, _ = strings.Cut(t.Target, "@")
+	user, host := strings.TrimSpace(q.Get("user")), strings.TrimSpace(q.Get("host"))
+	port, _ := formPort(q.Get("port"))
+	if t != nil {
+		tu, th, _ := strings.Cut(t.Target, "@")
+		if user == "" {
+			user = tu
+		}
+		if host == "" {
+			host = th
+		}
+		if port == 0 {
+			port = t.Port
+		}
 	}
+	if host == "" {
+		host = cfg.EdgeAddress
+	}
+	if port == 0 {
+		port = cfg.SSHPort
+	}
+	v.Host, v.Port = host, port
 	target := "<user>@" + cfg.EdgeAddress
-	if cand, err := s.candidate(user); user != "" && err == nil && cand.SSH != "" {
+	if cand, err := s.candidate(user, host, port); user != "" && err == nil && cand.SSH != "" {
 		v.User, target = user, cand.SSH
+	} else if hc, err := s.candidate("user", host, port); err == nil {
+		target = "<user>@" + hostOf(hc.SSH)
 	}
 	v.Target = target
-	port := ""
-	if cfg.SSHPort != config.DefaultSSHPort {
-		port = "-p " + strconv.Itoa(cfg.SSHPort) + " "
+	portFlag := ""
+	if port != config.DefaultSSHPort {
+		portFlag = "-p " + strconv.Itoa(port) + " "
 	}
 	if k.Line != "" {
-		v.AuthCmd = "ssh " + port + target + ` 'umask 077; mkdir -p ~/.ssh; echo "` + k.Line + `" >> ~/.ssh/authorized_keys'`
+		v.AuthCmd = "ssh " + portFlag + target + ` 'umask 077; mkdir -p ~/.ssh; echo "` + k.Line + `" >> ~/.ssh/authorized_keys'`
 	}
 	if t != nil {
 		v.Test = t
 		v.Running = !t.Done
-		v.TestedFor = t.Target == target
-		v.Ready = t.ready(cfg, s.now())
+		v.TestedFor = t.Target == target && t.Port == port
+		v.Ready = v.TestedFor && t.ready(s.now())
 	}
 	return v
 }
@@ -703,6 +679,7 @@ func (s *server) setupView(cfg *config.Config, q url.Values) *setupView {
 // sshAccessView is the SSH access part of the Remote control panel.
 type sshAccessView struct {
 	KeyFP    string
+	KeyLine  string // the authorized_keys line
 	HostFPs  []string
 	KnownErr string
 }
@@ -710,15 +687,15 @@ type sshAccessView struct {
 func (s *server) sshAccessView(cfg *config.Config) sshAccessView {
 	var v sshAccessView
 	if k, err := s.readDeployKey(); err == nil {
-		v.KeyFP = k.Fingerprint + " " + deployKeyComment
+		v.KeyFP, v.KeyLine = k.Fingerprint+" "+deployKeyComment, k.Line
 	} else {
-		v.KeyFP = "none in web-data: Hearthgate uses no key of its own"
+		v.KeyFP = "none: Hearthgate makes it at start, so restart it to make one"
 	}
 	data, err := s.readKnownHosts()
 	if err != nil {
-		v.KnownErr = "generated/known_hosts can't be read."
+		v.KnownErr = "known_hosts can't be read."
 		return v
 	}
-	_, v.HostFPs = hostKeys(data, knownHostsName(hostOf(cfg.SSH), cfg.SSHPort))
+	v.HostFPs = pinnedFPs(data, hostOf(cfg.SSH), cfg.SSHPort)
 	return v
 }

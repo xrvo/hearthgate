@@ -148,8 +148,10 @@ networks:
 <pre class="term wrap">{{.AuthCmd}}</pre>
 <p class="hint">The private key stays in the UI’s own volume, and the UI can’t use any other key. Fingerprint: <span class="mono">{{.Key.Fingerprint}}</span></p></div>
 <details{{if or $.Install.DirErrs $.Install.PortErrs}} open{{end}}>
-<summary>Advanced: where on the VPS, and the SSH port</summary>
+<summary>Advanced: where on the VPS, the SSH host and port</summary>
 <div class="wgrid">
+<div class="fld"><label for="ssh-host">SSH host</label><input id="ssh-host" class="inp mono" type="text" name="ssh-host" spellcheck="false" autocomplete="off" value="{{.Host}}">
+<p class="hint">The VPS’s address unless SSH reaches it by another name.</p></div>
 <div class="fld"><label for="dir">Directory on the VPS</label><input id="dir" class="inp mono" type="text" name="dir" spellcheck="false" autocomplete="off" value="{{$.Install.Dir}}">
 {{template "configedit-errors" $.Install.DirErrs}}<p class="hint">Relative to the SSH user’s home.</p></div>
 <div class="fld"><label for="ssh-port">SSH port</label><input id="ssh-port" class="inp mono" type="text" inputmode="numeric" name="ssh-port" value="{{$.Install.SSHPort}}">
@@ -216,22 +218,25 @@ networks:
 {{- else}}{{with .SSH}}{{with .Test}}
 {{- if not .Done}}
 <div class="note info" role="status"><span>Testing the connection as <span class="mono">{{.Target}}</span> …</span></div>
-{{- else if not .Passed}}
-<div class="note bad" role="alert"><span><strong>Not connected, and nothing was saved.</strong> The output says why. Fix that, then test again. <a href="/ops">Show the output</a></span></div>
-{{- else if not .Trusted}}
+{{- else if .NewFPs}}
 <div class="note info wcol">
-<strong>First connection to {{$.Install.Address}}</strong>
-<span>The VPS presented this host key. Compare it with the one your provider’s console shows, or run <span class="kbd">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</span> on the VPS.</span>
+<strong>{{if .KnownFPs}}A different host key from{{else}}First connection to{{end}} <span class="mono">{{.Target}}</span></strong>
+<span>The VPS presented this host key. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</span>
 {{- range .NewFPs}}
 <span class="mono small wrap">{{.}}</span>
 {{- end}}
+{{- if .KnownFPs}}<span class="small">It would replace the key Hearthgate trusted for this address. Trust it only if you reinstalled or replaced the VPS.</span>{{end}}
 <div class="actions">
 <form method="post" action="/setup/ssh/trust">{{template "csrf" $}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/setup/ssh/cancel">{{template "csrf" $}}<button class="btn2" type="submit">It doesn’t match</button></form>
 </div>
 </div>
+{{- else if .JustTrusted}}
+<div class="note info" role="status"><span><strong>The host key is trusted.</strong> Test the connection again: Hearthgate signs in with it and checks that docker runs there.</span></div>
+{{- else if not .Passed}}
+<div class="note bad" role="alert"><span><strong>Not connected, and nothing was saved.</strong> The output says why. Fix that, then test again. <a href="/ops">Show the output</a></span></div>
 {{- else if $.Install.SSH.Ready}}
-<div class="note ok"><span><strong>Connected as <span class="mono">{{.Target}}</span>.</strong> Docker with the compose plugin runs there. The host key is saved in generated/known_hosts, the same file ctl uses.</span></div>
+<div class="note ok"><span><strong>Connected as <span class="mono">{{.Target}}</span>.</strong> Docker with the compose plugin runs there. The host key is pinned in Hearthgate’s known_hosts.</span></div>
 <form method="post" action="/setup/ssh/deploy">{{template "csrf" $}}<button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Install the edge</button></form>
 {{- else}}
 <div class="note warn" role="status"><span>That test is too old, or for another user. Test the connection again.</span></div>

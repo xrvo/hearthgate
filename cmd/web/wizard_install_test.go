@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -61,12 +60,8 @@ func TestWizardSSHPath(t *testing.T) {
 	w := newGeneratedHarness(t)
 	w.hostKey = wizHostKey
 
-	// The key is made on request, and the page then shows the command that
-	// authorises it, for the user's target.
-	if p := w.page("?step=install&how=ssh"); !strings.Contains(p, "Make Hearthgate’s SSH key") || strings.Contains(p, "authorized_keys") {
-		t.Errorf("the key before it was made:\n%s", p)
-	}
-	wantRedirect(t, w.post("/setup/ssh/key", nil), "/setup?how=ssh&step=install")
+	// The key was made at start: the page shows the command that authorises
+	// it, for the user's target.
 	p := w.page("?step=install&how=ssh&user=ubuntu")
 	for _, want := range []string{"authorized_keys", "ssh-ed25519 ", "ubuntu@" + wizAddr, "Test connection", "Fingerprint:", `name="config-hash"`} {
 		if !strings.Contains(p, want) {
@@ -85,16 +80,16 @@ func TestWizardSSHPath(t *testing.T) {
 		t.Fatal("edge.ssh was set without a test")
 	}
 
-	// Test: the first contact's host key waits for the user.
+	// Test: the first contact's host key waits for the user; nothing signs in.
 	run := w.testSSH("ubuntu", nil)
 	if !run.OK {
 		t.Fatalf("test: %s", run.Title)
 	}
-	if c := w.callList(); !slices.Equal(c, []string{"preflight ubuntu@" + wizAddr}) {
+	if c := w.callList(); !slices.Equal(c, []string{"capture ubuntu@" + wizAddr}) {
 		t.Errorf("calls %v", c)
 	}
 	p = w.page("?step=install&how=ssh&user=ubuntu")
-	for _, want := range []string{"First connection to " + wizAddr, "ED25519 SHA256:", "It matches: trust it", "It doesn’t match"} {
+	for _, want := range []string{"First connection to <span class=\"mono\">ubuntu@" + wizAddr, "ED25519 SHA256:", "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "It matches: trust it", "It doesn’t match"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("no %q:\n%s", want, p)
 		}
@@ -103,7 +98,7 @@ func TestWizardSSHPath(t *testing.T) {
 	if strings.Contains(w.configText(), "ssh:") {
 		t.Fatal("edge.ssh was set before the host key was trusted")
 	}
-	if kh, _ := os.ReadFile(filepath.Join(w.s.dir, "generated", "known_hosts")); len(kh) != 0 {
+	if kh, _ := w.s.readKnownHosts(); len(kh) != 0 {
 		t.Errorf("known_hosts before trust: %q", kh)
 	}
 
@@ -112,7 +107,7 @@ func TestWizardSSHPath(t *testing.T) {
 	if p := w.page("?step=install&how=ssh&msg=mismatch"); !strings.Contains(p, "Not connected, and nothing was saved") {
 		t.Errorf("no warning:\n%s", p)
 	}
-	if kh, _ := os.ReadFile(filepath.Join(w.s.dir, "generated", "known_hosts")); len(kh) != 0 {
+	if kh, _ := w.s.readKnownHosts(); len(kh) != 0 {
 		t.Errorf("known_hosts after a mismatch: %q", kh)
 	}
 	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&msg=test-first&step=install")
@@ -120,8 +115,17 @@ func TestWizardSSHPath(t *testing.T) {
 	// Test again, trust it.
 	w.testSSH("ubuntu", nil)
 	wantRedirect(t, w.post("/setup/ssh/trust", url.Values{"test": {trustToken(t, w.page("?step=install&how=ssh"))}}), "/setup?how=ssh&msg=trusted&step=install")
-	if kh, _ := os.ReadFile(filepath.Join(w.s.dir, "generated", "known_hosts")); !strings.Contains(string(kh), wizHostKey) {
+	if kh, _ := w.s.readKnownHosts(); !strings.Contains(string(kh), wizHostKey) {
 		t.Errorf("known_hosts: %q", kh)
+	}
+	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&msg=test-first&step=install")
+	if p := w.page("?step=install&how=ssh&user=ubuntu"); !strings.Contains(p, "The host key is trusted.") {
+		t.Errorf("no prompt to test again:\n%s", p)
+	}
+	// The next test signs in with it.
+	w.testSSH("ubuntu", nil)
+	if c := w.callList(); !slices.Equal(c[len(c)-2:], []string{"capture ubuntu@" + wizAddr, "preflight ubuntu@" + wizAddr}) {
+		t.Errorf("calls %v", c)
 	}
 	p = w.page("?step=install&how=ssh&user=ubuntu")
 	if !strings.Contains(p, "Connected as") || !strings.Contains(p, "Install the edge</button>") {
@@ -160,6 +164,10 @@ func TestWizardSSHPath(t *testing.T) {
 func TestWizardSSHTestFailsClosed(t *testing.T) {
 	w := newGeneratedHarness(t)
 	w.hostKey = wizHostKey
+	// The key is pinned, so the test signs in and runs the preflight.
+	if err := writeFileAtomic(w.s.state, fileKnownHosts, []byte(wizHostKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w.preflight = func(*remote.Client) []project.Finding {
 		return []project.Finding{{Status: project.StatusFail, Message: "ssh: permission denied"}}
 	}

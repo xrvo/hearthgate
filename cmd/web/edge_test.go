@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -54,6 +52,10 @@ type edgeHarness struct {
 	calls []string
 	// What the fakes do.
 	preflight func(c *remote.Client) []project.Finding
+	// hostKey is the VPS's host key as a known_hosts line (edgeTestHostKey
+	// when ""); capture, when set, replaces the first contact altogether.
+	hostKey   string
+	capture   func(c *remote.Client) (*remote.HostKey, error)
 	logLines  []string
 	edgeState *project.EdgeState
 	pushed    render.Files
@@ -153,6 +155,17 @@ func (e *edgeHarness) fakeSteps() {
 		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
 			e.call("probe-home")
 			return nil
+		},
+		capture: func(ctx context.Context, c *remote.Client) (*remote.HostKey, error) {
+			e.call("capture " + c.Target)
+			if e.capture != nil {
+				return e.capture(c)
+			}
+			line := e.hostKey
+			if line == "" {
+				line = edgeTestHostKey
+			}
+			return fakeCapture(c, line)
 		},
 		public: func(ctx context.Context, cfg *config.Config, p project.Progress) { e.call("public") },
 	}
@@ -380,68 +393,78 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		t.Fatal("SSH turned on without a test")
 	}
 
-	// The setup makes Hearthgate's key, private to web-data.
+	// The setup opens with the key made at start, and the command that
+	// authorises it.
 	wantRedirect(t, e.post("/edge/ssh/setup", nil), "/edge?setup=1")
-	fi, err := os.Stat(filepath.Join(e.s.state.Name(), fileDeployKey))
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("deploy key: %v %v", fi, err)
-	}
 	k, err := e.s.readDeployKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body := e.page("?setup=1&user=ubuntu"); !strings.Contains(body, htmlText(k.Line)) || !strings.Contains(body, "ssh ubuntu@198.51.100.7 &#39;umask 077") {
-		t.Errorf("the setup doesn't show the authorized_keys command:\n%s", body)
+	if body := e.page("?setup=1&user=ubuntu"); !strings.Contains(body, htmlText(k.Line)) || !strings.Contains(body, "ssh ubuntu@198.51.100.7 &#39;umask 077") ||
+		!strings.Contains(body, `name="host" value="198.51.100.7"`) || !strings.Contains(body, `name="port" value="22"`) {
+		t.Errorf("the setup doesn't show the authorized_keys command and the defaults:\n%s", body)
 	}
 
-	// A user that isn't a user name never reaches ssh or the file.
-	for _, bad := range []string{"root -oProxyCommand=x", "ubuntu@203.0.113.9", "a\nb", ""} {
-		wantRedirect(t, e.post("/edge/ssh/test", url.Values{"user": {bad}}), "/edge?setup=1&msg=bad-user")
+	// A user, host or port outside the grammar never reaches SSH or the file.
+	for _, bad := range []url.Values{
+		{"user": {"root -oProxyCommand=x"}}, {"user": {"ubuntu@203.0.113.9"}}, {"user": {"a\nb"}}, {"user": {""}},
+		{"user": {"ubuntu"}, "host": {"-oProxyCommand=x"}}, {"user": {"ubuntu"}, "host": {"vps example"}},
+		{"user": {"ubuntu"}, "host": {"fe80::1%eth0"}}, {"user": {"ubuntu"}, "port": {"0"}},
+		{"user": {"ubuntu"}, "port": {"70000"}}, {"user": {"ubuntu"}, "port": {"22 -v"}},
+	} {
+		wantRedirect(t, e.post("/edge/ssh/test", bad), "/edge?setup=1&msg=bad-user")
 	}
 	if len(e.callList()) > 0 {
 		t.Fatalf("ssh ran: %v", e.callList())
 	}
 
-	// A failed test doesn't let SSH on.
-	e.preflight = func(c *remote.Client) []project.Finding {
-		return []project.Finding{{Status: project.StatusFail, Message: "the VPS is not ready"}}
-	}
+	// First contact: the host key is shown, not trusted, and nothing signs in.
 	r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
-	if r.OK {
-		t.Error("a failed test ended OK")
-	}
-	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
-
-	// A passing test that meets a new host key: it is shown, not trusted.
-	known := filepath.Join(e.dir, "generated", "known_hosts")
-	e.preflight = func(c *remote.Client) []project.Finding {
-		if c.KnownHosts == known {
-			t.Error("the test uses generated/known_hosts itself")
-		}
-		if c.KeyDir != e.s.state.Name() || c.Target != edgeTestTarget {
-			t.Errorf("client %q %q", c.KeyDir, c.Target)
-		}
-		f, _ := os.OpenFile(c.KnownHosts, os.O_APPEND|os.O_WRONLY, 0o600)
-		f.WriteString(edgeTestHostKey + "\n198.51.100.7 ssh-ed25519 not-base64!\n")
-		f.Close()
-		return []project.Finding{{Status: project.StatusOK, Message: "ssh works"}}
-	}
-	r = e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
 	if !r.OK {
 		t.Fatalf("test: %+v", r.Result)
 	}
-	if e.readFile("generated/known_hosts") != "" {
+	if c := e.callList(); !slices.Equal(c, []string{"capture " + edgeTestTarget}) {
+		t.Errorf("calls %v", c)
+	}
+	if e.knownHosts() != "" {
 		t.Error("the host key was trusted before the user confirmed it")
 	}
-	_, fp, _ := hostKeyLine(edgeTestHostKey, "198.51.100.7")
-	if body := e.page(""); !strings.Contains(body, htmlText(fp)) || !strings.Contains(body, "It matches: trust it") {
+	fp := fpOf(t, edgeTestHostKey)
+	if body := e.page(""); !strings.Contains(body, htmlText(fp)) || !strings.Contains(body, "It matches: trust it") ||
+		!strings.Contains(body, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
 		t.Errorf("the new host key isn't shown for confirmation:\n%s", body)
 	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
 
 	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, e.page(""))}}), "/edge?setup=1&msg=trusted")
-	if got := e.readFile("generated/known_hosts"); got != edgeTestHostKey+"\n" {
+	if got := e.knownHosts(); got != edgeTestHostKey+"\n" {
 		t.Errorf("known_hosts: %q", got)
+	}
+	// Trusted, but not signed in yet.
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+
+	// A failed preflight doesn't let SSH on.
+	e.preflight = func(c *remote.Client) []project.Finding {
+		return []project.Finding{{Status: project.StatusFail, Message: "the VPS is not ready"}}
+	}
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); r.OK {
+		t.Error("a failed test ended OK")
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+
+	// With the key pinned, the test signs in, strictly, with Hearthgate's
+	// key and known_hosts from its data folder.
+	e.preflight = func(c *remote.Client) []project.Finding {
+		if c.KnownHosts != e.s.knownHostsPath() || c.HostKeys != remote.HostKeysStrict {
+			t.Errorf("the test's client: %q %v", c.KnownHosts, c.HostKeys)
+		}
+		if c.KeyDir != e.s.state.Name() || c.Target != edgeTestTarget || c.Port != 22 {
+			t.Errorf("client %q %q %d", c.KeyDir, c.Target, c.Port)
+		}
+		return []project.Finding{{Status: project.StatusOK, Message: "ssh works"}}
+	}
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
+		t.Fatalf("test: %+v", r.Result)
 	}
 
 	// Too old a test no longer counts.
@@ -454,10 +477,11 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		t.Fatalf("edge.ssh %q", sshOf())
 	}
 	doc := e.readFile("hearthgate.yml")
-	if !strings.Contains(doc, "# where the edge lives on the VPS") || !strings.Contains(doc, "photos.example.net: immich-server:2283") {
-		t.Errorf("hearthgate.yml lost its content:\n%s", doc)
+	if !strings.Contains(doc, "# where the edge lives on the VPS") || !strings.Contains(doc, "photos.example.net: immich-server:2283") || strings.Contains(doc, "ssh_port") {
+		t.Errorf("hearthgate.yml lost its content, or gained a default port:\n%s", doc)
 	}
-	if body := e.page(""); !strings.Contains(body, "Remote control") || !strings.Contains(body, htmlText(fp)) || strings.Contains(body, "Locked") {
+	if body := e.page(""); !strings.Contains(body, "Remote control") || !strings.Contains(body, htmlText(fp)) || strings.Contains(body, "Locked") ||
+		!strings.Contains(body, htmlText(k.Line)) {
 		t.Errorf("the panel isn't live:\n%s", body)
 	}
 
@@ -470,6 +494,33 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		t.Error("turning SSH off removed the key")
 	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+}
+
+// The SSH host and port can differ from the VPS address and 22; what was
+// tested is what is written, and the host key is pinned as [host]:port.
+func TestEdgeSSHOtherHostAndPort(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	e.hostKey = edgeTestHostKey
+	q := url.Values{"user": {"admin"}, "host": {"ssh.example.net"}, "port": {"2222"}}
+	if r := e.postOp("/edge/ssh/test", q); !r.OK {
+		t.Fatalf("test: %+v", r.Result)
+	}
+	if body := e.page("?setup=1&user=admin&host=ssh.example.net&port=2222"); !strings.Contains(body, "ssh -p 2222 admin@ssh.example.net") {
+		t.Errorf("the command for the other host and port:\n%s", body)
+	}
+	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, e.page(""))}}), "/edge?setup=1&msg=trusted")
+	_, rest, _ := strings.Cut(edgeTestHostKey, " ")
+	if got := e.knownHosts(); got != "[ssh.example.net]:2222 "+rest+"\n" {
+		t.Errorf("known_hosts %q", got)
+	}
+	if r := e.postOp("/edge/ssh/test", q); !r.OK {
+		t.Fatalf("second test: %+v", r.Result)
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
+	cfg, err := readConfig(e.dir)
+	if err != nil || cfg.SSH != "admin@ssh.example.net" || cfg.SSHPort != 2222 || cfg.EdgeAddress != "198.51.100.7" {
+		t.Errorf("config %+v, %v", cfg, err)
+	}
 }
 
 // htmlText is s as html/template writes it in text.
@@ -646,53 +697,37 @@ func TestEdgeOutdatedImages(t *testing.T) {
 
 func TestWithEdgeSSH(t *testing.T) {
 	doc := []byte(edgeTestConfig)
-	out, cfg, err := withEdgeSSH(doc, edgeTestTarget)
+	out, cfg, err := withEdgeSSH(doc, edgeTestTarget, 0)
 	if err != nil || cfg.SSH != edgeTestTarget {
 		t.Fatalf("%v %+v", err, cfg)
 	}
 	if !strings.Contains(string(out), "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n") || !strings.Contains(string(out), "# Hearthgate configuration") {
 		t.Errorf("set:\n%s", out)
 	}
-	back, cfg, err := withEdgeSSH(out, "")
+	withPort, cfg, err := withEdgeSSH(out, edgeTestTarget, 2222)
+	if err != nil || cfg.SSHPort != 2222 || !strings.Contains(string(withPort), "  ssh: "+edgeTestTarget+"\n  ssh_port: 2222\n") {
+		t.Errorf("port: %v\n%s", err, withPort)
+	}
+	if back, cfg, err := withEdgeSSH(withPort, edgeTestTarget, 22); err != nil || cfg.SSHPort != 22 || strings.Contains(string(back), "ssh_port") {
+		t.Errorf("port back to 22: %v\n%s", err, back)
+	}
+	back, cfg, err := withEdgeSSH(out, "", 0)
 	if err != nil || cfg.SSH != "" || strings.Contains(string(back), "ssh:") {
 		t.Errorf("removed: %v\n%s", err, back)
 	}
-	for _, bad := range []string{"root@host -oProxyCommand=x", "root@198.51.100.7\nevil: 1", "-oProxyCommand=x@198.51.100.7", "ubuntu"} {
-		if _, _, err := withEdgeSSH(doc, bad); err == nil {
+	for _, bad := range []string{"root@host -oProxyCommand=x", "root@198.51.100.7\nevil: 1", "-oProxyCommand=x@198.51.100.7", "ubuntu", "u@-vps"} {
+		if _, _, err := withEdgeSSH(doc, bad, 0); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
+	for _, port := range []int{-1, 65536} {
+		if _, _, err := withEdgeSSH(doc, edgeTestTarget, port); err == nil {
+			t.Errorf("accepted port %d", port)
+		}
+	}
 	// Flow style is fine too.
-	if _, cfg, err := withEdgeSSH([]byte("edge: {address: 1.2.3.4}\npublish: {a.example.com: app:80}\n"), "u@1.2.3.4"); err != nil || cfg.SSH != "u@1.2.3.4" {
+	if _, cfg, err := withEdgeSSH([]byte("edge: {address: 1.2.3.4}\npublish: {a.example.com: app:80}\n"), "u@1.2.3.4", 0); err != nil || cfg.SSH != "u@1.2.3.4" {
 		t.Errorf("flow: %v", err)
-	}
-}
-
-func TestDeployKeyFormat(t *testing.T) {
-	e := newEdgeHarness(t, false)
-	k, err := e.s.ensureDeployKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := e.s.ensureDeployKey()
-	if err != nil || again != k {
-		t.Errorf("a second call made a new key: %v", err)
-	}
-	data, _ := os.ReadFile(filepath.Join(e.s.state.Name(), fileDeployKey))
-	block, rest := pem.Decode(data)
-	if block == nil || block.Type != "OPENSSH PRIVATE KEY" || len(bytes.TrimSpace(rest)) != 0 {
-		t.Fatalf("not an OpenSSH private key:\n%s", data)
-	}
-	if !bytes.HasPrefix(block.Bytes, []byte("openssh-key-v1\x00")) {
-		t.Error("no openssh-key-v1 magic")
-	}
-	f := strings.Fields(k.Line)
-	blob, err := base64.StdEncoding.DecodeString(f[1])
-	if err != nil || !bytes.Contains(block.Bytes, blob) || f[0] != "ssh-ed25519" || f[2] != deployKeyComment {
-		t.Errorf("the public key isn't the private key's: %q", k.Line)
-	}
-	if !strings.HasPrefix(k.Fingerprint, "ED25519 SHA256:") {
-		t.Errorf("fingerprint %q", k.Fingerprint)
 	}
 }
 

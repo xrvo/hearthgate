@@ -1,0 +1,571 @@
+package remote
+
+// The SSH connection (ticket CH1, plan C decision 9; spikes/s3/cs4 in the plan
+// folder). Hearthgate speaks SSH itself, with golang.org/x/crypto/ssh: clients
+// for the same user, host and port share one connection, kept alive and
+// closed after IdleTimeout without a command, when a keepalive goes
+// unanswered, or when the key or known_hosts it was made from changes.
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+// The connection's timing, as the OpenSSH options it replaces:
+// ConnectTimeout=15 (here over the handshake too), ControlPersist=20m,
+// ServerAliveInterval=5 and ServerAliveCountMax=2.
+const (
+	ConnectTimeout    = 15 * time.Second
+	IdleTimeout       = 20 * time.Minute
+	KeepaliveInterval = 5 * time.Second
+	KeepaliveMisses   = 2
+)
+
+// timing is what the code uses; tests shorten it.
+var timing = struct {
+	connect, idle, keepalive time.Duration
+	misses                   int
+}{ConnectTimeout, IdleTimeout, KeepaliveInterval, KeepaliveMisses}
+
+// DialContext opens the TCP connection to the edge. Tests replace it.
+var DialContext = (&net.Dialer{}).DialContext
+
+// maxKnownHosts and maxKeyFile cap what is read from those files.
+const (
+	maxKnownHosts = 1 << 20
+	maxKeyFile    = 64 << 10
+)
+
+// keyNames are the private keys looked for in KeyDir, in the order they are
+// offered. The web UI's KeyDir holds only id_ed25519, its own.
+var keyNames = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
+
+// identity is a private key found in KeyDir.
+type identity struct {
+	name      string
+	encrypted bool // protected by a passphrase, so not usable
+}
+
+// authState is what the client found to sign in with, kept to explain a
+// refused sign-in.
+type authState struct {
+	keys       []identity
+	unreadable []string // "id_rsa: permission denied"
+	dirMissing bool
+	dirEmpty   bool
+}
+
+// login is what one connection is made from, read afresh for each command.
+type login struct {
+	auth    *authState
+	signers []ssh.Signer
+	known   []byte // known_hosts as read; nil when missing
+	sum     [sha256.Size]byte
+}
+
+// readLogin reads the keys and known_hosts. Files that are missing or cannot
+// be read are noted, not errors: the connection attempt explains them.
+func (c *Client) readLogin() *login {
+	l := &login{auth: &authState{}}
+	h := sha256.New()
+	field := func(b []byte) {
+		h.Write([]byte(strconv.Itoa(len(b)) + ":"))
+		h.Write(b)
+	}
+	field([]byte(strconv.Itoa(int(c.HostKeys))))
+	field([]byte(c.KnownHosts))
+	l.known, _ = readCapped(c.KnownHosts, maxKnownHosts)
+	field(l.known)
+
+	a := l.auth
+	if c.KeyDir == "" {
+		a.dirMissing = true
+	} else if entries, err := os.ReadDir(c.KeyDir); errors.Is(err, fs.ErrNotExist) {
+		a.dirMissing = true
+	} else if err != nil {
+		a.unreadable = append(a.unreadable, reason(err))
+	} else {
+		a.dirEmpty = len(entries) == 0
+		for _, name := range keyNames {
+			data, err := readCapped(filepath.Join(c.KeyDir, name), maxKeyFile)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				a.unreadable = append(a.unreadable, name+": "+reason(err))
+				continue
+			}
+			field([]byte(name))
+			field(data)
+			signer, err := ssh.ParsePrivateKey(data)
+			var missing *ssh.PassphraseMissingError
+			switch {
+			case errors.As(err, &missing):
+				a.keys = append(a.keys, identity{name: name, encrypted: true})
+			case err != nil:
+				a.unreadable = append(a.unreadable, name+": not a private key Hearthgate can read")
+			default:
+				a.keys = append(a.keys, identity{name: name})
+				l.signers = append(l.signers, signer)
+			}
+		}
+	}
+	copy(l.sum[:], h.Sum(nil))
+	return l
+}
+
+func readCapped(path string, max int64) ([]byte, error) {
+	if path == "" {
+		return nil, fs.ErrNotExist
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, max))
+}
+
+func reason(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
+}
+
+// ---------------------------------------------------------------------------
+// Host keys
+
+// KnownHostsName is how known_hosts names an address: host, or [host]:port.
+func KnownHostsName(host string, port int) string {
+	return knownhosts.Normalize(net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
+// PinnedKeys returns the keys a known_hosts file (data) holds for host and
+// port, in file order. Lines that do not parse are skipped.
+func PinnedKeys(data []byte, host string, port int) []ssh.PublicKey {
+	want := KnownHostsName(host, port)
+	var keys []ssh.PublicKey
+	for len(data) > 0 {
+		marker, hosts, key, _, rest, err := ssh.ParseKnownHosts(data)
+		if err != nil {
+			break
+		}
+		data = rest
+		if marker != "" {
+			continue
+		}
+		for _, h := range hosts {
+			if h == want {
+				keys = append(keys, key)
+				break
+			}
+		}
+	}
+	return keys
+}
+
+// hostKeyAlgorithms restricts the handshake to what is pinned (CS4): left to
+// its default order, x/crypto asks for ECDSA or RSA first, and a host that
+// offers them as well as its pinned ED25519 key would look changed. RSA keys
+// are asked for with SHA-2 signatures only.
+func hostKeyAlgorithms(pinned []ssh.PublicKey) []string {
+	var algos []string
+	add := func(a ...string) {
+		for _, s := range a {
+			if !contains(algos, s) {
+				algos = append(algos, s)
+			}
+		}
+	}
+	for _, k := range pinned {
+		if k.Type() == ssh.KeyAlgoRSA {
+			add(ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256)
+			continue
+		}
+		add(k.Type())
+	}
+	return algos
+}
+
+// firstContactAlgorithms is the order asked for when nothing is pinned:
+// ED25519 first, the key the docs tell the user to compare.
+var firstContactAlgorithms = []string{
+	ssh.KeyAlgoED25519,
+	ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+	ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256,
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// HostKey is a host key the VPS presented on first contact. Nothing trusts
+// it until the user compares it and it is pinned (HostKeyLine).
+type HostKey struct {
+	Key         ssh.PublicKey
+	Line        string // its known_hosts line for the host and port
+	Type        string // "ED25519", "ECDSA" or "RSA"
+	Fingerprint string // "SHA256:…", as ssh-keygen -lf prints it
+	// KeygenCmd prints the same fingerprint on the VPS.
+	KeygenCmd string
+	// Pinned is set when known_hosts already pins this key for the host.
+	Pinned bool
+}
+
+// HostKeyLine is the known_hosts line that pins key for host and port, in
+// OpenSSH's format: "host type base64", or "[host]:port type base64".
+func HostKeyLine(host string, port int, key ssh.PublicKey) string {
+	return knownhosts.Line([]string{KnownHostsName(host, port)}, key)
+}
+
+// DescribeHostKey is key as the UI shows it, for host and port.
+func DescribeHostKey(host string, port int, key ssh.PublicKey) *HostKey {
+	kind := "ed25519"
+	switch t := key.Type(); {
+	case t == ssh.KeyAlgoRSA:
+		kind = "rsa"
+	case strings.HasPrefix(t, "ecdsa-"):
+		kind = "ecdsa"
+	case t != ssh.KeyAlgoED25519:
+		kind = t
+	}
+	return &HostKey{
+		Key:         key,
+		Line:        HostKeyLine(host, port, key),
+		Type:        strings.ToUpper(kind),
+		Fingerprint: ssh.FingerprintSHA256(key),
+		KeygenCmd:   "ssh-keygen -lf /etc/ssh/ssh_host_" + kind + "_key.pub",
+	}
+}
+
+// errCaptured stops a first-contact handshake once the host key is seen.
+var errCaptured = errors.New("host key captured, not trusted")
+
+// CaptureHostKey connects, records the host key the VPS presents and hangs
+// up before signing in: it trusts nothing and sends nothing. It asks for the
+// key types known_hosts pins for the host, so a host that also has others
+// shows the pinned one; with nothing pinned, ED25519 first (CS4). Errors are
+// explained as Run's are.
+func (c *Client) CaptureHostKey(ctx context.Context) (*HostKey, error) {
+	var seen ssh.PublicKey
+	cb := func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		seen = key
+		return errCaptured
+	}
+	l := c.readLogin()
+	pinned := PinnedKeys(l.known, c.host(), c.Port)
+	algos := firstContactAlgorithms
+	if len(pinned) > 0 {
+		algos = hostKeyAlgorithms(pinned)
+	}
+	cl, err := c.dial(ctx, l, cb, algos)
+	if cl != nil {
+		cl.Close()
+	}
+	if seen != nil {
+		hk := DescribeHostKey(c.host(), c.Port, seen)
+		for _, k := range pinned {
+			if bytes.Equal(k.Marshal(), seen.Marshal()) {
+				hk.Pinned = true
+			}
+		}
+		return hk, nil
+	}
+	if err == nil {
+		err = errors.New("the VPS presented no host key")
+	}
+	return nil, c.connError(err, nil)
+}
+
+// hostKeyCheck is the callback and algorithm list for l: only pinned keys
+// pass. With HostKeysAcceptNew, a host with no pinned key has its key pinned
+// on first use, and the fingerprint is announced.
+func (c *Client) hostKeyCheck(l *login) (ssh.HostKeyCallback, []string) {
+	pinned := PinnedKeys(l.known, c.host(), c.Port)
+	if len(pinned) > 0 {
+		return pinnedCallback(pinned), hostKeyAlgorithms(pinned)
+	}
+	if c.HostKeys == HostKeysAcceptNew {
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			return c.acceptNew(key)
+		}, firstContactAlgorithms
+	}
+	return func(string, net.Addr, ssh.PublicKey) error {
+		return &knownhosts.KeyError{}
+	}, firstContactAlgorithms
+}
+
+// pinnedCallback accepts only the pinned keys. Another key is a
+// *knownhosts.KeyError whose Want lists them, as knownhosts reports a
+// changed key.
+func pinnedCallback(pinned []ssh.PublicKey) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		got := key.Marshal()
+		want := make([]knownhosts.KnownKey, 0, len(pinned))
+		for _, k := range pinned {
+			if bytes.Equal(k.Marshal(), got) {
+				return nil
+			}
+			want = append(want, knownhosts.KnownKey{Key: k})
+		}
+		return &knownhosts.KeyError{Want: want}
+	}
+}
+
+// acceptNew pins key for the host in KnownHosts and says so (ctl's
+// StrictHostKeyChecking=accept-new).
+func (c *Client) acceptNew(key ssh.PublicKey) error {
+	hk := DescribeHostKey(c.host(), c.Port, key)
+	if err := os.MkdirAll(filepath.Dir(c.KnownHosts), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(c.KnownHosts, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(hk.Line + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stderr(), "First connection to %s: saved its %s host key in %s.\n  Fingerprint: %s\n  To verify, compare with `%s` run on the VPS.\n",
+		c.host(), hk.Type, c.KnownHosts, hk.Fingerprint, hk.KeygenCmd)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Dialling
+
+// errHandshakeTimeout: the TCP connection opened but the SSH handshake did
+// not finish in time (CS4: ClientConfig.Timeout alone would wait forever).
+var errHandshakeTimeout = errors.New("no SSH answer in time")
+
+// dial opens a connection with a deadline over the TCP connect and the whole
+// handshake.
+func (c *Client) dial(ctx context.Context, l *login, cb ssh.HostKeyCallback, algos []string) (*ssh.Client, error) {
+	if err := c.check(); err != nil {
+		return nil, err
+	}
+	addr := net.JoinHostPort(c.host(), strconv.Itoa(c.Port))
+	dctx, cancel := context.WithTimeout(ctx, timing.connect)
+	defer cancel()
+	conn, err := DialContext(dctx, "tcp", addr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	deadline, _ := dctx.Deadline()
+	conn.SetDeadline(deadline)
+	// A cancel (not the deadline, which the connection enforces itself)
+	// ends the handshake at once.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	cfg := &ssh.ClientConfig{
+		User:              c.user(),
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(l.signers...)},
+		HostKeyCallback:   cb,
+		HostKeyAlgorithms: algos,
+		Timeout:           timing.connect,
+	}
+	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		conn.Close()
+		var ne net.Error
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case errors.As(err, &ne) && ne.Timeout():
+			return nil, fmt.Errorf("%w: %w", errHandshakeTimeout, err)
+		}
+		return nil, err
+	}
+	conn.SetDeadline(time.Time{})
+	return ssh.NewClient(sc, chans, reqs), nil
+}
+
+// ---------------------------------------------------------------------------
+// The shared connections
+
+// pool holds one connection per user, host and port.
+type pool struct {
+	mu    sync.Mutex
+	conns map[string]*shared
+}
+
+var conns = &pool{conns: map[string]*shared{}}
+
+// shared is one edge's connection. Its mutex is held while dialling, so
+// commands for the same edge wait for one login rather than make several.
+type shared struct {
+	mu     sync.Mutex
+	client *ssh.Client
+	inputs [sha256.Size]byte
+	busy   int // commands running on client
+	idle   *time.Timer
+}
+
+func (p *pool) entry(key string) *shared {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.conns[key]
+	if s == nil {
+		s = &shared{}
+		p.conns[key] = s
+	}
+	return s
+}
+
+func (c *Client) poolKey() string {
+	return c.Target + "|" + strconv.Itoa(c.Port)
+}
+
+// acquire returns the edge's connection, made from l, and a function that
+// gives it back. A connection made from other keys or another known_hosts is
+// closed first.
+func (c *Client) acquire(ctx context.Context, l *login) (*ssh.Client, func(), error) {
+	s := conns.entry(c.poolKey())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client != nil && s.inputs != l.sum {
+		s.closeLocked()
+	}
+	if s.client == nil {
+		cb, algos := c.hostKeyCheck(l)
+		cl, err := c.dial(ctx, l, cb, algos)
+		if err != nil {
+			return nil, nil, err
+		}
+		s.client, s.inputs, s.busy = cl, l.sum, 0
+		go s.watch(cl)
+	}
+	s.busy++
+	if s.idle != nil {
+		s.idle.Stop()
+		s.idle = nil
+	}
+	cl := s.client
+	var once sync.Once
+	return cl, func() { once.Do(func() { s.release(cl) }) }, nil
+}
+
+func (s *shared) release(cl *ssh.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client != cl {
+		return
+	}
+	s.busy--
+	if s.busy <= 0 {
+		s.busy = 0
+		s.idle = time.AfterFunc(timing.idle, func() { s.drop(cl) })
+	}
+}
+
+// drop closes cl, and forgets it if it is still the shared connection.
+func (s *shared) drop(cl *ssh.Client) {
+	s.mu.Lock()
+	if s.client == cl {
+		s.closeLocked()
+	}
+	s.mu.Unlock()
+	cl.Close()
+}
+
+func (s *shared) closeLocked() {
+	if s.idle != nil {
+		s.idle.Stop()
+		s.idle = nil
+	}
+	if s.client != nil {
+		s.client.Close()
+	}
+	s.client, s.busy = nil, 0
+}
+
+// watch sends keepalive@openssh.com every timing.keepalive and drops cl
+// after timing.misses unanswered ones, or when the connection ends.
+func (s *shared) watch(cl *ssh.Client) {
+	ended := make(chan struct{})
+	go func() {
+		cl.Wait()
+		close(ended)
+	}()
+	tick := time.NewTicker(timing.keepalive)
+	defer tick.Stop()
+	var pending chan error
+	misses := 0
+	for {
+		select {
+		case <-ended:
+			s.drop(cl)
+			return
+		case <-tick.C:
+		}
+		if pending != nil {
+			select {
+			case err := <-pending:
+				if err != nil {
+					s.drop(cl)
+					return
+				}
+				pending, misses = nil, 0
+			default:
+				misses++
+				if misses >= timing.misses {
+					s.drop(cl)
+					return
+				}
+				continue
+			}
+		}
+		pending = make(chan error, 1)
+		go func(ch chan error) {
+			_, _, err := cl.SendRequest("keepalive@openssh.com", true, nil)
+			ch <- err
+		}(pending)
+	}
+}
+
+// Disconnect closes the shared connection to c's edge, if there is one. The
+// next command logs in again. Commands running on it fail.
+func (c *Client) Disconnect() {
+	s := conns.entry(c.poolKey())
+	s.mu.Lock()
+	s.closeLocked()
+	s.mu.Unlock()
+}
+
+// connected reports whether there is a shared connection to c's edge; for
+// tests.
+func (c *Client) connected() *ssh.Client {
+	s := conns.entry(c.poolKey())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}

@@ -133,6 +133,10 @@ func newServer(st Startup) (*server, error) {
 	}
 	s.edgeSSH = s.readEdgeSSH
 	s.ops = newOpsState(s)
+	// CH1: Hearthgate's SSH key is made at first start, in its data folder.
+	if _, err := s.ensureDeployKey(); err != nil {
+		s.log.Printf("making Hearthgate's SSH key: %v", err)
+	}
 	s.updates = newUpdateCheck(s.state, st.Version, func() time.Time { return s.now() }, s.log.Printf) // CX4
 	s.sessions = newSessionStore(func() time.Time { return s.now() }, s.passwordStamp)
 

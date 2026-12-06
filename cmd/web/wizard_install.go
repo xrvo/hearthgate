@@ -286,7 +286,7 @@ func (s *server) setupSSHTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := strings.TrimSpace(r.PostFormValue("user"))
-	cand, err := s.candidate(user)
+	cand, err := s.candidate(user, r.PostFormValue("ssh-host"), 0) // CH1: the port is saved above
 	if err != nil || cand.SSH == "" {
 		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "bad-user", "user", user), http.StatusSeeOther)
 		return
@@ -310,7 +310,7 @@ func (s *server) setupSSHTrust(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusConflict, "Nothing was trusted", "The host key you were shown is not the one from the latest connection test. Go back, compare the key shown now, and trust it if it matches.")
 	case err != nil:
 		s.log.Printf("setup: saving the host key: %v", err)
-		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in generated/known_hosts.")
+		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in known_hosts.")
 	default:
 		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "trusted"), http.StatusSeeOther)
 	}
@@ -340,11 +340,11 @@ func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
 	es := s.edge()
 	if cfg.SSH == "" {
 		t := es.getTest()
-		if !t.ready(cfg, s.now()) {
+		if !t.ready(s.now()) {
 			http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "test-first"), http.StatusSeeOther)
 			return
 		}
-		if err := s.setEdgeSSH(t.Target); err != nil {
+		if err := s.setEdgeSSH(t.Target, t.Port); err != nil {
 			s.log.Printf("setup: writing edge.ssh: %v", err)
 			s.message(w, r, http.StatusInternalServerError, "SSH access is still off", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 			return

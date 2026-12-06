@@ -149,7 +149,8 @@ func newOpsState(s *server) *opsState {
 		if s.state == nil {
 			return project.KeySource{}
 		}
-		return project.KeySource{KeyDir: s.state.Name(), KeyDirName: "the web-data volume"}
+		// CH1: the key and known_hosts are in the data folder.
+		return project.KeySource{KeyDir: s.state.Name(), KeyDirName: "Hearthgate's data folder", KnownHosts: s.knownHostsPath()}
 	}
 	if newPendingSource != nil {
 		o.pending = newPendingSource(s)
