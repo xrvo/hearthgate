@@ -1,0 +1,241 @@
+package main
+
+// CR1: the tunnel's status messages (the step 4 table) and the changed VPS
+// address.
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
+	"github.com/xrvo/hearthgate/internal/render"
+)
+
+func TestTunnelMessages(t *testing.T) {
+	running := &monitor.EdgeSample{Installed: true, Containers: []monitor.EdgeContainer{
+		{Service: "nginx", Running: true}, {Service: "wireguard", Running: true}}}
+	stopped := &monitor.EdgeSample{Installed: true, Containers: []monitor.EdgeContainer{
+		{Service: "nginx", Running: true}, {Service: "wireguard"}}}
+	g := func(s monitor.TunnelStatus) monitor.GatewaySample { return monitor.GatewaySample{Status: s} }
+	for _, tc := range []struct {
+		name   string
+		in     tunnelInput
+		title  string
+		text   string // a part of the text
+		post   string // the button's action
+		update bool
+		link   string
+		cmds   []string
+	}{
+		{name: "timeout, edge containers down",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Edge: stopped},
+			title: "The edge isn't running.", text: "containers are stopped", post: "/edge/up"},
+		{name: "timeout, edge up, no handshake",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Edge: running, WGPort: 51820},
+			title: "Home can't reach the edge.", text: "the VPS's address changed, UDP 51820 is blocked"},
+		{name: "timeout, no SSH",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), WGPort: 51999},
+			title: "No tunnel to the edge.", text: "UDP 51999"},
+		{name: "timeout, SSH but no fresh poll",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, WGPort: 51820},
+			title: "No tunnel to the edge.", text: "checks the VPS's address"},
+		{name: "timeout, edge not installed",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Edge: &monitor.EdgeSample{}},
+			title: "The edge isn't installed.", post: "/edge/push"},
+		{name: "old hash, SSH",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelOldFiles), SSH: true},
+			title: "The edge runs older files.", text: "send it the current ones", post: "/edge/push", update: true},
+		{name: "old hash, no SSH",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelOldFiles)},
+			title: "The edge runs older files.", text: "Copy the edge files", link: "/edge"},
+		{name: "current hash",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelUp)},
+			title: "The tunnel is up."},
+		{name: "45899 refused",
+			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelNoInterface)},
+			title: "Home WireGuard has no tunnel interface.", text: "Check its log, then restart it",
+			cmds: []string{"docker compose logs --tail 50 wireguard", "docker compose restart wireguard"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs := tunnelMessages(tc.in)
+			if len(msgs) != 1 {
+				t.Fatalf("%d messages: %+v", len(msgs), msgs)
+			}
+			m := msgs[0]
+			if m.Title != tc.title || !strings.Contains(m.Text, tc.text) || m.Post != tc.post || m.Update != tc.update || m.Link != tc.link {
+				t.Errorf("got %+v", m)
+			}
+			if strings.Join(m.Commands, "|") != strings.Join(tc.cmds, "|") {
+				t.Errorf("commands %q", m.Commands)
+			}
+		})
+	}
+	if msgs := tunnelMessages(tunnelInput{Gateway: g(monitor.TunnelDown)}); len(msgs) != 0 {
+		t.Errorf("a stale probe says %+v", msgs)
+	}
+	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelUnknown)}); len(msgs) != 0 {
+		t.Errorf("an unknown tunnel says %+v", msgs)
+	}
+
+	// The changed address comes first, with the command.
+	c := &monitor.AddressChange{Name: "vps.example.com", From: netip.MustParseAddr("198.51.100.7"),
+		To: netip.MustParseAddr("203.0.113.9"), Rewritten: true}
+	msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), Change: c})
+	if len(msgs) != 2 || msgs[0].Title != "The VPS's address changed from 198.51.100.7 to 203.0.113.9." ||
+		strings.Join(msgs[0].Commands, "") != "docker compose restart wireguard" || !strings.Contains(msgs[1].Text, "changed (above)") {
+		t.Errorf("changed address: %+v", msgs)
+	}
+	c.Rewritten, c.Err = false, errAddressPending
+	if m := tunnelMessages(tunnelInput{Change: c})[0]; m.Link != "/review" || !strings.Contains(m.Text, "waiting to be applied") {
+		t.Errorf("pending: %+v", m)
+	}
+}
+
+// tunnelHarness is the ops harness with a fake store and the probe's clock.
+type tunnelHarness struct {
+	*opsHarness
+	st *fake.Store
+}
+
+func newTunnelHarness(t *testing.T, doc string, lookup project.Lookup) *tunnelHarness {
+	o := newOpsHarness(t)
+	o.s.wizard().lookup = lookup
+	o.pending.set(doc)
+	setUpS3(t, o.s, doc)
+	if err := os.WriteFile(filepath.Join(o.s.dir, project.ConfigName), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	th := &tunnelHarness{opsHarness: o, st: &fake.Store{}}
+	o.s.store = th.st
+	return th
+}
+
+func (th *tunnelHarness) probe(s monitor.TunnelStatus) {
+	th.st.AddGateway(monitor.GatewaySample{At: th.s.now(), Status: s})
+}
+
+const tunnelTestConfig = `
+edge:
+  address: vps.example.com
+publish:
+  photos.example.net: immich-server:2283
+`
+
+func TestAddressChangeRewritesWG0(t *testing.T) {
+	addr := "198.51.100.7"
+	var looked []string
+	lookup := func(_ context.Context, name string) ([]string, error) {
+		looked = append(looked, name)
+		return []string{addr}, nil
+	}
+	th := newTunnelHarness(t, tunnelTestConfig, lookup)
+	wg0 := func() string { return th.readOut(render.HomeWireGuardConf[len(render.HomePrefix):]) }
+	if !strings.Contains(wg0(), "Endpoint = 198.51.100.7:51820") {
+		t.Fatalf("wg0.conf:\n%s", wg0())
+	}
+	w := monitor.NewAddressWatch(monitor.AddressWatchOptions{
+		Name: th.s.vpsName, Lookup: lookup,
+		Latest:  th.st.LatestGateway,
+		Applied: th.s.appliedIP, Rewrite: th.s.rewriteAddress, Now: th.s.now,
+	})
+	th.s.addrwatch = w
+	step := func(s monitor.TunnelStatus) {
+		th.advance(monitor.PathTunnelInterval)
+		th.probe(s)
+		w.Step(context.Background())
+	}
+
+	// Up: remembered. The name moves while up: nothing rewritten.
+	step(monitor.TunnelUp)
+	addr = "203.0.113.9"
+	before := wg0()
+	step(monitor.TunnelUp)
+	if wg0() != before {
+		t.Fatal("wg0.conf rewritten while the tunnel is up")
+	}
+	// Directly, while up: refused.
+	if err := th.s.rewriteAddress(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")); err == nil || wg0() != before {
+		t.Fatalf("rewrite while up: %v", err)
+	}
+
+	// Down: rewritten with the new IP, and the Dashboard says so.
+	step(monitor.TunnelDown)
+	if !strings.Contains(wg0(), "Endpoint = 203.0.113.9:51820") {
+		t.Fatalf("wg0.conf after the move:\n%s", wg0())
+	}
+	if r, err := th.s.loadResolvedEdge(); err != nil || r.IP.String() != "203.0.113.9" || r.Address != "vps.example.com" {
+		t.Fatalf("vps-ip.json: %+v, %v", r, err)
+	}
+	body := th.get("/", th.token).Body.String()
+	for _, want := range []string{"The VPS’s address changed from 198.51.100.7 to 203.0.113.9.", "docker compose restart wireguard", "No tunnel to the edge."} {
+		if !strings.Contains(strings.ReplaceAll(body, "&#39;", "’"), want) && !strings.Contains(body, strings.ReplaceAll(want, "’", "&#39;")) {
+			t.Errorf("dashboard lacks %q", want)
+		}
+	}
+	if body := th.get("/edge", th.token).Body.String(); !strings.Contains(body, "203.0.113.9") {
+		t.Error("the Edge page lacks the change")
+	}
+	for _, n := range looked {
+		if n != "vps.example.com" {
+			t.Errorf("looked up %q", n)
+		}
+	}
+	// Back up: the notice goes.
+	step(monitor.TunnelUp)
+	if body := th.get("/", th.token).Body.String(); strings.Contains(body, "203.0.113.9") {
+		t.Error("the notice outlived the tunnel")
+	}
+}
+
+func TestAddressChangeLeavesPendingEditsAlone(t *testing.T) {
+	th := newTunnelHarness(t, tunnelTestConfig, fixedLookup(netip.MustParseAddr("198.51.100.7")))
+	th.pending.set(tunnelTestConfig + "  wiki.example.net: wiki:80\n")
+	caddy := th.readOut("caddy/caddy.json")
+	wg := th.readOut("wireguard/wg0.conf")
+	th.probe(monitor.TunnelDown)
+	err := th.s.rewriteAddress(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9"))
+	if !errors.Is(err, errAddressPending) {
+		t.Fatalf("err = %v", err)
+	}
+	if th.readOut("caddy/caddy.json") != caddy || th.readOut("wireguard/wg0.conf") != wg {
+		t.Fatal("files written with edits pending")
+	}
+}
+
+func TestAddressChangeWithSSHUpdatesTheEdge(t *testing.T) {
+	doc := strings.Replace(tunnelTestConfig, "  address: vps.example.com\n", "  address: vps.example.com\n  ssh: deploy@vps.example.com\n", 1)
+	th := newTunnelHarness(t, doc, fixedLookup(netip.MustParseAddr("198.51.100.7")))
+	th.s.edgeSSH = func() bool { return true }
+	sent := make(chan render.Files, 1)
+	th.s.edge().steps = edgeSteps{
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+			sent <- edge
+			return &project.EdgeSend{Same: project.EdgeFilePaths}, nil
+		},
+	}
+	th.probe(monitor.TunnelDown)
+	if err := th.s.rewriteAddress(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case files := <-sent:
+		if len(files) != 4 {
+			t.Errorf("sent %v", files.Paths())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the edge wasn't sent its files")
+	}
+	if !strings.Contains(th.readOut("wireguard/wg0.conf"), "Endpoint = 203.0.113.9:") {
+		t.Error("wg0.conf not rewritten")
+	}
+}

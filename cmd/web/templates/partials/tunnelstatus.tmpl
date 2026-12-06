@@ -1,0 +1,22 @@
+{{/* Ticket CR1: what the UI says about the tunnel (plan C step 4). "tunnel-status"
+(data: *tunnelView, may be nil) shows on the Dashboard and the Edge page: the
+step 4 table's row for the latest probe of gateway:45899 (with SSH, read with
+the latest edge poll), and the changed VPS address with the command to run.
+Buttons post to the Edge page's SSH operations with the session's token. The
+text is built from fixed words, IP addresses and the validated VPS name;
+html/template escapes it anyway. */}}
+{{define "tunnel-status"}}{{with .}}{{$v := .}}
+{{- range .Msgs}}
+<div class="notice {{.Kind}} tunnelmsg" role="status"><div>
+<p><strong>{{.Title}}</strong>{{with .Text}} {{.}}{{end}}</p>
+{{- range .Commands}}
+<pre class="term wrap">{{.}}</pre>
+{{- end}}
+{{- if .Post}}
+<form method="post" action="{{.Post}}"><input type="hidden" name="csrf" value="{{$v.CSRF}}">{{if .Update}}<input type="hidden" name="update" value="1">{{end}}<button class="btn" type="submit"{{if $v.Busy}} disabled{{end}}>{{.Button}}</button></form>
+{{- else if .Link}}
+<p><a href="{{.Link}}">{{.LinkText}}</a></p>
+{{- end}}
+</div></div>
+{{- end}}
+{{- end}}{{end}}

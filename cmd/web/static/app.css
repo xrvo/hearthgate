@@ -684,3 +684,7 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 /* ---- CM1 ---- */
 .agentsetup { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
 .agentsetup p { margin: 8px 0; }
+
+/* ---- CR1 ---- */
+.tunnelmsg > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tunnelmsg p, .tunnelmsg form { margin: 0; }
