@@ -110,7 +110,14 @@ exit 0`
 // it is made.
 func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
-	out, err := c.Run(ctx, fmt.Sprintf(preflightScript, cfg.EdgeDir), nil)
+	// CH2: the directory passes the ssh.dir grammar and is quoted before it
+	// reaches the shell.
+	qdir, err := remote.QuoteDir(cfg.EdgeDir)
+	if err != nil {
+		fs.add(Finding{Status: StatusFail, Message: "the edge directory can't be used", Detail: err.Error()})
+		return fs.list
+	}
+	out, err := c.Run(ctx, fmt.Sprintf(preflightScript, qdir), nil)
 	if err != nil {
 		fs.add(Finding{Status: StatusFail, Message: fmt.Sprintf("the VPS is not ready (%s)", cfg.SSH), Detail: err.Error()})
 		return fs.list
@@ -128,20 +135,26 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFin
 		fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("Docker %s and Compose %s on the VPS", docker, compose)})
 	}
 
+	// CH2: a port is free, or held by the edge service that publishes it
+	// (WireGuard's UDP port by wireguard, 443 and 80 by nginx).
 	want := []struct {
-		proto string
-		port  int
-	}{{"tcp", cfg.HTTPSPort}, {"tcp", cfg.HTTPPort}, {"udp", cfg.WireGuardPort}}
+		proto, by string
+		port      int
+	}{{"tcp", "nginx", cfg.HTTPSPort}, {"tcp", "nginx", cfg.HTTPPort}, {"udp", "wireguard", cfg.WireGuardPort}}
 	var names, busy []string
+	held := 0
 	for _, w := range want {
 		name := fmt.Sprintf("%d/%s", w.port, w.proto)
 		names = append(names, name)
-		if p.Listening[fmt.Sprintf("%s:%d", w.proto, w.port)] {
+		switch {
+		case p.Running[w.by]:
+			held++
+		case p.Listening[fmt.Sprintf("%s:%d", w.proto, w.port)]:
 			busy = append(busy, name)
 		}
 	}
 	switch {
-	case p.Running["wireguard"]: // CH3: the S3 service name
+	case held == len(want):
 		fs.add(Finding{Status: StatusOK, Message: "the edge is already running there and holds its ports"})
 	case !p.CanList:
 		fs.add(Finding{Status: StatusSkip, Message: "could not list the ports in use on the VPS (no ss or netstat there)"})
@@ -158,6 +171,8 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFin
 				"it is often a web server (nginx, Apache, Caddy) or another container (docker ps); stop or move it",
 			},
 		})
+	case held > 0:
+		fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ports %s are free on the VPS or held by the edge", strings.Join(names, ", "))})
 	default:
 		fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ports %s are free on the VPS", strings.Join(names, ", "))})
 	}

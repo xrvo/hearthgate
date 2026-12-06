@@ -38,6 +38,12 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 <form method="post" action="/edge/push">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}}>Install the edge files</button></form>
 </div>
 {{- end}}
+{{- if .Drift}}{{/* CH2: drift from what Hearthgate wrote (edge-applied.json) */}}
+<div class="note warn">
+<p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}. Updating sends Hearthgate’s version again and runs what it needs.</p>
+<form method="post" action="/edge/push">{{template "csrf" $.Data}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}}>Update the edge to match</button></form>
+</div>
+{{- end}}
 {{- if .Outdated}}
 <div class="note info">
 <strong>The edge runs older images than home</strong>

@@ -184,16 +184,6 @@ func edgeHashOf(edge render.Files) string {
 	return string(rest[:64])
 }
 
-// withEdgePrefix returns bundle (paths in the edge directory) as the old
-// generated files, the form the interim project.Push takes until CH2.
-func withEdgePrefix(bundle render.Files) render.Files {
-	out := render.Files{}
-	for p, f := range bundle {
-		out[render.EdgeDir+p] = f
-	}
-	return out
-}
-
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

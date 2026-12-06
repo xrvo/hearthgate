@@ -9,9 +9,9 @@
 // opens Review, which lists the home and edge files, the command each change
 // needs, and warns when one restarts a tunnel. Apply writes the home files
 // (ApplyPlan), keeps the edge files, then gives the edge part to
-// applySteps.sendEdge; without it (no SSH, or until CH2) Apply ends with the
-// files and the commands to run on the VPS, and the Edge page says the edge
-// needs updating until the user marks it done.
+// sendEdgeOverSSH (CH2: edge_ops.go) when SSH is on; without SSH Apply ends
+// with the files and the commands to run on the VPS, and the Edge page says
+// the edge needs updating until the user marks it done.
 package main
 
 import (
@@ -424,7 +424,8 @@ type applySteps struct {
 	// written and edge-applied.json holds the new edge files, when edge
 	// files changed. It sends them and runs what they need, and reports
 	// whether the edge has them now; false leaves them to the user (the
-	// manual path). nil, the default until CH2, is the manual path.
+	// manual path). nil, the default, is sendEdgeOverSSH with SSH on and
+	// the manual path without (CH2); tests set a fake.
 	sendEdge func(ctx context.Context, o *opsState, pd *pending, p project.Progress) (sent bool, err error)
 	// checks runs the checks; c is nil without SSH.
 	checks func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress)
@@ -510,17 +511,25 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	home, edge := pd.home(), pd.edge()
 	restartHome := needs(home, render.ActionHomeRestartWireGuard)
 	caddy := needs(home, render.ActionNone)
+	send := o.apply.sendEdge
+	if send == nil && cfg.SSH != "" { // CH2
+		send = sendEdgeOverSSH
+	}
 
 	steps := []opStep{{Key: project.StepWrite, Title: "Write the home files"}}
 	if caddy {
 		steps = append(steps, opStep{Key: stepHome, Title: "Caddy loads its new file"})
 	}
 	if len(edge) > 0 {
-		steps = append(steps, opStep{Key: stepEdge, Title: "Hand over the edge files"})
+		title := "Hand over the edge files"
+		if send != nil { // CH2
+			title = "Update the edge"
+		}
+		steps = append(steps, opStep{Key: stepEdge, Title: title})
 	}
 	// With edge files to copy or a restart to run, the checks would only
 	// test the old state: the result says what to run instead.
-	checks := !restartHome && (len(edge) == 0 || o.apply.sendEdge != nil)
+	checks := !restartHome && (len(edge) == 0 || send != nil)
 	if checks {
 		steps = append(steps, opStep{Key: "dns", Title: "DNS"}, opStep{Key: "endpoints", Title: "Public endpoints"})
 	}
@@ -562,10 +571,10 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 				o.apply.waitHome(ctx, o, written, p)
 			}
 			if len(edge) > 0 {
-				if o.apply.sendEdge != nil {
-					if sent, err = o.apply.sendEdge(ctx, o, pd, p); err != nil {
+				if send != nil {
+					if sent, err = send(ctx, o, pd, p); err != nil {
 						res.Link = "/edge"
-						return res, fmt.Errorf("the home files are written, but the edge didn't take its new files: %v. Fix that, then update the edge from the Edge page", err)
+						return res, fmt.Errorf("the home files are written, but %v. Fix that, then update the edge from the Edge page", err) // CH2: SendEdge's errors say what the edge took
 					}
 				}
 				if !sent {
