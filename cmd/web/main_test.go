@@ -229,7 +229,7 @@ func TestServeAgainKeepsCertificateAndClaim(t *testing.T) {
 	if a, b := fpLine.FindStringSubmatch(first), fpLine.FindStringSubmatch(second); a == nil || b == nil || a[1] != b[1] {
 		t.Errorf("fingerprint changed: %v then %v", a, b)
 	}
-	if !strings.Contains(second, "web reset-password") {
+	if !strings.Contains(second, "hearthgate reset-password") {
 		t.Errorf("no recovery hint:\n%s", second)
 	}
 }

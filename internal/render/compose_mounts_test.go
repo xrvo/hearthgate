@@ -1,210 +1,403 @@
 package render
 
 import (
+	"fmt"
 	"os"
+	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-type composeFile struct {
-	Services map[string]struct {
-		Volumes  []any    `yaml:"volumes"`
-		CapAdd   []string `yaml:"cap_add"`
-		CapDrop  []string `yaml:"cap_drop"`
-		Networks any      `yaml:"networks"`
-		Tmpfs    []string `yaml:"tmpfs"`
-		Init     bool     `yaml:"init"`
-		ReadOnly bool     `yaml:"read_only"`
-		Entry    []string `yaml:"entrypoint"`
-	} `yaml:"services"`
-	Volumes  map[string]any `yaml:"volumes"`
-	Networks map[string]any `yaml:"networks"`
+// The two compose files of design S3 (plan C § Compose files, CB9): the home
+// file users download, and the edge file Hearthgate renders. Both are read the
+// same way, and composeProblems holds both to plan C decisions 1, 2, 4 and 14.
+
+type composeService struct {
+	Image       string            `yaml:"image"`
+	User        string            `yaml:"user"`
+	CapAdd      []string          `yaml:"cap_add"`
+	CapDrop     []string          `yaml:"cap_drop"`
+	SecOpt      []string          `yaml:"security_opt"`
+	ReadOnly    bool              `yaml:"read_only"`
+	Tmpfs       []string          `yaml:"tmpfs"`
+	PidsLimit   int               `yaml:"pids_limit"`
+	Volumes     []string          `yaml:"volumes"`
+	Environment map[string]string `yaml:"environment"`
+	Ports       []string          `yaml:"ports"`
+	Networks    map[string]struct {
+		IPv4       string   `yaml:"ipv4_address"`
+		Aliases    []string `yaml:"aliases"`
+		GwPriority int      `yaml:"gw_priority"`
+	} `yaml:"networks"`
+	DependsOn map[string]struct {
+		Condition string `yaml:"condition"`
+	} `yaml:"depends_on"`
+	Healthcheck struct {
+		Test []string `yaml:"test"`
+	} `yaml:"healthcheck"`
+	Logging struct {
+		Driver  string            `yaml:"driver"`
+		Options map[string]string `yaml:"options"`
+	} `yaml:"logging"`
 }
 
-func loadCompose(t *testing.T) composeFile {
+type composeDoc struct {
+	Name     string                    `yaml:"name"`
+	Services map[string]composeService `yaml:"services"`
+	Networks map[string]struct {
+		Name string `yaml:"name"`
+		Ipam struct {
+			Config []struct {
+				Subnet  string `yaml:"subnet"`
+				IPRange string `yaml:"ip_range"`
+			} `yaml:"config"`
+		} `yaml:"ipam"`
+	} `yaml:"networks"`
+	Volumes map[string]any `yaml:"volumes"`
+}
+
+func homeComposeText(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile("../../docker-compose.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var c composeFile
-	if err := yaml.Unmarshal(data, &c); err != nil {
+	return string(data)
+}
+
+func parseCompose(t *testing.T, text string) composeDoc {
+	t.Helper()
+	var c composeDoc
+	if err := yaml.Unmarshal([]byte(text), &c); err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-// mount is a short-syntax volume: source:target[:mode].
-type mount struct{ src, dst, mode string }
-
-func mounts(t *testing.T, svc string, vols []any) []mount {
+// edgeComposeText renders the edge compose file with the images the home file
+// passes to Hearthgate, as the running app does.
+func edgeComposeText(t *testing.T) string {
 	t.Helper()
-	var out []mount
-	for _, v := range vols {
-		s, ok := v.(string)
-		if !ok {
-			t.Fatalf("%s: use the short volume syntax, which this test reads: %v", svc, v)
+	env := parseCompose(t, homeComposeText(t)).Services["hearthgate"].Environment
+	in := allTestInput(t)
+	in.Images = Images{WireGuard: env["HEARTHGATE_WIREGUARD_IMAGE"], Nginx: env["HEARTHGATE_NGINX_IMAGE"]}
+	files, err := RenderEdgeCompose(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content(t, files, EdgeCompose)
+}
+
+// The volumes Hearthgate writes, and where each consumer may mount them: read
+// only, and (for a named volume) at a path its image doesn't have, or Docker
+// would seed the empty volume from the image (decision 4). Edge binds are
+// directories Hearthgate writes over SSH.
+var hearthgateVolumes = map[string]string{
+	"wireguard":   "/config/wg_confs",
+	"caddy":       "/etc/hearthgate",
+	"hearthgate":  "", // Hearthgate's own: no other container mounts it
+	"./wireguard": "/config/wg_confs",
+	"./nginx":     "/etc/nginx",
+}
+
+var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9./-]*:[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// composeProblems lists every way text breaks the rules both compose files
+// follow. guards_test.go adds the per-line comment rule.
+func composeProblems(text string) []string {
+	var out []string
+	bad := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
+
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &root); err != nil {
+		return []string{err.Error()}
+	}
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" {
+			bad("line %d: a YAML anchor, alias or merge (decision 1 spells every line out)", n.Line)
 		}
-		parts := strings.SplitN(s, ":", 3)
-		if len(parts) < 2 {
-			t.Fatalf("%s: volume %q has no target", svc, s)
+		for _, c := range n.Content {
+			walk(c)
 		}
-		m := mount{src: parts[0], dst: parts[1]}
-		if len(parts) == 3 {
-			m.mode = parts[2]
+	}
+	walk(&root)
+	if strings.Contains(text, "${") {
+		bad("a ${…} variable: nothing in the compose file is configured from outside it")
+	}
+	var c composeDoc
+	if err := yaml.Unmarshal([]byte(text), &c); err != nil {
+		return append(out, err.Error())
+	}
+	if len(c.Services) == 0 {
+		bad("no services")
+	}
+	names := make([]string, 0, len(c.Services))
+	for n := range c.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		s := c.Services[name]
+		if !slices.Equal(s.CapDrop, []string{"ALL"}) {
+			bad("%s: cap_drop %v, want [ALL]", name, s.CapDrop)
 		}
-		out = append(out, m)
+		if slices.Contains(s.CapAdd, "NET_ADMIN") && name != "wireguard" {
+			bad("%s: NET_ADMIN, which only WireGuard gets", name)
+		}
+		if !s.ReadOnly {
+			bad("%s: not read_only", name)
+		}
+		if !slices.Equal(s.SecOpt, []string{"no-new-privileges:true"}) {
+			bad("%s: security_opt %v, want [no-new-privileges:true]", name, s.SecOpt)
+		}
+		if s.PidsLimit <= 0 {
+			bad("%s: no pids_limit", name)
+		}
+		if l := s.Logging; l.Driver != "json-file" || l.Options["max-size"] != "10m" || l.Options["max-file"] != "3" || len(l.Options) != 2 {
+			bad("%s: logging %+v, want json-file, max-size 10m, max-file 3", name, l)
+		}
+		if !pinnedImage.MatchString(s.Image) || strings.HasSuffix(s.Image, ":latest") {
+			bad("%s: image %q is not pinned by a version tag", name, s.Image)
+		}
+		for _, v := range s.Volumes {
+			parts := strings.Split(v, ":")
+			if len(parts) < 2 || len(parts) > 3 {
+				bad("%s: volume %q is not source:target[:ro]", name, v)
+				continue
+			}
+			src, dst, ro := parts[0], parts[1], len(parts) == 3 && parts[2] == "ro"
+			if src == "." || strings.HasPrefix(src, "/") || strings.HasPrefix(src, "~") || strings.HasPrefix(src, "../") {
+				bad("%s: binds %s from the host", name, src)
+			}
+			want, ours := hearthgateVolumes[src]
+			if !ours || name == "hearthgate" {
+				continue
+			}
+			if !ro {
+				bad("%s: mounts Hearthgate's %s writable", name, src)
+			}
+			if dst != want {
+				bad("%s: mounts Hearthgate's %s at %s; only %q is a path its image doesn't have", name, src, dst, want)
+			}
+		}
 	}
 	return out
 }
 
-func isBind(src string) bool {
-	return strings.HasPrefix(src, ".") || strings.HasPrefix(src, "/") || strings.HasPrefix(src, "$")
+func TestComposeFilesFollowTheRules(t *testing.T) {
+	for name, text := range map[string]string{"docker-compose.yml": homeComposeText(t), "edge compose": edgeComposeText(t)} {
+		for _, p := range composeProblems(text) {
+			t.Errorf("%s: %s", name, p)
+		}
+	}
 }
 
-// The web UI mounts the project read-only and only generated/ read-write, and
-// it mounts again every directory another container binds from generated/:
-// Docker follows a symlink in a bind source, so a UI that could rename one
-// could point the next `docker compose up -d` at any host directory (S3).
-func TestWebUIMountsPinWhatOthersBind(t *testing.T) {
-	c := loadCompose(t)
-	ui, ok := c.Services["hearthgate"]
-	if !ok {
-		t.Fatal("docker-compose.yml has no hearthgate service")
-	}
-	uiMounts := mounts(t, "hearthgate", ui.Volumes)
-	pinned := func(src string) bool {
-		want := mount{src: src, dst: "/work/" + strings.TrimPrefix(src, "./")}
-		return slices.Contains(uiMounts, want)
-	}
-	for name, svc := range c.Services {
-		if name == "hearthgate" {
-			continue
+// Each rule catches what it is for: a copy of the home file with one break.
+func TestComposeRulesCatchBreaks(t *testing.T) {
+	home := homeComposeText(t)
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"NET_ADMIN elsewhere", "    cap_drop: [ALL]                           # hardening: needs no root powers", "    cap_add: [NET_ADMIN]\n    cap_drop: [ALL]                           # hardening: needs no root powers", "caddy: NET_ADMIN"},
+		{"no cap_drop", "    cap_drop: [ALL]                           # hardening: no root powers\n", "", "hearthgate: cap_drop"},
+		{"not read_only", "    read_only: true                           # hardening: the image's files can't be changed\n    tmpfs: [/tmp]                             # needed: scratch space on a read-only image\n    pids_limit: 256                           # hardening: a runaway process can't exhaust the host's PIDs\n    logging: { driver: json-file, options: { max-size: 10m, max-file: \"3\" } }   # hardening: at most 30 MB of log on the host's disk\n    healthcheck:", "    healthcheck:", "hearthgate: not read_only"},
+		{"no no-new-privileges", "    security_opt: [no-new-privileges:true]    # hardening: setuid programs can't raise privileges\n    read_only: true                           # hardening: the image's files can't be changed\n    tmpfs: [\"/run:exec\"", "    read_only: true                           # hardening: the image's files can't be changed\n    tmpfs: [\"/run:exec\"", "wireguard: security_opt"},
+		{"writable consumer", "caddy:/etc/hearthgate:ro", "caddy:/etc/hearthgate", "caddy: mounts Hearthgate's caddy writable"},
+		{"path the image has", "caddy:/etc/hearthgate:ro", "caddy:/etc/caddy:ro", "only \"/etc/hearthgate\""},
+		{"unpinned image", "image: caddy:2.11-alpine", "image: caddy", "caddy: image"},
+		{"latest", "image: caddy:2.11-alpine", "image: caddy:latest", "caddy: image"},
+		{"anchor", "  caddy:\n    image: caddy:2.11-alpine", "  caddy:\n    image: &c caddy:2.11-alpine", "YAML anchor"},
+		{"variable", "\"8484:8484\"", "\"${PORT:-8484}:8484\"", "variable"},
+		{"project bind", "      - hearthgate:/data ", "      - .:/work:ro\n      - hearthgate:/data ", "binds . from the host"},
+		{"no log cap", "max-file: \"3\" } }   # hardening: at most 30 MB of log on the host's disk\n    volumes:\n      - caddy:", "max-file: \"4\" } }   # hardening: at most 30 MB of log on the host's disk\n    volumes:\n      - caddy:", "caddy: logging"},
+	} {
+		if !strings.Contains(home, tc.old) {
+			t.Fatalf("%s: docker-compose.yml lacks %q", tc.name, tc.old)
 		}
-		for _, m := range mounts(t, name, svc.Volumes) {
-			if strings.HasPrefix(m.src, "./generated/") && !pinned(strings.TrimSuffix(m.src, "/")) {
-				t.Errorf("%s binds %s, which hearthgate does not mount again read-write at /work/%s", name, m.src, strings.TrimPrefix(m.src, "./"))
+		got := strings.Join(composeProblems(strings.Replace(home, tc.old, tc.new, 1)), "\n")
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want a problem with %q, got:\n%s", tc.name, tc.want, got)
+		}
+	}
+}
+
+// What design S3 keeps: three services at home and two on the edge, with
+// nothing left of the old gateway, stream, ctl or the project bind (plan C
+// decision 12).
+func TestComposeServicesAndLeftovers(t *testing.T) {
+	home, edge := homeComposeText(t), edgeComposeText(t)
+	for name, tc := range map[string]struct {
+		text string
+		want []string
+	}{
+		"docker-compose.yml": {home, []string{"caddy", "hearthgate", "wireguard"}},
+		"edge compose":       {edge, []string{"nginx", "wireguard"}},
+	} {
+		c := parseCompose(t, tc.text)
+		got := make([]string, 0, len(c.Services))
+		for s := range c.Services {
+			got = append(got, s)
+		}
+		sort.Strings(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: services %v, want %v", name, got, tc.want)
+		}
+		for _, gone := range []string{"gateway-init", "gateway-watch", "configs:", "/work", "SSH_AUTH_SOCK", "caddy-logs",
+			"PUID", "PGID", ".env", "\nx-", "profiles:", "entrypoint:", "  stream:", "  ctl:", "  gateway:", "CHOWN, SETUID, SETGID]          # needed: run workers"} {
+			if name == "edge compose" && strings.HasPrefix(gone, "CHOWN") {
+				continue // edge nginx is the one service that keeps these
+			}
+			if strings.Contains(tc.text, gone) {
+				t.Errorf("%s still has %q", name, gone)
 			}
 		}
 	}
-
-	if !slices.Contains(uiMounts, mount{".", "/work", "ro"}) {
-		t.Error("hearthgate must mount the project as .:/work:ro")
-	}
-	for _, m := range uiMounts {
-		if !isBind(m.src) {
-			continue
-		}
-		if m.src == "." && m.mode == "ro" {
-			continue
-		}
-		if m.src != "./generated" && !strings.HasPrefix(m.src, "./generated/") {
-			t.Errorf("hearthgate mounts %s:%s from outside generated/", m.src, m.dst)
-		}
-		if m.mode != "" || m.dst != "/work/"+strings.TrimPrefix(m.src, "./") {
-			t.Errorf("hearthgate mounts %s:%s:%s; under generated/ it takes the same path under /work, read-write", m.src, m.dst, m.mode)
-		}
-	}
-	for _, p := range []string{"./generated/home", "./generated/home/tunnel", "./generated/home/caddy", "./generated/home/stream"} {
-		if !pinned(p) {
-			t.Errorf("hearthgate does not pin %s", p)
-		}
+	if strings.Contains(home, "CHOWN") || strings.Contains(home, "SETUID") || strings.Contains(home, "NET_BIND_SERVICE") {
+		t.Error("docker-compose.yml gives back a capability besides WireGuard's NET_ADMIN")
 	}
 }
 
-// The UI reads the gateway's status file and Caddy's access log through named
-// volumes that other services write, so it mounts both read-only.
-func TestWebUIReadsStatusAndLogsReadOnly(t *testing.T) {
-	c := loadCompose(t)
-	ui := mounts(t, "hearthgate", c.Services["hearthgate"].Volumes)
-	for _, want := range []mount{
-		{"gateway-status", "/run/hearthgate", "ro"},
-		{"caddy-logs", "/var/log/hearthgate", "ro"},
-		{"web-data", "/var/lib/hearthgate-web", ""},
+// The Hearthgate service: plan C decisions 2, 4 and 8.
+func TestHearthgateService(t *testing.T) {
+	c := parseCompose(t, homeComposeText(t))
+	hg := c.Services["hearthgate"]
+	if hg.User != "65532:0" || len(hg.CapAdd) != 0 {
+		t.Errorf("hearthgate runs as %q with cap_add %v; want 65532:0 and none", hg.User, hg.CapAdd)
+	}
+	if !slices.Equal(hg.Tmpfs, []string{"/tmp"}) {
+		t.Errorf("hearthgate tmpfs %v", hg.Tmpfs)
+	}
+	if !slices.Equal(hg.Healthcheck.Test, []string{"CMD", "hearthgate", "health"}) {
+		t.Errorf("hearthgate healthcheck %v, want [CMD hearthgate health]", hg.Healthcheck.Test)
+	}
+	if c.Services["caddy"].DependsOn["hearthgate"].Condition != "service_healthy" {
+		t.Error("caddy must wait for hearthgate to be healthy: the first caddy.json is written then")
+	}
+	if !slices.Equal(hg.Volumes, []string{"hearthgate:/data", "wireguard:/out/wireguard", "caddy:/out/caddy"}) {
+		t.Errorf("hearthgate volumes %v", hg.Volumes)
+	}
+	for v := range hearthgateVolumes {
+		if _, ok := c.Volumes[v]; !strings.HasPrefix(v, "./") && !ok {
+			t.Errorf("volume %s is not declared", v)
+		}
+	}
+	if !slices.Equal(hg.Ports, []string{"8484:8484"}) {
+		t.Errorf("hearthgate ports %v", hg.Ports)
+	}
+	if len(hg.Networks) != 2 || hg.Networks["lan"].GwPriority != 1 {
+		t.Errorf("hearthgate networks %+v, want lan (gw_priority 1) and mgmt", hg.Networks)
+	}
+	if _, ok := hg.Networks["mgmt"]; !ok {
+		t.Error("hearthgate must join mgmt to probe the agents")
+	}
+	if lan, mgmt := c.Networks["lan"].Name, c.Networks["mgmt"].Name; lan != "hearthgate-lan" || !(lan < mgmt) {
+		t.Errorf("the UI's network %q must sort before %q (Docker Desktop publishes on the first)", lan, mgmt)
+	}
+}
+
+// Fixed networks and addresses (decision 8); no user-changeable subnets.
+func TestComposeNetworks(t *testing.T) {
+	c := parseCompose(t, homeComposeText(t))
+	for n, want := range map[string][3]string{
+		"dmz":  {"hearthgate-dmz", "10.210.1.0/24", "10.210.1.128/25"},
+		"mgmt": {"hearthgate-mgmt", "10.210.2.0/24", "10.210.2.128/25"},
 	} {
-		if !slices.Contains(ui, want) {
-			t.Errorf("hearthgate lacks the mount %v", want)
-		}
-		if _, ok := c.Volumes[want.src]; !ok {
-			t.Errorf("volume %s is not declared at the top level", want.src)
+		net := c.Networks[n]
+		if net.Name != want[0] || len(net.Ipam.Config) != 1 || net.Ipam.Config[0].Subnet != want[1] || net.Ipam.Config[0].IPRange != want[2] {
+			t.Errorf("network %s = %+v, want %v", n, net, want)
 		}
 	}
-	for svc, want := range map[string]mount{
-		"gateway": {"gateway-status", "/run/hearthgate", ""},
-		"caddy":   {"caddy-logs", "/var/log/hearthgate", ""},
-	} {
-		if !slices.Contains(mounts(t, svc, c.Services[svc].Volumes), want) {
-			t.Errorf("%s should mount %v read-write: it is the writer", svc, want)
-		}
+	wg, caddy := c.Services["wireguard"].Networks, c.Services["caddy"].Networks
+	if wg["dmz"].IPv4 != "10.210.1.2" || wg["mgmt"].IPv4 != "10.210.2.2" || !slices.Equal(wg["mgmt"].Aliases, []string{"gateway"}) {
+		t.Errorf("wireguard networks %+v", wg)
+	}
+	if caddy["dmz"].IPv4 != "10.210.1.3" || len(caddy) != 1 {
+		t.Errorf("caddy networks %+v", caddy)
+	}
+	e := parseCompose(t, edgeComposeText(t))
+	if e.Services["wireguard"].Networks["edge"].IPv4 != "10.211.0.2" || e.Services["nginx"].Networks["edge"].IPv4 != "10.211.0.3" ||
+		e.Networks["edge"].Name != "hearthgate-edge" {
+		t.Errorf("edge networks: %+v %+v", e.Services, e.Networks)
 	}
 }
 
-func TestWebUIServiceIsHardened(t *testing.T) {
-	c := loadCompose(t)
-	ui := c.Services["hearthgate"]
-	if !ui.Init || !ui.ReadOnly || !slices.Equal(ui.Tmpfs, []string{"/tmp"}) {
-		t.Errorf("hearthgate needs init, read_only and tmpfs /tmp: %+v", ui)
-	}
-	if !slices.Equal(ui.CapDrop, []string{"ALL"}) || !slices.Equal(ui.CapAdd, []string{"CHOWN", "SETUID", "SETGID"}) {
-		t.Errorf("hearthgate capabilities: drop %v, add %v", ui.CapDrop, ui.CapAdd)
-	}
-	if n, _ := ui.Networks.([]any); len(n) != 1 || n[0] != "web" {
-		t.Errorf("hearthgate must join only the web network, not %v", ui.Networks)
-	}
-	if _, ok := c.Networks["web"]; !ok {
-		t.Error("the web network is not declared")
-	}
-	if !slices.Equal(c.Services["ctl"].Entry, []string{"ctl"}) {
-		t.Errorf("ctl must set its own entrypoint, since the image starts the web UI: %v", c.Services["ctl"].Entry)
-	}
-}
-
-// The proxies share a tunnel's network, not its privileges: each drops every
-// capability but the few its program needs, is read-only apart from memory and
-// its volumes, and cannot gain privileges. (E2.)
-func TestProxiesAreHardened(t *testing.T) {
-	files, _ := mustRender(t, "edge: {address: 203.0.113.5}\npublish: {a.example.com: app:80}\n")
-	type hardened struct {
-		CapAdd   []string `yaml:"cap_add"`
-		CapDrop  []string `yaml:"cap_drop"`
-		SecOpt   []string `yaml:"security_opt"`
-		ReadOnly bool     `yaml:"read_only"`
-		Tmpfs    []string `yaml:"tmpfs"`
-	}
-	read := func(t *testing.T, text, svc string) hardened {
-		var f struct {
-			Services map[string]hardened `yaml:"services"`
-		}
-		if err := yaml.Unmarshal([]byte(text), &f); err != nil {
-			t.Fatal(err)
-		}
-		return f.Services[svc]
-	}
-	home, err := os.ReadFile("../../docker-compose.yml")
+// Images by version tag at the level where upstream ships only fixes (see
+// "Upstream versions" in CONTRIBUTING.md), never by digest; Hearthgate's own
+// by its exact release (decision 14). The edge runs the home file's images.
+func TestUpstreamImagesPinnedByVersionTag(t *testing.T) {
+	home := homeComposeText(t)
+	dockerfile, err := os.ReadFile("../../Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases := []struct {
-		name, text, svc string
-		add, tmpfs      []string
-	}{
-		{"home caddy", string(home), "caddy", []string{"NET_BIND_SERVICE"}, []string{"/tmp", "/config"}},
-		{"home stream", string(home), "stream", []string{"NET_BIND_SERVICE", "SETUID", "SETGID"}, []string{"/tmp"}},
-		{"edge proxy", content(t, files, EdgeDir+"docker-compose.yml"), "proxy", []string{"CHOWN", "NET_BIND_SERVICE", "SETGID", "SETUID"}, []string{"/tmp", "/var/cache/nginx"}},
+	for name, text := range map[string]string{"docker-compose.yml": home, "Dockerfile": string(dockerfile)} {
+		if strings.Contains(text, "sha256:") {
+			t.Errorf("%s pins an image by digest", name)
+		}
 	}
-	for _, tc := range cases {
-		s := read(t, tc.text, tc.svc)
-		if !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.CapAdd, tc.add) {
-			t.Errorf("%s capabilities: drop %v, add %v; want drop [ALL], add %v", tc.name, s.CapDrop, s.CapAdd, tc.add)
+	c := parseCompose(t, home)
+	for svc, pattern := range map[string]string{
+		"wireguard":  `^linuxserver/wireguard:1\.0\.\d{8}$`,
+		"caddy":      `^caddy:2\.\d+-alpine$`,
+		"hearthgate": `^ghcr\.io/xrvo/hearthgate:\d+\.\d+\.\d+$`,
+	} {
+		if img := c.Services[svc].Image; !regexp.MustCompile(pattern).MatchString(img) {
+			t.Errorf("%s image %q does not match %s", svc, img, pattern)
 		}
-		if !slices.Equal(s.SecOpt, []string{"no-new-privileges:true"}) {
-			t.Errorf("%s security_opt = %v", tc.name, s.SecOpt)
+	}
+	env := c.Services["hearthgate"].Environment
+	if env["HEARTHGATE_WIREGUARD_IMAGE"] != c.Services["wireguard"].Image {
+		t.Errorf("the edge's WireGuard image %q differs from home's %q", env["HEARTHGATE_WIREGUARD_IMAGE"], c.Services["wireguard"].Image)
+	}
+	if !regexp.MustCompile(`^nginx:1\.\d*[02468]-alpine$`).MatchString(env["HEARTHGATE_NGINX_IMAGE"]) {
+		t.Errorf("the edge's nginx image %q is not nginx's stable branch (an even minor)", env["HEARTHGATE_NGINX_IMAGE"])
+	}
+	if !regexp.MustCompile(`(?m)^FROM --platform=\$BUILDPLATFORM golang:1\.\d+-alpine AS build$`).Match(dockerfile) {
+		t.Error("Dockerfile should build on a Go minor release, e.g. golang:1.27-alpine")
+	}
+	if strings.Contains(home, "build:") {
+		t.Error("docker-compose.yml needs a source checkout to build")
+	}
+}
+
+// The image (decision 2, step 5): FROM scratch, one static binary with the
+// time zone database built in, CA certificates, and the three directories
+// Hearthgate writes owned 65532:0 0750, so empty volumes are seeded for it.
+func TestDockerfileIsScratch(t *testing.T) {
+	data, err := os.ReadFile("../../Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := string(data)
+	froms := regexp.MustCompile(`(?m)^FROM .*$`).FindAllString(d, -1)
+	if len(froms) == 0 || froms[len(froms)-1] != "FROM scratch" {
+		t.Errorf("the final stage is %v, want FROM scratch", froms)
+	}
+	_, final, _ := strings.Cut(d, "\nFROM scratch\n")
+	for _, want := range []string{
+		"CGO_ENABLED=0", `-tags "timetzdata `, "-o /rootfs/usr/local/bin/hearthgate ./cmd/web",
+		"chown 65532:0 /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy",
+		"chmod 0750 /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy",
+		"/etc/ssl/certs/ca-certificates.crt",
+	} {
+		if !strings.Contains(d, want) {
+			t.Errorf("Dockerfile lacks %q", want)
 		}
-		if !s.ReadOnly || !slices.Equal(s.Tmpfs, tc.tmpfs) {
-			t.Errorf("%s: read_only %v, tmpfs %v; want true, %v", tc.name, s.ReadOnly, s.Tmpfs, tc.tmpfs)
+	}
+	for _, want := range []string{"USER 65532:0", `ENTRYPOINT ["hearthgate"]`, `CMD ["hearthgate", "health"]`} {
+		if !strings.Contains(final, want) {
+			t.Errorf("the final stage lacks %q", want)
 		}
+	}
+	for _, bad := range []string{"RUN ", "apk", "openssh", "ctl", "/bin/sh"} {
+		if strings.Contains(final, bad) {
+			t.Errorf("the final stage has %q: the image has no shell, ssh or ctl", bad)
+		}
+	}
+	if strings.Contains(d, "./cmd/ctl") {
+		t.Error("the image still builds ctl")
 	}
 }

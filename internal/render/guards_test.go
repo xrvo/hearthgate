@@ -1,130 +1,87 @@
 package render
 
 import (
-	"os"
-	"regexp"
+	"fmt"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-type logged struct {
-	Services map[string]struct {
-		Logging struct {
-			Driver  string            `yaml:"driver"`
-			Options map[string]string `yaml:"options"`
-		} `yaml:"logging"`
-		Command []string `yaml:"command"`
-	} `yaml:"services"`
+// Plan C decision 1: every hardening line says why, at the end of the line:
+// "hardening: …" for a power taken away, "needed: …" for one given back.
+// These keys are the hardening lines; a sysctl is a power given back.
+var hardeningKeys = map[string]string{
+	"cap_drop":     "# hardening:",
+	"security_opt": "# hardening:",
+	"read_only":    "# hardening:",
+	"pids_limit":   "# hardening:",
+	"logging":      "# hardening:",
+	"user":         "# hardening:",
+	"cap_add":      "# needed:",
+	"tmpfs":        "# needed:",
+	"sysctls.":     "# needed:", // each sysctl under sysctls:
 }
 
-func wantLogCap(t *testing.T, what string, data []byte) logged {
-	t.Helper()
-	var c logged
-	if err := yaml.Unmarshal(data, &c); err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Services) == 0 {
-		t.Fatalf("%s has no services", what)
-	}
-	for name, svc := range c.Services {
-		l := svc.Logging
-		if l.Driver != "json-file" || l.Options["max-size"] != "10m" || l.Options["max-file"] != "3" {
-			t.Errorf("%s: service %s must cap its log (json-file, max-size 10m, max-file 3), has %+v", what, name, l)
+func commentProblems(text string) []string {
+	var out []string
+	inSysctls := false
+	for i, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		key, _, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if inSysctls && indent <= 4 {
+			inSysctls = false
+		}
+		want := hardeningKeys[key]
+		switch {
+		case key == "sysctls":
+			inSysctls = true
+			continue
+		case inSysctls:
+			want = hardeningKeys["sysctls."]
+		case indent != 4:
+			continue // a service's own keys only
+		}
+		if want != "" && !strings.Contains(line, want) {
+			out = append(out, fmt.Sprintf("line %d (%s) lacks its %q comment", i+1, trimmed, want))
 		}
 	}
-	return c
+	return out
 }
 
-// A container's log grows without bound under the default driver settings; a
-// noisy or compromised one could fill the host's disk.
-func TestEveryServiceCapsItsLog(t *testing.T) {
-	home, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := wantLogCap(t, "docker-compose.yml", home)
-	for _, svc := range []string{"gateway", "caddy", "stream", "hearthgate", "ctl"} {
-		if _, ok := c.Services[svc]; !ok {
-			t.Errorf("docker-compose.yml has no %s service", svc)
+func TestHardeningLinesSayWhy(t *testing.T) {
+	for name, text := range map[string]string{"docker-compose.yml": homeComposeText(t), "edge compose": edgeComposeText(t)} {
+		for _, p := range commentProblems(text) {
+			t.Errorf("%s: %s", name, p)
+		}
+		if n := strings.Count(text, "# hardening:") + strings.Count(text, "# needed:"); n < 10 {
+			t.Errorf("%s has only %d hardening comments", name, n)
 		}
 	}
-	files, _ := mustRender(t, sample)
-	edge := wantLogCap(t, "edge compose", files[EdgeDir+"docker-compose.yml"].Content)
-	if len(edge.Services) != 2 {
-		t.Errorf("edge compose has %d services, want tunnel and proxy", len(edge.Services))
-	}
 }
 
-// guardRegexp builds, from the compose file's own start-up script, the
-// regexp the guard in the caddy or stream service holds every line of the
-// config to.
-func guardRegexp(t *testing.T, svc string) *regexp.Regexp {
-	t.Helper()
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var c logged
-	if err := yaml.Unmarshal(data, &c); err != nil {
-		t.Fatal(err)
-	}
-	script := strings.Join(c.Services[svc].Command, "\n")
-	vars := map[string]string{}
-	for _, m := range regexp.MustCompile(`\b(S|IP|HOST)='([^']*)'`).FindAllStringSubmatch(script, -1) {
-		vars[m[1]] = m[2]
-	}
-	m := regexp.MustCompile(`(?m)^OK="(.*)"$`).FindStringSubmatch(script)
-	if m == nil {
-		t.Fatalf("%s: no OK=\"...\" whitelist in its command", svc)
-	}
-	re := m[1]
-	for k, v := range vars {
-		re = strings.ReplaceAll(re, "$$"+k, v) // compose writes $$ for the shell's $
-	}
-	if strings.Contains(re, "$") {
-		t.Fatalf("%s: whitelist still has a variable after substitution: %s", svc, re)
-	}
-	return regexp.MustCompile("^(?:" + re + ")$")
-}
-
-// What the guards accept is what render emits, and nothing that gives root
-// code or file access in the container.
-func TestStreamAndCaddyGuardsAcceptRenderedConfigsOnly(t *testing.T) {
-	good := sample + "tls: {ca: letsencrypt-staging, email: me@example.com}\nmonitoring: {traffic: true}\n"
-	variants := []string{sample, good, sample + "tls: {ca: internal}\n", "edge: {address: 203.0.113.5}\npublish: {a.example.com: app:80}\n"}
-	cases := []struct {
-		svc, path string
-		bad       []string
-	}{
-		{"stream", HomeDir + "stream/nginx.conf", []string{
-			"load_module /etc/hearthgate/evil.so;", "include /etc/passwd;", "perl_modules x;", "js_import x;",
-			"lua_package_path x;", "user root;", "daemon on;", "worker_processes 1; load_module x;",
-			"listen 10.0.0.1:80; proxy_pass 1.2.3.4:5;", "ssl_certificate /data/x;", "access_log /etc/x;",
-			"error_log /etc/cron.d/x;", "pid /etc/x;", "return 200 ok;", "listen $x:80;", "}}",
-		}},
-		{"caddy", HomeDir + "caddy/Caddyfile", []string{
-			"file_server", "\tfile_server browse", "\troot * /data", "root * /data", "import /etc/x", "\timport hearthgate_log x", "exec cat /data",
-			"templates", "\"file_server\"", "admin :2019", "storage file_system /x", "tls /data/a.pem /data/a.key",
-			"\treverse_proxy unix//run/x.sock", "\treverse_proxy app:80 {", "respond \"x\"", "acme_ca https://evil.example",
-			"a.example.com { file_server }", "\toutput file /etc/cron.d/x {", "{$X}", "handle {", "\\",
-		}},
-	}
-	for _, tc := range cases {
-		re := guardRegexp(t, tc.svc)
-		for _, v := range variants {
-			files, _ := mustRender(t, v)
-			for _, l := range strings.Split(content(t, files, tc.path), "\n") {
-				if !re.MatchString(l) {
-					t.Errorf("%s guard refuses a line render emits: %q", tc.svc, l)
-				}
-			}
+// Each kind of line is checked: drop its comment, or give it the other one.
+func TestHardeningCommentCheckCatchesBreaks(t *testing.T) {
+	home := homeComposeText(t)
+	for _, tc := range []struct{ old, new string }{
+		{"cap_add: [NET_ADMIN]                      # needed: create wg0", "cap_add: [NET_ADMIN]                      # create wg0"},
+		{"cap_add: [NET_ADMIN]                      # needed:", "cap_add: [NET_ADMIN]                      # hardening:"},
+		{"user: \"65532:0\"                           # hardening:", "user: \"65532:0\"                           #"},
+		{"net.ipv4.ip_forward: \"1\"                # needed:", "net.ipv4.ip_forward: \"1\"                #"},
+		{"pids_limit: 256                           # hardening:", "pids_limit: 256"},
+		{"logging: { driver: json-file, options: { max-size: 10m, max-file: \"3\" } }   # hardening:", "logging: { driver: json-file, options: { max-size: 10m, max-file: \"3\" } }"},
+		{"tmpfs: [/tmp]                             # needed:", "tmpfs: [/tmp]"},
+		{"read_only: true                           # hardening:", "read_only: true"},
+		{"security_opt: [no-new-privileges:true]    # hardening:", "security_opt: [no-new-privileges:true]"},
+		{"cap_drop: [ALL]                           # hardening:", "cap_drop: [ALL]"},
+	} {
+		if !strings.Contains(home, tc.old) {
+			t.Fatalf("docker-compose.yml lacks %q", tc.old)
 		}
-		for _, l := range tc.bad {
-			if re.MatchString(l) {
-				t.Errorf("%s guard accepts %q", tc.svc, l)
-			}
+		if p := commentProblems(strings.Replace(home, tc.old, tc.new, 1)); len(p) != 1 {
+			t.Errorf("%q → %q: want one problem, got %v", tc.old, tc.new, p)
 		}
 	}
 }
