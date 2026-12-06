@@ -16,7 +16,7 @@
 //	web health           the healthcheck: exit 0 once caddy.json exists and
 //	                     the UI answers on 127.0.0.1:8484
 //	web reset-password   forget the password and print a fresh setup code
-//	                     (docker compose exec hearthgate web reset-password)
+//	                     (docker compose exec hearthgate hearthgate reset-password)
 package main
 
 import (
@@ -250,7 +250,7 @@ func serve(ctx context.Context, o options) int {
 	if codeText != "" {
 		printCode(o.out, codeText)
 	} else {
-		fmt.Fprintln(o.out, "Forgot the password? Run: docker compose exec hearthgate web reset-password")
+		fmt.Fprintln(o.out, "Forgot the password? Run: docker compose exec hearthgate hearthgate reset-password")
 	}
 	if o.ready != nil {
 		o.ready(ln.Addr())

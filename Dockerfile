@@ -1,6 +1,6 @@
-# The Hearthgate image: the web UI (its default) and ctl, the one-shot
-# configuration tool. The stacks
-# themselves run ready-made images named in docker-compose.yml.
+# The Hearthgate image: one static binary, `hearthgate`, which serves the web
+# UI and writes the other containers' configs. The stacks themselves run
+# ready-made images named in docker-compose.yml.
 #
 # Upstream images are pinned by version tag, never by digest, at the level
 # where upstream ships only fixes, so each build picks up their bug and
@@ -18,30 +18,29 @@ COPY internal ./internal
 ARG VERSION=dev
 # GO_TAGS is empty in every release and compose build; only the e2e image sets
 # it (tests/e2e/run.sh passes e2e), which makes the web UI's own waits shorter.
+# timetzdata builds the time zone database into the binary: the image has none.
 ARG GO_TAGS=""
 ARG TARGETOS TARGETARCH
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ctl ./cmd/ctl
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags "$GO_TAGS" -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/web ./cmd/web
+RUN mkdir -p /rootfs/usr/local/bin && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags "timetzdata $GO_TAGS" -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /rootfs/usr/local/bin/hearthgate ./cmd/web
+# The directories Hearthgate writes, owned by the user it runs as. Docker seeds
+# an empty named volume from the image's directory, owner and mode included,
+# whichever container mounts it first (plan C decision 4). /tmp is for a run
+# without the compose file's tmpfs.
+RUN mkdir -p /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy /rootfs/tmp /rootfs/etc/ssl/certs \
+ && chown 65532:0 /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy \
+ && chmod 0750 /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy \
+ && chmod 1777 /rootfs/tmp \
+ && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/
 
-# A stable Alpine branch: its patch releases arrive with each build, while
-# package versions stay within the branch.
-FROM alpine:3.24
-# ssh is how ctl reaches the edge. The version is not pinned: Alpine drops
-# superseded versions from its repository, so a pinned build would stop working.
-RUN apk add --no-cache openssh-client
-COPY --from=build /out/ctl /out/web /usr/local/bin/
-
-# ssh refuses to run as a uid with no passwd entry, and the web UI runs as the
-# uid that owns the project, whatever that is, on a read-only root filesystem.
-# So /etc/passwd and /etc/group are links into /tmp/etc, which the web UI
-# fills at start (becomeOwner) from the originals kept as *.base. Copies are
-# baked into /tmp/etc as well: the web service's tmpfs hides them, but ctl,
-# which runs as root with no tmpfs, finds them behind the links.
-RUN mkdir -p /tmp/etc \
- && cp /etc/passwd /etc/passwd.base && cp /etc/group /etc/group.base \
- && mv /etc/passwd /etc/group /tmp/etc/ \
- && ln -s /tmp/etc/passwd /etc/passwd && ln -s /tmp/etc/group /etc/group
-
-WORKDIR /work
-# The web UI by default; the compose file's ctl service sets entrypoint: [ctl].
-ENTRYPOINT ["web"]
+# No shell, package manager or ssh: Hearthgate runs no other program, and
+# debugging goes through the support bundle in the UI.
+FROM scratch
+# CA certificates for the opt-in update check. COPY --from keeps the owners
+# and modes set above.
+COPY --from=build /rootfs/ /
+ENV PATH=/usr/local/bin
+USER 65532:0
+WORKDIR /data
+EXPOSE 8484
+HEALTHCHECK --interval=10s --timeout=5s --retries=6 --start-period=10s CMD ["hearthgate", "health"]
+ENTRYPOINT ["hearthgate"]

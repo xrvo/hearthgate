@@ -11,6 +11,8 @@ services:
     security_opt: [no-new-privileges:true]    # hardening: setuid programs can't raise privileges
     read_only: true                           # hardening: the image's files can't be changed
     tmpfs: ["/run:exec", /tmp]                # needed: the image's startup runs programs from /run
+    pids_limit: 256                           # hardening: a runaway process can't exhaust the host's PIDs
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }   # hardening: at most 30 MB of log on the host's disk
     sysctls:
       net.ipv4.ip_forward: "1"                # needed: pass traffic on; the firewall allows only nginx→home and home→agents
     ports:
@@ -30,6 +32,8 @@ services:
     security_opt: [no-new-privileges:true]    # hardening: setuid programs can't raise privileges
     read_only: true                           # hardening: the image's files can't be changed
     tmpfs: [/tmp, /var/cache/nginx]           # needed: nginx's temporary files on a read-only image
+    pids_limit: 64                            # hardening: a runaway process can't exhaust the host's PIDs
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }   # hardening: at most 30 MB of log on the host's disk
     ports:
       - "80:80"
       - "443:443"

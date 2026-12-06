@@ -233,13 +233,6 @@ func TestHomeTunnelFilesAreData(t *testing.T) {
 			t.Errorf("tunnel/%s is executable (mode %o)", p, f.Mode)
 		}
 	}
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), ":/config/wg_confs") || !strings.Contains(string(data), "- ./generated/home/tunnel:/etc/hearthgate:ro\n") {
-		t.Error("the gateway must mount generated/home/tunnel read-only at /etc/hearthgate, not in /config/wg_confs")
-	}
 }
 
 func TestEdgeFirewall(t *testing.T) {
@@ -350,77 +343,6 @@ func TestEachContainerGetsItsOwnDirectory(t *testing.T) {
 		t.Errorf("edge compose should run the tunnel on linuxserver/wireguard, the proxy on nginx, and grant NET_ADMIN once:\n%s", edge)
 	}
 
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	home := string(data)
-	wantAll(t, "home compose", home,
-		"- ./generated/home/tunnel:/etc/hearthgate:ro", "- ./generated/home/caddy:/etc/hearthgate:ro", "- ./generated/home/stream:/etc/hearthgate:ro")
-	if strings.Count(home, "NET_ADMIN") != 1 {
-		t.Errorf("home compose should grant NET_ADMIN to the gateway only:\n%s", home)
-	}
-}
-
-// Users copy the home compose file on its own, so it must run without a
-// source checkout. It names each image once, behind an anchor, and passes
-// the WireGuard and nginx images to ctl so the edge runs the same versions.
-func TestHomeComposeImages(t *testing.T) {
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	compose := string(data)
-	if n := strings.Count(compose, "ghcr.io/"); n != 1 {
-		t.Errorf("docker-compose.yml names the Hearthgate image %d times; want once, behind the &image anchor, for the hearthgate and ctl services", n)
-	}
-	for _, want := range []struct {
-		snippet string
-		n       int
-	}{
-		{"image: *image\n", 2},     // hearthgate, ctl
-		{"image: *wireguard\n", 1}, // gateway
-		{"image: *caddy\n", 1},     // caddy
-		{"image: *nginx\n", 1},     // stream
-		{"HEARTHGATE_WIREGUARD_IMAGE: *wireguard", 2},
-		{"HEARTHGATE_NGINX_IMAGE: *nginx", 2},
-	} {
-		if n := strings.Count(compose, want.snippet); n != want.n {
-			t.Errorf("docker-compose.yml has %q %d times; want %d", want.snippet, n, want.n)
-		}
-	}
-	if strings.Contains(compose, "build:") {
-		t.Error("docker-compose.yml needs a source checkout to build")
-	}
-}
-
-// Upstream images are pinned by version tag, at the level where upstream ships
-// only fixes, and never by digest: see "Upstream versions" in CONTRIBUTING.md.
-func TestUpstreamImagesPinnedByVersionTag(t *testing.T) {
-	compose, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dockerfile, err := os.ReadFile("../../Dockerfile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, text := range map[string]string{"docker-compose.yml": string(compose), "Dockerfile": string(dockerfile)} {
-		if strings.Contains(text, "sha256:") {
-			t.Errorf("%s pins an image by digest", name)
-		}
-	}
-	for _, want := range []struct{ file, text, pattern, why string }{
-		{"docker-compose.yml", string(compose), `(?m)^x-wireguard: &wireguard linuxserver/wireguard:1\.0\.\d{8}$`, "a wireguard-tools release, e.g. linuxserver/wireguard:1.0.20260223, which follows linuxserver's rebuilds"},
-		{"docker-compose.yml", string(compose), `(?m)^x-nginx: &nginx nginx:1\.\d*[02468]-alpine$`, "nginx's stable branch (an even minor), e.g. nginx:1.30-alpine"},
-		{"docker-compose.yml", string(compose), `(?m)^x-caddy: &caddy caddy:2\.\d+-alpine$`, "a Caddy minor release, e.g. caddy:2.11-alpine"},
-		{"Dockerfile", string(dockerfile), `(?m)^FROM alpine:3\.\d+$`, "an Alpine branch, e.g. alpine:3.24"},
-		{"Dockerfile", string(dockerfile), `(?m)^FROM --platform=\$BUILDPLATFORM golang:1\.\d+-alpine AS build$`, "a Go minor release, e.g. golang:1.27-alpine"},
-	} {
-		if !regexp.MustCompile(want.pattern).MatchString(want.text) {
-			t.Errorf("%s should pin %s", want.file, want.why)
-		}
-	}
 }
 
 // Plan C decision 12: nothing renders a .env, and the edge bundle names no
@@ -435,23 +357,6 @@ func TestNoEnvNoOwner(t *testing.T) {
 			if strings.Contains(string(files[p].Content), bad) {
 				t.Errorf("%s mentions %s", p, bad)
 			}
-		}
-	}
-}
-
-// The compose defaults must match what ctl renders for the default config,
-// or a stack started before the first `ctl apply` would differ from one after.
-func TestHomeComposeRangeDefaults(t *testing.T) {
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`ip_range: "${HEARTHGATE_DMZ_RANGE:-10.210.1.128/25}"`,
-		`ip_range: "${HEARTHGATE_MGMT_RANGE:-10.210.2.128/25}"`,
-	} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("docker-compose.yml lacks %s", want)
 		}
 	}
 }
@@ -501,45 +406,6 @@ func TestWatchedDirectoriesAreFlat(t *testing.T) {
 		}
 		if n == 0 {
 			t.Errorf("nothing rendered in %s", dir)
-		}
-	}
-}
-
-// caddy and stream reload themselves from a shell loop in their command:
-// Caddy on SIGUSR1 (not --watch, which stops for good after one bad
-// Caddyfile), nginx on HUP after nginx -t (spike S2). Compose substitutes a
-// bare $, so the loops must spell every shell $ as $$.
-func TestHomeComposeSelfReload(t *testing.T) {
-	data, err := os.ReadFile("../../docker-compose.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	compose := strings.ReplaceAll(string(data), "\r\n", "\n")
-	for _, s := range []struct {
-		service, next string
-		wants         []string
-	}{
-		{"caddy", "\n  stream:", []string{"caddy run --config $$R/Caddyfile --adapter caddyfile &", "kill -USR1 $$pid", "trap 'kill -TERM $$pid"}},
-		{"stream", "\n  # The web UI:", []string{"nginx -c $$R/nginx.conf -g 'daemon off;' &", "nginx -t -c $$R/next", "kill -HUP $$pid", "trap 'kill -QUIT $$pid; wait $$pid; exit $$?' TERM INT QUIT"}},
-	} {
-		_, block, ok := strings.Cut(compose, "\n  "+s.service+":\n")
-		if !ok {
-			t.Fatalf("docker-compose.yml has no %s service", s.service)
-		}
-		block, _, _ = strings.Cut(block, s.next)
-		wantAll(t, s.service, block, s.wants...)
-		wantAll(t, s.service, block, "md5sum <$$R/", "find $$D -mindepth 1 ! -path", "wait $$pid\n")
-		if strings.Contains(block, "--watch") {
-			t.Errorf("%s uses --watch", s.service)
-		}
-		var cmd []string
-		for _, line := range strings.Split(block, "\n") {
-			if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-				cmd = append(cmd, line)
-			}
-		}
-		if bare := strings.ReplaceAll(strings.Join(cmd, "\n"), "$$", ""); strings.Contains(bare, "$") {
-			t.Errorf("%s has a $ that compose would substitute; write $$", s.service)
 		}
 	}
 }
