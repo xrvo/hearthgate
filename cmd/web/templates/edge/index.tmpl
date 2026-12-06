@@ -21,6 +21,7 @@ a live region. */}}
 {{- if .Err}}
 <div class="card cardp"><p>{{.Err}}</p></div>
 {{- else}}
+{{template "tunnel-status" $.Tunnel}}{{/* CR1 */}}
 {{- if and .HasStale (not .SSHOn)}}
 <p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed since you last marked it done. Copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS and run the commands below, under Edge files.</p>
 {{- end}}
