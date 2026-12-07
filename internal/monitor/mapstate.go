@@ -750,7 +750,7 @@ func (b *mapBuilder) notices() (broken, warning *MapNotice) {
 		return pi.host < pj.host
 	})
 	for _, p := range b.problems {
-		n := &MapNotice{State: p.state, Hop: p.hop, Hostname: p.host, Where: hopWhere(p.hop, p.host), Message: p.msg, Hint: p.hint}
+		n := &MapNotice{State: p.state, Hop: p.hop, Hostname: p.host, Where: hopWhere(p.hop, p.host), Message: noticeSentence(p.msg), Hint: p.hint}
 		switch {
 		case p.state == MapBad && broken == nil:
 			broken = n
@@ -781,6 +781,43 @@ func (b *mapBuilder) markFirst(m *MapState) {
 			}
 		}
 	}
+}
+
+// noticeSentence makes a check's message a sentence of its own, since the
+// notice puts it after "The tunnel is the first broken hop." (CX6): a
+// leading lower-case word is capitalised, unless it is a name such as a
+// hostname or "ssh", and a full stop ends it.
+func noticeSentence(msg string) string {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return msg
+	}
+	word, _, _ := strings.Cut(msg, " ")
+	if isPlainWord(word) && !noticeNames[word] {
+		msg = strings.ToUpper(msg[:1]) + msg[1:]
+	}
+	if !strings.HasSuffix(msg, ".") && !strings.HasSuffix(msg, "?") && !strings.HasSuffix(msg, "!") {
+		msg += "."
+	}
+	return msg
+}
+
+// noticeNames are leading words that stay lower-case.
+var noticeNames = map[string]bool{"ssh": true, "wg0": true, "nginx": true, "docker": true}
+
+// isPlainWord reports whether w is an ordinary lower-case word: ASCII
+// letters, possibly ending in "'s" or "’s", and no dot, colon or digit.
+func isPlainWord(w string) bool {
+	w = strings.TrimSuffix(strings.TrimSuffix(w, "'s"), "’s")
+	if w == "" {
+		return false
+	}
+	for _, r := range w {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 func hopWhere(h project.Hop, host string) string {

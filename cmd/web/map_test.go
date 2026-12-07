@@ -94,7 +94,7 @@ func TestMapPartialGreysStaleNumbers(t *testing.T) {
 		`<span class="val stale">38 ms round trip <span class="age stale"`,
 		`class="link s-unknown status-none"`,
 		"No recent samples",
-		"the tunnel was last probed", // CM2
+		"The tunnel was last probed", // CM2; CX6: a sentence of its own
 	} {
 		if !strings.Contains(html, w) {
 			t.Errorf("no %q in\n%s", w, html)

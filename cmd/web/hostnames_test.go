@@ -221,3 +221,26 @@ func TestHostnameRenameCarriesTheTLSOnlyChoice(t *testing.T) {
 		t.Errorf("HandshakeOnly = %q", got)
 	}
 }
+
+// CX6: at phone width the Agents and Hostnames tables stack, each cell under
+// its column's name and the buttons under the row, so nothing scrolls
+// sideways (app.css's CX6 rules).
+func TestListTablesStackAtPhoneWidth(t *testing.T) {
+	c := p3(t)
+	wantContains(t, "/hostnames", c.body("/hostnames"), `<table class="tbl stack">`,
+		`<td data-label="Hostname"><a class="mono" href="/hostname?name=photos.example.net"`,
+		`<td class="mono" data-label="Goes to">immich-server:2283</td>`, `<td class="rowacts"><div class="actions">`)
+	wantContains(t, "/agents", c.body("/agents"), `<table class="tbl stack">`,
+		`<td class="mono" data-label="Name">beszel</td>`, `data-label="Agent on the VPS"`,
+		`data-label="Hubs connect to"`, `data-label="Status"`, `<td class="rowacts"><div class="actions">`)
+	css, err := embedded.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cx6, ok := strings.Cut(string(css), "/* ---- CX6 ---- */")
+	if !ok {
+		t.Fatal("no CX6 section in app.css")
+	}
+	wantContains(t, "app.css", cx6, "@media (max-width: 600px)", ".cardp > .tbl.stack { display: block; overflow-x: visible; }",
+		".tbl.stack tbody, .tbl.stack tr, .tbl.stack td { display: block; }", "content: attr(data-label)")
+}

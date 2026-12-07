@@ -282,8 +282,16 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	}
 	r = w.save("vps", url.Values{"addr": {"not an address!"}, "wg-port": {"51820"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
-	if !strings.Contains(r.Body.String(), "is not a valid IP address or hostname") {
+	if !strings.Contains(r.Body.String(), "“not an address!” isn’t an IP address or a hostname. Enter the VPS’s public IP address") {
 		t.Errorf("config.Parse's message is lost:\n%s", r.Body)
+	}
+	if strings.Contains(r.Body.String(), "edge.address") { // CX6: the internal key stays out of sight
+		t.Errorf("the message names edge.address:\n%s", r.Body)
+	}
+	r = w.save("vps", url.Values{"addr": {"vps\x01.example.com"}, "wg-port": {"51820"}})
+	wantStatus(t, r, http.StatusUnprocessableEntity)
+	if !strings.Contains(r.Body.String(), "The VPS address can’t contain") && !strings.Contains(r.Body.String(), "The VPS address can&#39;t contain") {
+		t.Errorf("a control character's message:\n%s", r.Body)
 	}
 	r = w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"0"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)

@@ -22,20 +22,20 @@
 {{- else}}
 <section class="card cardp" aria-label="Agents">
 {{- if .Agents}}
-<table class="tbl">
+<table class="tbl stack">
 <thead><tr><th scope="col">Name</th><th scope="col">Agent on the VPS</th><th scope="col">Hubs connect to</th><th scope="col">Status</th>{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
 <tbody>
 {{- range .Agents}}
 <tr>
-<td class="mono">{{.Name}}</td>
-<td class="mono">{{.Target}}</td>
-<td>{{if .InRange}}<span class="mono">{{.Hub}}</span>{{else}}<span class="mono">{{.Port}}</span> <span class="ink2">isn't a port hubs can use: edit the agent to pick one from {{$.Data.Fixed.First}} to {{$.Data.Fixed.Last}}.</span>{{end}}</td>
-<td><span class="dot {{.Status.Dot}}" aria-hidden="true"></span> {{.Status.Text}}
+<td class="mono" data-label="Name">{{.Name}}</td>
+<td class="mono" data-label="Agent on the VPS">{{.Target}}</td>
+<td data-label="Hubs connect to">{{if .InRange}}<span class="mono">{{.Hub}}</span>{{else}}<span class="mono">{{.Port}}</span> <span class="ink2">isn't a port hubs can use: edit the agent to pick one from {{$.Data.Fixed.First}} to {{$.Data.Fixed.Last}}.</span>{{end}}</td>
+<td data-label="Status"><span class="dot {{.Status.Dot}}" aria-hidden="true"></span> {{.Status.Text}}
 {{- if .Why}}<p class="small ink2">{{.Why}}</p>{{end}}
 {{- if .Checking}}<p class="small ink2">Asking the edge why; reload in a minute.</p>{{end}}
 {{- if .Rule}}<p class="small ink2">Let the edge in on the VPS: <span class="mono">{{.Rule}}</span>, or with ufw <span class="mono">{{.UFWRule}}</span></p>{{end}}</td>
 {{- if $.Data.File.Managed}}
-<td><div class="actions">
+<td class="rowacts"><div class="actions">
 <a class="btn2" href="/agents/edit?name={{.Name}}">Edit</a>
 <form method="post" action="/agents/remove">{{template "csrf" $}}{{template "configedit-hash" $.Data.File}}<input type="hidden" name="name" value="{{.Name}}"><button class="btnq" type="submit">Remove</button></form>
 </div></td>

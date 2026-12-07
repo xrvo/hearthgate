@@ -118,7 +118,8 @@ type opRun struct {
 	Dropped int // lines dropped from the front
 	Fails   int // failed checks
 	Result  opResult
-	closed  bool // the user closed the strip
+	closed  bool   // the user closed the strip
+	done    string // spec.Done, for settleTunnelWait (CX6)
 }
 
 // opsState is the server's operations: the runner, the pending changes and
@@ -182,7 +183,7 @@ func (o *opsState) start(spec opSpec) (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now()}
+	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now(), done: spec.Done}
 	for _, st := range spec.Steps {
 		st.State, st.failed = stepWait, false
 		run.Steps = append(run.Steps, st)
@@ -377,6 +378,60 @@ func sentence(s string) string {
 		s += "."
 	}
 	return s
+}
+
+// settleTunnelWait (CX6) ends an edge install or update well after all when
+// it stopped only at "Wait for home to connect" and a probe through the
+// tunnel answered after it stopped: the edge took its files and home has
+// connected since (say, once home WireGuard was restarted), so the strip,
+// the wizard and the Dashboard stop showing "home has not connected". An
+// operation whose send failed, or a tunnel still down, changes nothing.
+func (o *opsState) settleTunnelWait(g monitor.GatewaySample) {
+	if !g.TunnelUp() {
+		return
+	}
+	o.mu.Lock()
+	run := o.cur
+	ok := run != nil && run.onlyTunnelWaitFailed() && g.At.After(run.Ended)
+	if ok {
+		run.OK = true
+		run.Title = run.done
+		run.Steps[run.step(stepWaitTunnel)].State = stepDone
+		run.Result = opResult{Text: "Home connected to the edge " + span(g.At.Sub(run.Ended)) + " after the wait ended."}
+		run.add(opLine{Step: stepWaitTunnel, Text: "Home connected to the edge after the wait ended."})
+	}
+	o.mu.Unlock()
+	if ok {
+		o.record(monitor.Event{At: o.now(), Kind: monitor.EventOperation, Operation: run.Kind, OK: true, Message: "Home connected to the edge after the wait ended"})
+		o.notify(view.TopicProgress)
+	}
+}
+
+// onlyTunnelWaitFailed reports whether r is an edge install or update that
+// ended at "Wait for home to connect" after its send was done. The caller
+// holds o.mu.
+func (r *opRun) onlyTunnelWaitFailed() bool {
+	if r.Ended.IsZero() || r.OK || (r.Kind != "edge-push" && r.Kind != "edge-update") {
+		return false
+	}
+	push, wait := r.step(stepPush), r.step(stepWaitTunnel)
+	return push >= 0 && wait >= 0 && r.Steps[push].State == stepDone && r.Steps[wait].State == stepFail
+}
+
+// runOpSettle calls settleTunnelWait after each gateway sample, until ctx
+// ends (CX6).
+func (s *server) runOpSettle(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	for c := range s.store.Watch(ctx) {
+		if !c.Has(monitor.ChangeGateway) {
+			continue
+		}
+		if g, ok := s.store.LatestGateway(); ok {
+			s.ops.settleTunnelWait(g)
+		}
+	}
 }
 
 // close hides the finished operation id from the strip.
