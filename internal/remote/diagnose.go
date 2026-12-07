@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,11 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
+// maxLineBytes caps what lineWriter buffers without seeing a newline, so a
+// newline-free stream from a compromised VPS cannot grow memory unboundedly
+// (SR1).
+const maxLineBytes = 16 << 10
+
 // lineWriter hands what is written to it to fn one line at a time, cleaned.
 type lineWriter struct {
 	fn  func(string)
@@ -21,15 +27,34 @@ type lineWriter struct {
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexByte(w.buf, '\n')
-		if i < 0 {
-			return len(p), nil
+	total := len(p)
+	for len(p) > 0 {
+		room := maxLineBytes - len(w.buf)
+		if room <= 0 {
+			w.fn(Clean(string(w.buf)))
+			w.buf = w.buf[:0]
+			room = maxLineBytes
 		}
-		w.fn(Clean(string(w.buf[:i])))
-		w.buf = w.buf[i+1:]
+		chunk := p
+		if len(chunk) > room {
+			chunk = p[:room]
+		}
+		w.buf = append(w.buf, chunk...)
+		p = p[len(chunk):]
+		for {
+			i := bytes.IndexByte(w.buf, '\n')
+			if i < 0 {
+				break
+			}
+			w.fn(Clean(string(w.buf[:i])))
+			w.buf = w.buf[i+1:]
+		}
+		if len(w.buf) >= maxLineBytes {
+			w.fn(Clean(string(w.buf)))
+			w.buf = w.buf[:0]
+		}
 	}
+	return total, nil
 }
 
 // Flush hands over a last line that had no newline.
@@ -100,7 +125,7 @@ func classifyConn(err error) problem {
 		return problemHostKeyUnknown
 	case errors.As(err, &keyErr):
 		return problemHostKeyChanged
-	case errors.Is(err, errHandshakeTimeout):
+	case errors.Is(err, errHandshakeTimeout), errors.Is(err, errSessionTimeout):
 		return problemNoAnswer
 	case errors.As(err, &dnsErr):
 		return problemUnresolved
@@ -121,8 +146,16 @@ func classifyConn(err error) problem {
 }
 
 // connError explains a failed connection, wrapping a sentinel where callers
-// need one. l is what the login offered, or nil.
-func (c *Client) connError(err error, l *login) error {
+// need one. l is what the login offered, or nil. A cancelled or expired
+// caller context is returned verbatim rather than unwrapped into a generic
+// timeout message (SR1).
+func (c *Client) connError(ctx context.Context, err error, l *login) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == context.Canceled || err == context.DeadlineExceeded {
+		return err
+	}
 	if l != nil {
 		c.auth = l.auth
 	}
@@ -242,17 +275,9 @@ func (c *Client) explain(p problem, output string) string {
 		line("This is expected after the VPS address or the SSH port changed.")
 
 	case problemHostKeyChanged:
-		if c.HostKeys == HostKeysStrict {
-			line("%s presented a different host key from the one Hearthgate trusts. Nothing was sent.", c.host())
-			line("  - If you reinstalled or replaced the VPS, this is expected: on the Edge page, turn SSH access")
-			line("    off and set it up again. The connection test shows the new key for you to compare and trust.")
-			line("  - If you did not, something may be intercepting the connection. Find out before continuing.")
-			break
-		}
-		line("%s presented a different host key from the one saved on the first connection.", c.host())
-		line("Hearthgate stopped before sending anything.")
-		line("  - If you reinstalled or replaced the VPS, this is expected: delete %s and connect", c.KnownHosts)
-		line("    again. Hearthgate will show the new key's fingerprint.")
+		line("%s presented a different host key from the one Hearthgate trusts. Nothing was sent.", c.host())
+		line("  - If you reinstalled or replaced the VPS, this is expected: on the Edge page, turn SSH access")
+		line("    off and set it up again. The connection test shows the new key for you to compare and trust.")
 		line("  - If you did not, something may be intercepting the connection. Find out before continuing.")
 
 	case problemNoDocker:

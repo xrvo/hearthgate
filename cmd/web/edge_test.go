@@ -467,8 +467,8 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 	// With the key pinned, the test signs in, strictly, with Hearthgate's
 	// key and known_hosts from its data folder.
 	e.preflight = func(c *remote.Client) []project.Finding {
-		if c.KnownHosts != e.s.knownHostsPath() || c.HostKeys != remote.HostKeysStrict {
-			t.Errorf("the test's client: %q %v", c.KnownHosts, c.HostKeys)
+		if c.KnownHosts != e.s.knownHostsPath() {
+			t.Errorf("the test's client: %q", c.KnownHosts)
 		}
 		if c.KeyDir != e.s.state.Name() || c.Target != edgeTestTarget || c.Port != 22 {
 			t.Errorf("client %q %q %d", c.KeyDir, c.Target, c.Port)

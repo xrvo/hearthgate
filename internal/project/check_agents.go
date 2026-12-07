@@ -199,7 +199,9 @@ func ParseAgentCheck(out string, agents []config.EdgeAgent) []AgentCheckResult {
 }
 
 // CheckAgentsOnEdge runs the check for cfg's agents on the edge. Without SSH
-// nothing runs.
+// nothing runs. It always bounds the call with AgentCheckTimeout and, for a
+// *remote.Client, caps output at AgentCheckMaxOutput so callers such as
+// PreflightAgents cannot run uncapped (SR1).
 func CheckAgentsOnEdge(ctx context.Context, c CheckRemote, cfg *config.Config) ([]AgentCheckResult, error) {
 	if cfg.SSH == "" {
 		return nil, errEdgeNoSSH
@@ -208,6 +210,13 @@ func CheckAgentsOnEdge(ctx context.Context, c CheckRemote, cfg *config.Config) (
 	args, err := AgentCheckArgs(agents)
 	if err != nil {
 		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, AgentCheckTimeout)
+	defer cancel()
+	if rc, ok := c.(*remote.Client); ok && (rc.MaxOutput <= 0 || rc.MaxOutput > AgentCheckMaxOutput) {
+		limited := *rc
+		limited.MaxOutput = AgentCheckMaxOutput
+		c = &limited
 	}
 	out, err := c.Compose(ctx, args)
 	if err != nil {

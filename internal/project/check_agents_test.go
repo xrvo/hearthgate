@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
 
@@ -218,5 +219,37 @@ func TestAgentCheckBatches(t *testing.T) {
 	args, err := AgentCheckArgs(agents)
 	if err != nil || strings.Count(args, " & wait; c ") != 2 || !strings.HasSuffix(args, "& wait'") || strings.Count(args, " & ") != 25 {
 		t.Errorf("args (%v): %s", err, args)
+	}
+}
+
+// SR1: CheckAgentsOnEdge caps output at AgentCheckMaxOutput even when the
+// caller (such as PreflightAgents) passed a *remote.Client with MaxOutput 0,
+// without mutating the caller's Client.
+func TestCheckAgentsOnEdgeCapsMaxOutput(t *testing.T) {
+	keys := t.TempDir()
+	known := filepath.Join(keys, "known_hosts")
+	remotetest.WriteClientKey(t, keys)
+	srv := remotetest.New(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
+		chunk := strings.Repeat("A", 16<<10)
+		for range 16 {
+			if _, err := io.WriteString(stdout, chunk); err != nil {
+				return 1
+			}
+		}
+		return 0
+	}, remotetest.Options{})
+	srv.WriteKnownHosts(t, known, nil)
+	cfg := parse(t, agentsConfig)
+	cfg.SSH, cfg.SSHPort, cfg.EdgeDir = srv.Target("me"), srv.Port, "hearthgate-edge"
+	c := (&Project{Dir: t.TempDir()}).Client(cfg, KeySource{KeyDir: keys, KnownHosts: known}, nil)
+	t.Cleanup(c.Disconnect)
+	if c.MaxOutput != 0 {
+		t.Fatalf("expected default MaxOutput 0, got %d", c.MaxOutput)
+	}
+	if _, err := CheckAgentsOnEdge(context.Background(), c, cfg); !errors.Is(err, remote.ErrTooMuchOutput) {
+		t.Fatalf("err = %v, want ErrTooMuchOutput", err)
+	}
+	if c.MaxOutput != 0 {
+		t.Errorf("caller's MaxOutput mutated to %d", c.MaxOutput)
 	}
 }

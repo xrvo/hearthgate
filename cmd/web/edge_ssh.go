@@ -26,7 +26,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -172,9 +174,26 @@ func pinnedFPs(known []byte, host string, port int) []string {
 	return fps
 }
 
+// normalizeKnownHostName normalizes one host entry from known_hosts so
+// pinHostKey matches [host]:22 and non-canonical IPv6 literals identically
+// to remote.KnownHostsName (SR1).
+func normalizeKnownHostName(h string) string {
+	if host, portStr, err := net.SplitHostPort(h); err == nil {
+		if p, err := strconv.Atoi(portStr); err == nil && p >= 1 && p <= 65535 {
+			return remote.KnownHostsName(host, p)
+		}
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Unmap().String()
+	}
+	return h
+}
+
 // pinHostKey makes key the one key known_hosts pins for host and port: the
-// lines that named that address go, and the new line is added. The file is
-// replaced whole, which also ends a shared connection made from the old one.
+// entries naming that address go (keeping any other hosts co-listed on a
+// comma-separated line, plus comments and @marker lines; SR1), and the new
+// line is added. The file is replaced whole, which also ends a shared
+// connection made from the old one.
 func (s *server) pinHostKey(host string, port int, key ssh.PublicKey) error {
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
@@ -185,16 +204,35 @@ func (s *server) pinHostKey(host string, port int, key ssh.PublicKey) error {
 	name := remote.KnownHostsName(host, port)
 	var out bytes.Buffer
 	for _, line := range strings.Split(string(old), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "@") {
+			out.WriteString(line + "\n")
+			continue
+		}
 		f := strings.Fields(line)
 		if len(f) == 0 {
 			continue
 		}
-		drop := false
-		for _, h := range strings.Split(f[0], ",") {
-			drop = drop || h == name
+		hosts := strings.Split(f[0], ",")
+		var kept []string
+		for _, h := range hosts {
+			if !strings.EqualFold(normalizeKnownHostName(h), name) {
+				kept = append(kept, h)
+			}
 		}
-		if !drop {
+		switch len(kept) {
+		case 0:
+			continue
+		case len(hosts):
 			out.WriteString(line + "\n")
+		default:
+			// Strip only the matching host from a multi-host line so
+			// co-listed hosts stay pinned.
+			idx := strings.Index(line, f[0])
+			out.WriteString(line[:idx] + strings.Join(kept, ",") + line[idx+len(f[0]):] + "\n")
 		}
 	}
 	out.WriteString(remote.HostKeyLine(host, port, key) + "\n")
@@ -330,14 +368,17 @@ func (s *server) candidate(user, host string, port int) (*config.Config, error) 
 }
 
 // formPort reads an SSH port field: "" is 0 (keep edge.ssh_port), anything
-// else must be a number; config.Parse checks its range.
+// else must be a valid port in 1..65535 (SR1).
 func formPort(v string) (int, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return 0, true
 	}
 	n, err := strconv.Atoi(v)
-	return n, err == nil && n > 0
+	if err != nil || n < 1 || n > 65535 {
+		return 0, false
+	}
+	return n, true
 }
 
 // ---------------------------------------------------------------------------
@@ -522,9 +563,13 @@ var errStaleTest = errors.New("the host key shown is not that of the current tes
 // trustTest pins the host key the last test showed and marks the test
 // trusted; the next test signs in with it. A second click on the same form
 // does nothing. The wizard's install step shares it with sshTrust.
+// SR1: holds es.mu across pinHostKey (lock order: es.mu -> knownHostsMu) so
+// a concurrently cancelled or replaced test can never pin its key.
 func (s *server) trustTest(token string) error {
 	es := s.edge()
-	t := es.getTest()
+	es.mu.Lock()
+	defer es.mu.Unlock()
+	t := es.test
 	if t == nil || !t.Done || (t.newKey == nil && !t.JustTrusted) {
 		return errNoPassedTest
 	}
@@ -537,15 +582,11 @@ func (s *server) trustTest(token string) error {
 	if err := s.pinHostKey(hostOf(t.Target), t.Port, t.newKey); err != nil {
 		return err
 	}
-	es.mu.Lock()
-	if es.test == t {
-		trusted := *t
-		trusted.Trusted, trusted.JustTrusted = true, true
-		trusted.KnownFPs = t.NewFPs
-		trusted.NewFPs, trusted.KeygenCmd, trusted.newKey = nil, "", nil
-		es.test = &trusted
-	}
-	es.mu.Unlock()
+	trusted := *t
+	trusted.Trusted, trusted.JustTrusted = true, true
+	trusted.KnownFPs = t.NewFPs
+	trusted.NewFPs, trusted.KeygenCmd, trusted.newKey = nil, "", nil
+	es.test = &trusted
 	return nil
 }
 
@@ -633,7 +674,10 @@ func (s *server) setupView(cfg *config.Config, q url.Values) *setupView {
 	}
 	v.Key = k
 	user, host := strings.TrimSpace(q.Get("user")), strings.TrimSpace(q.Get("host"))
-	port, _ := formPort(q.Get("port"))
+	port, ok := formPort(q.Get("port"))
+	if !ok {
+		port = 0
+	}
 	if t != nil {
 		tu, th, _ := strings.Cut(t.Target, "@")
 		if user == "" {

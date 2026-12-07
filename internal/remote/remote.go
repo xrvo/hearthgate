@@ -11,29 +11,26 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/xrvo/hearthgate/internal/config"
 )
 
-// HostKeyPolicy is what the client does with a host whose key is not pinned
-// in KnownHosts. A key that differs from a pinned one is always refused.
-type HostKeyPolicy int
+// DefaultMaxOutput caps standard output and standard error on every command
+// when Client.MaxOutput is zero, so a compromised VPS cannot exhaust memory.
+const DefaultMaxOutput = 4 << 20
 
-const (
-	// HostKeysStrict refuses any host without a pinned key. It is the zero
-	// value: the web UI pins a key only after the user compared it
-	// (CaptureHostKey, then HostKeyLine).
-	HostKeysStrict HostKeyPolicy = iota
-	// HostKeysAcceptNew pins a new host key on first use and announces its
-	// fingerprint (StrictHostKeyChecking=accept-new), as ctl does.
-	HostKeysAcceptNew
-)
+// maxClassifyOutput bounds the tail kept for error classification on
+// streaming commands (RunStream, ComposeStream) and on standard error.
+const maxClassifyOutput = 64 << 10
 
 // Client runs commands on the edge server. It describes the login; the
 // connection itself is shared by every Client for the same user, host and
-// port (conn.go), and Close leaves it open.
+// port (conn.go), and Close leaves it open. Host keys are always verified
+// strictly against KnownHosts (SR1: no accept-new mode).
 type Client struct {
 	Target     string // user@host, already validated by the config package
 	Port       int
@@ -43,12 +40,9 @@ type Client struct {
 	KeyDirName string    // what to call KeyDir in messages
 	Stderr     io.Writer // receives the edge's standard error and notices; nil drops them
 
-	// HostKeys says what to do with a host that has no pinned key.
-	HostKeys HostKeyPolicy
-
-	// MaxOutput, when positive, is the most bytes a command may print on
-	// each of standard output and standard error; past it the command is
-	// ended and fails with ErrTooMuchOutput.
+	// MaxOutput caps the bytes a command may print on each of standard output
+	// and standard error; past it the command is ended and fails with
+	// ErrTooMuchOutput. Zero uses DefaultMaxOutput.
 	MaxOutput int
 
 	auth *authState // what the last login offered, for explainAuth
@@ -125,6 +119,41 @@ func (c *Client) RunStream(ctx context.Context, script string, stdin io.Reader, 
 	return err
 }
 
+// errSessionTimeout: the VPS answered keepalives but never answered a
+// session channel open in time (SR1).
+var errSessionTimeout = errors.New("no SSH session answer in time")
+
+// openSession opens an SSH session on cl, bounded by ctx and timing.connect.
+// If the VPS stalls the channel open, cl is dropped so NewSession unblocks
+// instead of deadlocking callers holding OpLock (SR1).
+func (c *Client) openSession(ctx context.Context, cl *ssh.Client) (*ssh.Session, error) {
+	sctx, cancel := context.WithTimeout(ctx, timing.connect)
+	defer cancel()
+	type result struct {
+		sess *ssh.Session
+		err  error
+	}
+	res := make(chan result, 1)
+	go func() {
+		s, err := cl.NewSession()
+		res <- result{s, err}
+	}()
+	select {
+	case r := <-res:
+		return r.sess, r.err
+	case <-sctx.Done():
+		conns.entry(c.poolKey()).drop(cl)
+		r := <-res
+		if r.sess != nil {
+			r.sess.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errSessionTimeout
+	}
+}
+
 // run is Run, also handing each line of standard output to live as it
 // arrives.
 func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live func(string)) ([]byte, error) {
@@ -133,45 +162,70 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	}
 	l := c.readLogin()
 	c.auth = l.auth
+	if l.knownErr != nil {
+		return nil, fmt.Errorf("reading %s: %w", c.KnownHosts, l.knownErr)
+	}
 	cl, release, err := c.acquire(ctx, l)
 	if err != nil {
-		return nil, c.connError(err, l)
+		return nil, c.connError(ctx, err, l)
 	}
-	sess, err := cl.NewSession()
+	sess, err := c.openSession(ctx, cl)
 	if err != nil {
+		release()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, errSessionTimeout) {
+			return nil, c.connError(ctx, err, l)
+		}
 		// The shared connection died since its last use: log in again,
 		// once.
-		release()
 		conns.entry(c.poolKey()).drop(cl)
 		if cl, release, err = c.acquire(ctx, l); err != nil {
-			return nil, c.connError(err, l)
+			return nil, c.connError(ctx, err, l)
 		}
-		if sess, err = cl.NewSession(); err != nil {
+		if sess, err = c.openSession(ctx, cl); err != nil {
 			release()
-			return nil, c.connError(err, l)
+			return nil, c.connError(ctx, err, l)
 		}
 	}
 	defer release()
 	defer sess.Close()
 
-	var out, errBuf bytes.Buffer
-	var stdout io.Writer = &out
+	// SR1: serialize callbacks from stdout and stderr goroutines so callers
+	// (project.Progress) never run concurrently, keep streaming memory
+	// bounded with a tail buffer, and always enforce an output cap.
+	var cbMu sync.Mutex
+	var outBuf bytes.Buffer
+	var outTail *tailBuffer
+	var stdout io.Writer = &outBuf
 	var stream *lineWriter
 	if live != nil {
-		stream = &lineWriter{fn: live}
-		stdout = io.MultiWriter(&out, stream)
+		outTail = &tailBuffer{max: maxClassifyOutput}
+		stream = &lineWriter{fn: func(line string) {
+			cbMu.Lock()
+			defer cbMu.Unlock()
+			live(line)
+		}}
+		stdout = io.MultiWriter(outTail, stream)
 	}
-	// The edge's standard error is shown as it comes, and kept to explain
-	// a failure.
-	shown := &lineWriter{fn: func(line string) { fmt.Fprintln(c.stderr(), line) }}
-	var stderr io.Writer = io.MultiWriter(shown, &errBuf)
-	var capOut, capErr *capWriter
-	if c.MaxOutput > 0 {
-		end := func() { sess.Close() }
-		capOut = &capWriter{w: stdout, max: c.MaxOutput, over: end}
-		capErr = &capWriter{w: stderr, max: c.MaxOutput, over: end}
-		stdout, stderr = capOut, capErr
+	// The edge's standard error is shown as it comes, and a bounded tail is
+	// kept to explain a failure.
+	errBuf := &tailBuffer{max: maxClassifyOutput}
+	shown := &lineWriter{fn: func(line string) {
+		cbMu.Lock()
+		defer cbMu.Unlock()
+		fmt.Fprintln(c.stderr(), line)
+	}}
+	var stderr io.Writer = io.MultiWriter(shown, errBuf)
+	maxOut := c.MaxOutput
+	if maxOut <= 0 {
+		maxOut = DefaultMaxOutput
 	}
+	end := func() { sess.Close() }
+	capOut := &capWriter{w: stdout, max: maxOut, over: end}
+	capErr := &capWriter{w: stderr, max: maxOut, over: end}
+	stdout, stderr = capOut, capErr
 	sess.Stdout, sess.Stderr = stdout, stderr
 	if stdin != nil {
 		sess.Stdin = stdin
@@ -193,26 +247,30 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 		stream.Flush()
 	}
 
-	if capOut != nil && (capOut.exceeded || capErr.exceeded) && ctx.Err() == nil {
+	if (capOut.exceeded.Load() || capErr.exceeded.Load()) && ctx.Err() == nil {
 		return nil, fmt.Errorf("ssh %s: %w", c.Target, ErrTooMuchOutput)
 	}
 	if runErr == nil {
-		return out.Bytes(), nil
+		return outBuf.Bytes(), nil
 	}
 	if ctx.Err() != nil {
-		return out.Bytes(), ctx.Err()
+		return outBuf.Bytes(), ctx.Err()
 	}
 	var exit *ssh.ExitError
 	if !errors.As(runErr, &exit) {
 		// No exit status: the connection dropped under the command.
 		conns.entry(c.poolKey()).drop(cl)
-		return out.Bytes(), c.explainErr(problemDropped, "")
+		return outBuf.Bytes(), c.explainErr(problemDropped, "")
 	}
-	output := errBuf.String() + out.String()
+	outText := outBuf.String()
+	if outTail != nil {
+		outText = outTail.String()
+	}
+	output := errBuf.String() + outText
 	if err := c.explainErr(classify(output), output); err != nil {
-		return out.Bytes(), err
+		return outBuf.Bytes(), err
 	}
-	return out.Bytes(), fmt.Errorf("ssh %s: the command on the edge failed (exit status %d)", c.Target, exit.ExitStatus())
+	return outBuf.Bytes(), fmt.Errorf("ssh %s: the command on the edge failed (exit status %d)", c.Target, exit.ExitStatus())
 }
 
 // stderr is Stderr, or a writer that drops everything when it is nil: no
@@ -264,19 +322,40 @@ type capWriter struct {
 	n        int
 	max      int
 	over     func()
-	exceeded bool
+	exceeded atomic.Bool
 }
 
 func (w *capWriter) Write(p []byte) (int, error) {
-	if w.exceeded || w.n+len(p) > w.max {
-		if !w.exceeded {
-			w.exceeded = true
-			if w.over != nil {
-				w.over()
-			}
+	if w.exceeded.Load() || w.n+len(p) > w.max {
+		if w.exceeded.CompareAndSwap(false, true) && w.over != nil {
+			w.over()
 		}
 		return 0, ErrTooMuchOutput
 	}
 	w.n += len(p)
 	return w.w.Write(p)
 }
+
+// tailBuffer keeps at most the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	if t.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= t.max {
+		t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
+		return len(p), nil
+	}
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		copy(t.buf, t.buf[over:])
+		t.buf = t.buf[:t.max]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.buf) }

@@ -97,6 +97,32 @@ func TestLineWriter(t *testing.T) {
 	}
 }
 
+// SR1: a newline-free stream is split at maxLineBytes so lineWriter never
+// buffers unboundedly.
+func TestLineWriterCapsNewlineFreeFlood(t *testing.T) {
+	var got []string
+	w := &lineWriter{fn: func(l string) { got = append(got, l) }}
+	payload := strings.Repeat("x", maxLineBytes*3+17)
+	if n, err := w.Write([]byte(payload)); err != nil || n != len(payload) {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	if len(w.buf) > maxLineBytes {
+		t.Fatalf("buf grew to %d > %d", len(w.buf), maxLineBytes)
+	}
+	w.Flush()
+	if len(got) != 4 {
+		t.Fatalf("got %d chunks, want 4", len(got))
+	}
+	for i, chunk := range got {
+		if len(chunk) > maxLineBytes {
+			t.Errorf("chunk %d length %d > %d", i, len(chunk), maxLineBytes)
+		}
+	}
+	if strings.Join(got, "") != payload {
+		t.Error("reassembled content differs")
+	}
+}
+
 // A directory or target outside the grammar never reaches a command.
 func TestHostileClientRefused(t *testing.T) {
 	ctx := context.Background()
@@ -184,8 +210,6 @@ func TestExplainOtherProblems(t *testing.T) {
 	for p, wants := range cases {
 		wantAll(t, c.explain(p, ""), wants...)
 	}
-	c.HostKeys = HostKeysAcceptNew
-	wantAll(t, c.explain(problemHostKeyChanged, ""), "delete /data/known_hosts")
 	wantAll(t, c.explain(problemPortInUse, "Bind for 0.0.0.0:443 failed: port is already allocated"), "port 443 is already in use", "grep ':443 '")
 	wantAll(t, c.explain(problemPortInUse, "address already in use"), "a port it needs is already in use")
 	if msg := c.explain(problemUnknown, ""); msg != "" {
