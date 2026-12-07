@@ -159,3 +159,90 @@ func TestResolvedEdge(t *testing.T) {
 		}
 	}
 }
+
+// SR3: ValidEndpointIP refuses IPv4-mapped IPv6, link-local, 0.0.0.0/8,
+// broadcast and Hearthgate's internal subnets/addresses while accepting
+// public IPs and unallocated RFC 1918 addresses outside Hearthgate's ranges.
+func TestValidEndpointIP(t *testing.T) {
+	for _, bad := range []string{
+		"0.0.0.0",
+		"0.0.0.1",
+		"0.1.2.3",
+		"127.0.0.1",
+		"169.254.169.254",
+		"224.0.0.1",
+		"255.255.255.255",
+		"::",
+		"::1",
+		"fe80::1",
+		"fe80::1%eth0",
+		"ff02::1",
+		"::ffff:127.0.0.1",
+		"::ffff:0.0.0.0",
+		"::ffff:169.254.169.254",
+		"::ffff:203.0.113.9",
+		TunnelEdgeIP,
+		TunnelHomeIP,
+		"10.210.1.1",
+		DMZHomeIP,
+		DMZCaddyIP,
+		"10.210.1.130",
+		"10.210.2.1",
+		MgmtHomeIP,
+		"10.210.2.128",
+		"10.210.2.130",
+		EdgeHostIP,
+		EdgeWireGuardIP,
+		EdgeNginxIP,
+		"10.211.0.130",
+	} {
+		ip := netip.MustParseAddr(bad)
+		if ValidEndpointIP(ip) {
+			t.Errorf("ValidEndpointIP(%s) = true, want false", bad)
+		}
+	}
+	if ValidEndpointIP(netip.Addr{}) {
+		t.Error("ValidEndpointIP(zero) = true, want false")
+	}
+	for _, ok := range []string{
+		"203.0.113.7",
+		"198.51.100.1",
+		"2001:db8::7",
+		"10.210.2.60", // e2e stand-in VPS outside MgmtRange
+	} {
+		ip := netip.MustParseAddr(ok)
+		if !ValidEndpointIP(ip) {
+			t.Errorf("ValidEndpointIP(%s) = false, want true", ok)
+		}
+	}
+}
+
+// SR3: publish targets refuse IP literals, FQDNs, integer IPs and Hearthgate's
+// own service names in both ParseSettings and Parse.
+func TestPublishRefusesIPFQDNAndReservedTargets(t *testing.T) {
+	const base = "edge:\n  address: 203.0.113.7\npublish:\n  a.example.com: "
+	for _, bad := range []string{
+		"169.254.169.254:80",
+		"127.0.0.1:8484",
+		"10.210.1.1:8484",
+		"metadata.google.internal:80",
+		"host.docker.internal:8484",
+		"2130706433:80",
+		"0x7f000001:80",
+		"localhost:80",
+		"caddy:443",
+		"wireguard:51820",
+		"nginx:443",
+		"hearthgate:8484",
+		"hearthgate-caddy-1:443",
+		"hearthgate-edge-nginx-1:443",
+	} {
+		doc := []byte(base + bad + "\n")
+		if _, err := ParseSettings(doc); err == nil {
+			t.Errorf("ParseSettings accepted publish target %s", bad)
+		}
+		if _, err := Parse(doc); err == nil {
+			t.Errorf("Parse accepted publish target %s", bad)
+		}
+	}
+}

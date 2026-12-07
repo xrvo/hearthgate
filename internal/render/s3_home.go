@@ -122,21 +122,27 @@ func homeRules() homeRulesData {
 // checkHomePostUp is a last guard on the rendered wg0.conf: one PostUp line,
 // exactly HomePostUp, and no other hook wg-quick would run.
 func checkHomePostUp(conf []byte) error {
+	return checkWireGuardPostUp("render home tunnel", HomePostUp, conf)
+}
+
+// checkWireGuardPostUp verifies that a rendered wg0.conf contains exactly
+// one PostUp line equal to wantPostUp and no other wg-quick hook (SR3).
+func checkWireGuardPostUp(who, wantPostUp string, conf []byte) error {
 	n := 0
 	for _, line := range strings.Split(string(conf), "\n") {
 		key, _, _ := strings.Cut(line, "=")
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "postup":
 			n++
-			if line != "PostUp = "+HomePostUp {
-				return fmt.Errorf("render home tunnel: unexpected PostUp line %q", line)
+			if line != "PostUp = "+wantPostUp {
+				return fmt.Errorf("%s: unexpected PostUp line %q", who, line)
 			}
 		case "preup", "predown", "postdown", "saveconfig":
-			return fmt.Errorf("render home tunnel: unexpected line %q", line)
+			return fmt.Errorf("%s: unexpected line %q", who, line)
 		}
 	}
 	if n != 1 {
-		return fmt.Errorf("render home tunnel: %d PostUp lines, want 1", n)
+		return fmt.Errorf("%s: %d PostUp lines, want 1", who, n)
 	}
 	return nil
 }

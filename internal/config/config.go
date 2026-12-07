@@ -152,7 +152,7 @@ func (a *rawAgent) UnmarshalYAML(n *yaml.Node) error {
 var (
 	reHostname  = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	reAddress   = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$`)
-	reContainer = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
+	reContainer = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 	reAgentName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 	reSSHUser   = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,31}$`)
 	reDir       = regexp.MustCompile(`^[a-zA-Z0-9_/.-]+$`)
@@ -334,10 +334,63 @@ func validAddress(s string) bool {
 	return reAddress.MatchString(s) && !strings.Contains(s, "..")
 }
 
+// ValidTargetHost reports whether host is a valid single-label Docker
+// container/service name (or HostTarget for agents). SR3: dots are refused
+// so IPv4 literals and external/metadata FQDNs cannot reach Caddy or edge
+// nginx; integer/hex/octal IPv4 encodings and Hearthgate's own service names
+// are refused too.
+func ValidTargetHost(host string) bool {
+	if !reContainer.MatchString(host) {
+		return false
+	}
+	if isNumericHost(host) || isReservedTargetHost(host) {
+		return false
+	}
+	return true
+}
+
+func isNumericHost(host string) bool {
+	if _, err := strconv.ParseUint(host, 0, 64); err == nil {
+		return true
+	}
+	allDigits := true
+	for i := 0; i < len(host); i++ {
+		if host[i] < '0' || host[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return allDigits
+}
+
+var reservedTargetPrefixes = []string{
+	"hearthgate-wireguard", "hearthgate_wireguard",
+	"hearthgate-caddy", "hearthgate_caddy",
+	"hearthgate-hearthgate", "hearthgate_hearthgate",
+	"hearthgate-edge", "hearthgate_edge",
+}
+
+func isReservedTargetHost(host string) bool {
+	lower := strings.ToLower(host)
+	switch lower {
+	case "localhost", "gateway", "wireguard", "caddy", "nginx", "hearthgate":
+		return true
+	}
+	for _, p := range reservedTargetPrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseTarget(s string) (Target, error) {
 	host, portStr, ok := strings.Cut(s, ":")
-	if !ok || !reContainer.MatchString(host) {
-		return Target{}, fmt.Errorf("%q must look like container:port", s)
+	if !ok || !reContainer.MatchString(host) || isNumericHost(host) {
+		return Target{}, fmt.Errorf("%q must look like container:port (a single container name, not an IP address or domain)", s)
+	}
+	if isReservedTargetHost(host) {
+		return Target{}, fmt.Errorf("%q targets a reserved Hearthgate service name (must look like container:port)", s)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || !validPort(port) {

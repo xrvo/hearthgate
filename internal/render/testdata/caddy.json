@@ -9,6 +9,8 @@
           "listen": [
             ":443"
           ],
+          "read_header_timeout": 10000000000,
+          "idle_timeout": 120000000000,
           "listener_wrappers": [
             {
               "wrapper": "proxy_protocol",
@@ -69,6 +71,8 @@
           "listen": [
             ":80"
           ],
+          "read_header_timeout": 10000000000,
+          "idle_timeout": 120000000000,
           "listener_wrappers": [
             {
               "wrapper": "proxy_protocol",
