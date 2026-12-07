@@ -139,9 +139,10 @@ type opsState struct {
 	// replace them.
 	apply applySteps
 
-	mu  sync.Mutex
-	cur *opRun
-	wg  sync.WaitGroup // running operations, for tests
+	mu   sync.Mutex
+	cur  *opRun
+	busy bool           // SR2: a synchronous exclusive operation (restore) is running
+	wg   sync.WaitGroup // running operations, for tests
 }
 
 func newOpsState(s *server) *opsState {
@@ -171,7 +172,32 @@ func newOpsState(s *server) *opsState {
 func (o *opsState) running() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.cur != nil && o.cur.Ended.IsZero()
+	return o.busy || (o.cur != nil && o.cur.Ended.IsZero())
+}
+
+// beginExclusive reserves the operation runner and OpLock for a synchronous
+// operation (backup restore; SR2), refusing while another operation or
+// restore is running so neither Apply nor a second restore can race with it.
+func (o *opsState) beginExclusive(ctx context.Context) (func(), error) {
+	o.mu.Lock()
+	if o.busy || (o.cur != nil && o.cur.Ended.IsZero()) {
+		o.mu.Unlock()
+		return nil, errBusy
+	}
+	o.busy = true
+	o.mu.Unlock()
+	if err := o.lock.Lock(ctx); err != nil {
+		o.mu.Lock()
+		o.busy = false
+		o.mu.Unlock()
+		return nil, err
+	}
+	return func() {
+		o.lock.Unlock()
+		o.mu.Lock()
+		o.busy = false
+		o.mu.Unlock()
+	}, nil
 }
 
 // start runs spec in the background and returns its id, or errBusy while
@@ -189,7 +215,7 @@ func (o *opsState) start(spec opSpec) (string, error) {
 		run.Steps = append(run.Steps, st)
 	}
 	o.mu.Lock()
-	if o.cur != nil && o.cur.Ended.IsZero() {
+	if o.busy || (o.cur != nil && o.cur.Ended.IsZero()) {
 		o.mu.Unlock()
 		return "", errBusy
 	}

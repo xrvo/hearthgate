@@ -2,6 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/pem"
+	"errors"
 	"io/fs"
 	"log"
 	"mime/multipart"
@@ -12,6 +17,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/xrvo/hearthgate/internal/backup"
 	"github.com/xrvo/hearthgate/internal/project"
@@ -339,5 +347,125 @@ func TestCheckRestoreReadsTheStoredDocument(t *testing.T) {
 	}
 	if s := rs.parsed; s.Edge.SSH == nil || s.Edge.SSH.User != "hearthgate" || len(s.Agents) != 1 || s.Agents[0].Port != 45801 {
 		t.Errorf("parsed: %+v", s)
+	}
+}
+
+// SR2: restoring a backup that omits SSH key or known_hosts removes
+// pre-existing id_ed25519, id_ed25519.pub, known_hosts, edge marks and any
+// cached SSH test (on both fresh installs and replace=yes).
+func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
+	st, err := newTestState(t).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSSHBackup, err := backup.Seal(backup.Contents{
+		Created: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
+		Hearth:  "dev",
+		Files: map[string][]byte{
+			project.SettingsFile: []byte(backupYAML),
+			project.StateFile:    st,
+		},
+	}, backupPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Replace over an existing install that has SSH key, known_hosts, edge
+	// marks and a passed sshTest.
+	b := newBackupHarness(t)
+	b.setUp()
+	writeTestFile(t, filepath.Join(b.s.state.Name(), fileEdgeCopied), `{"files":{}}`)
+	writeTestFile(t, filepath.Join(b.s.state.Name(), fileEdgeOnEdge), `{"files":{}}`)
+	b.s.edge().setTest(&sshTest{ID: 1, Target: "u@198.51.100.7", Port: 22, Done: true, Passed: true})
+
+	if w := b.upload(noSSHBackup, backupPass, true); w.Code != http.StatusOK {
+		t.Fatalf("restore: %d\n%s", w.Code, w.Body)
+	}
+	for _, gone := range []string{fileDeployKey, fileDeployPublic, fileKnownHosts, fileEdgeCopied, fileEdgeOnEdge} {
+		if _, err := b.s.state.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s survived restore without it: %v", gone, err)
+		}
+	}
+	if b.s.edge().getTest() != nil {
+		t.Error("pre-restore sshTest survived restore")
+	}
+
+	// Fresh install already has id_ed25519 from newServer; restoring a backup
+	// without it removes the fresh install's key too.
+	fresh := newBackupHarness(t)
+	if _, err := fresh.s.state.Lstat(fileDeployKey); err != nil {
+		t.Fatalf("expected newServer deploy key: %v", err)
+	}
+	if w := fresh.upload(noSSHBackup, backupPass, false); w.Code != http.StatusOK {
+		t.Fatalf("fresh restore: %d\n%s", w.Code, w.Body)
+	}
+	for _, gone := range []string{fileDeployKey, fileDeployPublic} {
+		if _, err := fresh.s.state.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("fresh %s survived restore: %v", gone, err)
+		}
+	}
+}
+
+// SR2: beginExclusive blocks both opsState.start (Apply/SSH ops) and
+// concurrent restorePost so neither can interleave or overwrite with a stale
+// plan.
+func TestRestoreExclusiveBlocksConcurrentApplyAndRestore(t *testing.T) {
+	file, _ := makeBackup(t)
+	b := newBackupHarness(t)
+	release, err := b.s.ops.beginExclusive(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.s.ops.running() {
+		t.Error("ops.running() = false during beginExclusive")
+	}
+	if _, err := b.s.ops.start(opSpec{Kind: "apply", Title: "Apply"}); !errors.Is(err, errBusy) {
+		t.Errorf("ops.start during restore: %v, want errBusy", err)
+	}
+	w := b.upload(file, backupPass, false)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Another operation is running") {
+		t.Errorf("concurrent restore: %d\n%s", w.Code, w.Body)
+	}
+	release()
+	if b.s.ops.running() {
+		t.Error("ops.running() still true after release")
+	}
+	if w := b.upload(file, backupPass, false); w.Code != http.StatusOK {
+		t.Errorf("restore after release: %d\n%s", w.Code, w.Body)
+	}
+}
+
+// SR2: checkRestore rejects unknown files, missing required files, non-ed25519
+// SSH keys and invalid known_hosts lines.
+func TestCheckRestoreRejectsInvalidContents(t *testing.T) {
+	st, _ := newTestState(t).Encode()
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaBlock, err := ssh.MarshalPrivateKey(rsaKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := func() *backup.Contents {
+		return &backup.Contents{
+			Files: map[string][]byte{
+				project.SettingsFile: []byte(backupYAML),
+				project.StateFile:    st,
+			},
+		}
+	}
+	cases := map[string]func(*backup.Contents){
+		"missing state":   func(c *backup.Contents) { delete(c.Files, project.StateFile) },
+		"unknown file":    func(c *backup.Contents) { c.Files["password"] = []byte("x") },
+		"rsa ssh key":     func(c *backup.Contents) { c.Files[project.SSHKeyFile] = pem.EncodeToMemory(rsaBlock) },
+		"bad known_hosts": func(c *backup.Contents) { c.Files[project.KnownHostsFile] = []byte("not a host key\n") },
+	}
+	for name, mutate := range cases {
+		c := base()
+		mutate(c)
+		if _, err := checkRestore(c); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
