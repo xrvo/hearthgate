@@ -12,7 +12,8 @@ after edgeText has cleaned and cut it. */}}
 <div id="edge-home" data-live>{{template "edge-home" .Home}}</div>
 </section>{{end}}{{end}}
 
-{{define "edge-age"}}{{if .Has}} · <span class="age{{if .Stale}} stale{{end}}" data-since="{{.Since}}" data-stale-after="{{.StaleAfter}}">{{.Text}}</span>{{end}}{{end}}
+{{/* CZ2: no "·" here: .age::before in app.css puts it in. */}}
+{{define "edge-age"}}{{if .Has}} <span class="age{{if .Stale}} stale{{end}}" data-since="{{.Since}}" data-stale-after="{{.StaleAfter}}">{{.Text}}</span>{{end}}{{end}}
 
 {{define "edge-home"}}<div class="tiles">
 {{- range .Tiles}}

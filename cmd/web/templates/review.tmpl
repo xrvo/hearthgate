@@ -73,10 +73,8 @@ keys). */}}
 {{define "review-file"}}
 <details class="file">
 <summary class="fileh"><span class="mono small">{{.Path}}</span></summary>
-<pre class="diff">
-{{- range .Lines}}
-<span class="dl {{.Class}}">{{.Text}}</span>{{"\n"}}
-{{- end}}
+<pre class="term diff">
+{{- range .Lines}}<span class="dl {{.Class}}">{{.Text}}</span>{{"\n"}}{{end -}}
 </pre>
 </details>
 {{- end}}

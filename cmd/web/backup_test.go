@@ -321,3 +321,23 @@ func equalFiles(a, b map[string]string) bool {
 	}
 	return true
 }
+
+// CZ2: the stored hearthgate.yml is the pages' document, with edge.ssh as
+// user@host and an agent's listen port; a backup of it passes the restore
+// check and carries over to the S3 settings.
+func TestCheckRestoreReadsTheStoredDocument(t *testing.T) {
+	file, _ := makeBackup(t)
+	c, err := backup.Open(file, backupPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Files[project.SettingsFile] = []byte("edge:\n  address: 198.51.100.7\n  ssh: hearthgate@198.51.100.7\npublish:\n  photos.example.net: immich-server:2283\n" +
+		"agents:\n  beszel:\n    target: beszel-agent:45876\n    listen: 45801\n")
+	rs, err := checkRestore(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := rs.parsed; s.Edge.SSH == nil || s.Edge.SSH.User != "hearthgate" || len(s.Agents) != 1 || s.Agents[0].Port != 45801 {
+		t.Errorf("parsed: %+v", s)
+	}
+}

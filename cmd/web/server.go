@@ -417,7 +417,9 @@ func setSecurityHeaders(h http.Header, hsts bool) {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 	}
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
+	// CZ2: same-origin, not no-referrer: with no-referrer browsers send
+	// "Origin: null" on a same-origin form POST, which sameOrigin refuses.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
 }
 

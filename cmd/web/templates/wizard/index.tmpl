@@ -143,7 +143,7 @@ networks:
 <div class="wsnip"><strong>Authorise Hearthgate’s own key on the VPS</strong>
 <p class="hint">From a computer that can already log in to it, run:</p>
 <pre class="term wrap">{{.AuthCmd}}</pre>
-<p class="hint">The private key stays in the UI’s own volume, and the UI can’t use any other key. Fingerprint: <span class="mono">{{.Key.Fingerprint}}</span></p></div>
+<p class="hint">The private key stays in the UI’s own volume, and the UI can’t use any other key. Fingerprint: <span class="mono wrap">{{.Key.Fingerprint}}</span></p></div>
 <details{{if or $.Install.DirErrs $.Install.PortErrs}} open{{end}}>
 <summary>Advanced: where on the VPS, the SSH host and port</summary>
 <div class="wgrid">
