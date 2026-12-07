@@ -382,9 +382,9 @@ func (s *server) agentStatuses(rows []agentRow) {
 			continue
 		}
 		anyDown = true
-		res, found := last.Result(r.Name, r.Port)
+		res, found := last.ResultFor(r.Name, r.Port, r.Target, s.now())
 		switch {
-		case haveLast && last.Err != "":
+		case haveLast && last.Err != "" && last.FreshAt(s.now()):
 			r.Why = "The edge check failed: " + last.Err
 		case found && res.Reach == project.AgentReachable:
 			r.Why = "The edge reaches it: check the hub's settings, or wait for the next probe."

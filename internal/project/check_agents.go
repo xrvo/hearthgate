@@ -37,8 +37,11 @@ const (
 	// MaxOutput. A real answer is a line per agent.
 	AgentCheckMaxOutput = 64 << 10
 	// agentCheckBatch is how many agents are tested at once. Each test is
-	// up to three processes, and edge nginx has pids_limit 64 (CB9).
-	agentCheckBatch = 10
+	// up to three processes, and edge nginx has pids_limit 64 (CB9/SR6:
+	// capped at 5 to leave headroom for nginx workers on high-core VPSes).
+	agentCheckBatch = 5
+	// AgentCheckMaxAge is how long an agent check result stays fresh (SR6).
+	AgentCheckMaxAge = 15 * time.Minute
 	// agentConnectWait is the seconds each name lookup and connect may take
 	// on the edge; nginx gives up on an agent after 2 s (CM1).
 	agentConnectWait = 3
@@ -244,11 +247,12 @@ func EdgeDetail(s string) string {
 }
 
 // AgentFindings turns results into findings: one per agent, with the
-// firewall rule for a host agent that timed out.
+// firewall rule for a host agent that timed out. Unreachable agents emit
+// StatusWarn so a stopped monitoring agent does not block enabling SSH (SR6).
 func AgentFindings(results []AgentCheckResult) []Finding {
 	var out []Finding
 	for _, r := range results {
-		f := Finding{Status: StatusFail}
+		f := Finding{Status: StatusWarn}
 		switch r.Reach {
 		case AgentReachable:
 			f.Status, f.Message = StatusOK, fmt.Sprintf("agent %s: the edge reaches %s", r.Name, r.Dial)
@@ -274,7 +278,7 @@ func PreflightAgents(ctx context.Context, c CheckRemote, cfg *config.Config, onF
 	fs := &findings{onFinding: onFinding}
 	res, err := CheckAgentsOnEdge(ctx, c, cfg)
 	if err != nil {
-		fs.add(Finding{Status: StatusFail, Message: "could not test the agents from the edge", Detail: EdgeDetail(err.Error())})
+		fs.add(Finding{Status: StatusWarn, Message: "could not test the agents from the edge", Detail: EdgeDetail(err.Error())})
 		return fs.list
 	}
 	for _, f := range AgentFindings(res) {
@@ -290,11 +294,39 @@ type AgentCheck struct {
 	Err     string // cleaned and capped (EdgeDetail); "" when it ran
 }
 
+// FreshAt reports whether c was taken within AgentCheckMaxAge of now (SR6).
+func (c AgentCheck) FreshAt(now time.Time) bool {
+	if c.At.IsZero() || now.IsZero() {
+		return true
+	}
+	d := now.Sub(c.At)
+	return d >= -AgentCheckMaxAge && d <= AgentCheckMaxAge
+}
+
 // Result returns the result for the agent called name on port, if the
 // check covered it.
 func (c AgentCheck) Result(name string, port int) (AgentCheckResult, bool) {
 	for _, r := range c.Results {
 		if r.Name == name && r.Port == port {
+			return r, true
+		}
+	}
+	return AgentCheckResult{}, false
+}
+
+// ResultFor returns the result for name/port matching target ("container:port"
+// or "host:port") if c is still fresh at now (SR6).
+func (c AgentCheck) ResultFor(name string, port int, target string, now time.Time) (AgentCheckResult, bool) {
+	if !c.FreshAt(now) {
+		return AgentCheckResult{}, false
+	}
+	wantDial := target
+	if t, err := config.ParseAgentTarget(target); err == nil {
+		host, p := dial(config.EdgeAgent{Target: t})
+		wantDial = host + ":" + strconv.Itoa(p)
+	}
+	for _, r := range c.Results {
+		if r.Name == name && r.Port == port && (wantDial == "" || r.Dial == wantDial) {
 			return r, true
 		}
 	}

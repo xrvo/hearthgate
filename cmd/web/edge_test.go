@@ -660,7 +660,7 @@ func TestEdgeWithoutSSH(t *testing.T) {
 	}
 	body := e.page("")
 	for _, want := range []string{"Locked: needs SSH access", "Set up SSH access", "Edge files", "Download all four as a .tar.gz",
-		"mkdir -p -m 700 ~/hearthgate &amp;&amp; mkdir -p -m 755 ~/hearthgate/wireguard ~/hearthgate/nginx", "tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate"} {
+		"mkdir -p ~/hearthgate &amp;&amp; chmod 700 ~/hearthgate &amp;&amp; mkdir -p -m 755 ~/hearthgate/wireguard ~/hearthgate/nginx", "tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}

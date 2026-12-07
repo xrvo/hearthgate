@@ -186,9 +186,9 @@ func firstStart(o options) error {
 	return nil
 }
 
-// openState opens web-data.
+// openState opens web-data via project.OpenDir (refusing symlinks; SR6).
 func openState(o options) (*os.Root, error) {
-	state, err := os.OpenRoot(o.state)
+	state, err := project.OpenDir(o.state)
 	if err != nil {
 		return nil, fmt.Errorf("the web-data volume: %w", err)
 	}

@@ -172,9 +172,9 @@ func TestNothingWrittenOutsideTheVolumes(t *testing.T) {
 	} {
 		symlink(t, target, link)
 	}
-	// FirstStart sees a link as a file there: it writes nothing.
-	if wrote, err := v.FirstStart(); err != nil || wrote {
-		t.Errorf("FirstStart over a link: %v, %v", wrote, err)
+	// SR6: FirstStart refuses a symlink (matching CaddyReady) and writes nothing.
+	if wrote, err := v.FirstStart(); err == nil || wrote {
+		t.Errorf("FirstStart over a link: wrote=%v, err=%v (want error)", wrote, err)
 	}
 
 	p := &Project{Dir: v.Data}

@@ -226,7 +226,7 @@ nft add chain ip hearthgate forward '{ type filter hook forward priority filter;
 nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' meta l4proto tcp ct original proto-dst 8484 ct direction original drop
 ```
 
-To keep it across reboots, save `nft list table ip hearthgate` in your system's nftables configuration, without a `flush ruleset` that would also remove Docker's tables. Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks. The check assumes the UI is published on 8484.
+To keep it across reboots, save `nft list table ip hearthgate` in your system's nftables configuration with `table ip hearthgate` and `flush table ip hearthgate` above it (so reloads replace rather than duplicate the rule, without a `flush ruleset` that would also remove Docker's tables). Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks. The check assumes the UI is published on 8484.
 
 **For a bug report,** **Settings → Support bundle** downloads one `.tar.gz` in place of a shell (the Hearthgate image has none). Every secret in it reads `<redacted>`, but it holds your hostnames, the VPS's address and recent activity: read it before you share it.
 

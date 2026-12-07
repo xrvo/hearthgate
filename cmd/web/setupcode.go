@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // The setup code opens the claim (plan A decision 4): whoever enters it
@@ -204,28 +206,8 @@ func matches(stored []byte, typed string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1 && ok
 }
 
-// writeFileAtomic writes name in root through a temporary file and a rename,
-// so a reader sees the old content or the new, never part of it.
+// writeFileAtomic writes name in root through project.WriteAtomic so mode is
+// set with fchmod (umask-independent) and the parent directory is synced (SR6).
 func writeFileAtomic(root *os.Root, name string, data []byte, perm fs.FileMode) error {
-	var rnd [8]byte
-	rand.Read(rnd[:])
-	tmp := name + ".tmp-" + hex.EncodeToString(rnd[:])
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = root.Rename(tmp, name)
-	}
-	if err != nil {
-		root.Remove(tmp)
-	}
-	return err
+	return project.WriteAtomic(root, name, data, perm)
 }

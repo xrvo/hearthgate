@@ -236,7 +236,7 @@ func TestWizardManualPath(t *testing.T) {
 	w := newGeneratedHarness(t)
 	p := w.page("?step=install&how=manual")
 	for _, want := range []string{
-		"mkdir -p -m 700 ~/hearthgate &amp;&amp; tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate", "cd ~/hearthgate",
+		"mkdir -p ~/hearthgate &amp;&amp; chmod 700 ~/hearthgate &amp;&amp; tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate", "cd ~/hearthgate",
 		"docker compose up -d --remove-orphans", `href="/edge/bundle"`, "wireguard/wg0.conf",
 		"Hearthgate never connects to the VPS", "Watching for the edge", "waiting for the first probe from home",
 	} {
@@ -263,7 +263,7 @@ func TestWizardManualPath(t *testing.T) {
 	// The directory is an Advanced option, and the commands follow it.
 	wantRedirect(t, w.post("/setup/options", url.Values{"dir": {"edge2"}, configHashField: {w.configHash()}}),
 		"/setup?how=manual&msg=saved&step=install")
-	if p := w.page("?step=install&how=manual"); !strings.Contains(p, "mkdir -p -m 700 ~/edge2") {
+	if p := w.page("?step=install&how=manual"); !strings.Contains(p, "mkdir -p ~/edge2 &amp;&amp; chmod 700 ~/edge2") {
 		t.Errorf("the commands ignore edge.dir:\n%s", p)
 	}
 	r := w.post("/setup/options", url.Values{"dir": {"a b"}, configHashField: {w.configHash()}})

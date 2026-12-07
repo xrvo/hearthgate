@@ -10,15 +10,16 @@ package project
 // leads a write out of it.
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/xrvo/hearthgate/internal/render"
@@ -52,7 +53,11 @@ var DefaultVolumes = Volumes{Data: DataDir, Out: OutDir}
 // replaced, not followed. name's directory must exist.
 func WriteAtomic(root *os.Root, name string, data []byte, mode fs.FileMode) error {
 	dir := path.Dir(name)
-	tmp := path.Join(dir, "."+path.Base(name)+".tmp-"+strconv.FormatUint(rand.Uint64(), 36))
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return err
+	}
+	tmp := path.Join(dir, "."+path.Base(name)+".tmp-"+hex.EncodeToString(rnd[:]))
 	// Created private: the mode below is set only once the content is whole.
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -82,6 +87,9 @@ func WriteAtomic(root *os.Root, name string, data []byte, mode fs.FileMode) erro
 	}
 	return nil
 }
+
+// OpenDir opens dir as an os.Root, refusing symlinks and non-directories (SR6).
+func OpenDir(dir string) (*os.Root, error) { return openDir(dir) }
 
 // openDir opens dir as an os.Root. It refuses a dir that is a link or not a
 // directory: an os.Root confines what is below it, not its own path.
@@ -144,7 +152,19 @@ func (v Volumes) ReadHome(key string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir, name))
 	}
-	return root.ReadFile(name)
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(info, finfo) {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir, name))
+	}
+	return io.ReadAll(f)
 }
 
 // WriteData writes name, a flat name in the data volume, at mode,
@@ -167,7 +187,16 @@ func (v Volumes) WriteData(name string, data []byte, mode fs.FileMode) error {
 // 6). It never rewrites an existing file, whatever it holds: configs come
 // only from saved settings, at Apply. It reports whether it wrote.
 func (v Volumes) FirstStart() (wrote bool, err error) {
-	if _, err := v.statHome(render.HomeCaddyJSON); err == nil || !errors.Is(err, fs.ErrNotExist) {
+	info, err := v.statHome(render.HomeCaddyJSON)
+	if err == nil {
+		// SR6: match CaddyReady by refusing a non-regular caddy.json (symlink/dir)
+		// immediately instead of silently succeeding while health checks fail forever.
+		if !info.Mode().IsRegular() {
+			return false, fmt.Errorf("%s is not a regular file", filepath.Join(v.Out, strings.TrimPrefix(render.HomeCaddyJSON, render.HomePrefix)))
+		}
+		return false, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
 	if err := v.WriteHome(render.HomeCaddyJSON, []byte(render.CaddyFirstStart)); err != nil {
