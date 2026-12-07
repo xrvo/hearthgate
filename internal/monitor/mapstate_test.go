@@ -175,7 +175,7 @@ func TestMapScenarios(t *testing.T) {
 				if m.Tunnel.State != monitor.MapBad || m.Tunnel.First {
 					t.Errorf("tunnel %+v: broken too, but not the first", m.Tunnel)
 				}
-				if m.Broken.Message != "the edge's containers are not running: nginx, wireguard" {
+				if m.Broken.Message != "The edge's containers are not running: nginx, wireguard." {
 					t.Errorf("message %q", m.Broken.Message)
 				}
 			},
@@ -305,6 +305,23 @@ func TestMapValueAttrs(t *testing.T) {
 	for s, w := range map[monitor.MapStatus]string{monitor.MapOK: "working", monitor.MapBad: "broken", monitor.MapUnknown: "no recent data"} {
 		if s.Word() != w {
 			t.Errorf("%s: %s", s, s.Word())
+		}
+	}
+}
+
+// CX6: the notice follows "<hop> is the first broken hop." so its message
+// reads as a sentence of its own; names keep their case.
+func TestNoticeSentence(t *testing.T) {
+	for in, want := range map[string]string{
+		"the tunnel between the edge and home is down: no answer": "The tunnel between the edge and home is down: no answer.",
+		"the edge's containers are not running: nginx":            "The edge's containers are not running: nginx.",
+		"docs.example.com: no certificate presented":              "docs.example.com: no certificate presented.",
+		"ssh to vps works":                "ssh to vps works.",
+		"Hearthgate can't probe gateway.": "Hearthgate can't probe gateway.",
+		"":                                "",
+	} {
+		if got := monitor.NoticeSentence(in); got != want {
+			t.Errorf("noticeSentence(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

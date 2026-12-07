@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -649,4 +650,100 @@ func TestWizardSettleNeedsSamplesAfterGenerate(t *testing.T) {
 	if stale := w.s.edgeStale(bundle); len(stale) != 0 {
 		t.Errorf("samples after Generate didn't mark: %v", stale)
 	}
+}
+
+// timedOutInstall runs an "Install the edge" whose send passes and whose
+// wait for home fails, as when home WireGuard hasn't been restarted yet;
+// pushFails makes the send fail instead.
+func (w *wizHarness) timedOutInstall(pushFails bool) *opRun {
+	w.t.Helper()
+	spec := opSpec{Kind: "edge-push", Title: "Installing the edge files", Done: "The edge has the current files",
+		Steps: []opStep{{Key: stepPush, Title: "Update the edge"}, {Key: stepWaitTunnel, Title: "Wait for home to connect"}},
+		Run: func(_ context.Context, p project.Progress) (opResult, error) {
+			p.Emit(project.Event{Kind: project.EventStep, Step: stepPush})
+			if pushFails {
+				return opResult{}, errors.New("the edge refused the files")
+			}
+			p.Emit(project.Event{Kind: project.EventStep, Step: stepWaitTunnel})
+			return opResult{Link: "/edge"}, errors.New("home has not connected to the edge")
+		}}
+	if _, err := w.s.ops.start(spec); err != nil {
+		w.t.Fatal(err)
+	}
+	run := w.lastOp()
+	if run.OK {
+		w.t.Fatal("the timed-out install passed")
+	}
+	return run
+}
+
+// CX6: an install that only timed out waiting for home ends well once a
+// probe through the tunnel answers after it; a failed send, or a tunnel
+// still down, keeps the failure.
+func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
+	w := newGeneratedHarness(t)
+	cfg := parseOK(t, w.configText())
+	install := func() wizItem {
+		t.Helper()
+		for _, it := range w.s.wizard().watch(cfg, true).Items {
+			if it.ID == "install" {
+				return it
+			}
+		}
+		t.Fatal("no install item")
+		return wizItem{}
+	}
+
+	run := w.timedOutInstall(false)
+	if it := install(); it.State != "fail" || !strings.Contains(it.Sub, "Home has not connected") {
+		t.Fatalf("install item before: %+v", it)
+	}
+	// A tunnel still down, or up only before the install ended, changes nothing.
+	w.store.AddGateway(monitor.GatewaySample{At: w.s.now(), Status: monitor.TunnelDown})
+	w.s.ops.settleTunnelWait(monitor.GatewaySample{At: run.Ended.Add(-time.Second), Status: monitor.TunnelUp})
+	if it := install(); it.State != "fail" {
+		t.Fatalf("install item with the tunnel down: %+v", it)
+	}
+	if body := w.get("/", w.token).Body.String(); !strings.Contains(body, "Home has not connected") {
+		t.Errorf("the Dashboard hides a real failure:\n%s", body)
+	}
+
+	// Home connects: the wizard's watch sees it and the operation ends well.
+	w.store.AddGateway(monitor.GatewaySample{At: run.Ended.Add(time.Second), Status: monitor.TunnelUp})
+	if it := install(); it.State != "ok" {
+		t.Errorf("install item once home connected: %+v", it)
+	}
+	if v := w.s.ops.view("", "", false); !v.OK || v.Title != "The edge has the current files" || v.Steps[1].State != stepDone {
+		t.Errorf("strip after: %+v", v)
+	}
+	if body := w.get("/", w.token).Body.String(); strings.Contains(body, "Home has not connected") {
+		t.Errorf("the Dashboard still shows the failed install:\n%s", body)
+	}
+
+	// A failed send stays failed with the tunnel up.
+	w.timedOutInstall(true)
+	w.s.ops.settleTunnelWait(monitor.GatewaySample{At: w.s.now().Add(time.Minute), Status: monitor.TunnelUp})
+	if v := w.s.ops.view("", "", false); v.OK {
+		t.Errorf("a failed send was settled: %+v", v)
+	}
+}
+
+// CX6: the server settles on gateway samples without any page open.
+func TestOpSettleFollowsTheStore(t *testing.T) {
+	w := newGeneratedHarness(t)
+	run := w.timedOutInstall(false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { w.s.runOpSettle(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !w.s.ops.view("", "", false).OK {
+		if time.Now().After(deadline) {
+			t.Fatal("the install never settled")
+		}
+		w.store.AddGateway(monitor.GatewaySample{At: run.Ended.Add(time.Second), Status: monitor.TunnelUp})
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }

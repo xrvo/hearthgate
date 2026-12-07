@@ -81,6 +81,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		var saver sync.WaitGroup
 		saver.Go(func() { store.Run(s.ctx) })
 		saver.Go(func() { s.runEdgeMarks(s.ctx) }) // P8: marks edge files whose effect home observes
+		saver.Go(func() { s.runOpSettle(s.ctx) })  // CX6: an install that only timed out waiting for home ends well once home connects
 		smp.Run(s.ctx)
 		saver.Wait()
 		// Run saved as s.ctx ended; this saves what the sampler recorded

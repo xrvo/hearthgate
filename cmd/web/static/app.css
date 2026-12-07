@@ -701,3 +701,17 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 }
 /* hearthgate.yml shown as it is: long lines scroll inside the card, not the page. */
 .cardp > pre.mono { overflow-x: auto; }
+
+/* ---- CX6 ---- */
+/* At phone width the Agents and Hostnames tables stack: each row is a block,
+   each cell a line under its column's name, and the row's buttons sit under
+   it, so nothing scrolls sideways. */
+@media (max-width: 600px) {
+  .cardp > .tbl.stack { display: block; overflow-x: visible; }
+  .tbl.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .tbl.stack tbody, .tbl.stack tr, .tbl.stack td { display: block; }
+  .tbl.stack tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .tbl.stack td { padding: 2px 0; border-bottom: 0; overflow-wrap: anywhere; }
+  .tbl.stack td[data-label]::before { content: attr(data-label); display: block; font: 600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--muted); }
+  .tbl.stack td.rowacts { padding-top: 8px; }
+}

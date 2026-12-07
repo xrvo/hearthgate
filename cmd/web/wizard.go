@@ -196,10 +196,29 @@ func (d *wizDraft) errors(upTo int) fieldErrors {
 	var out fieldErrors
 	for _, e := range fe {
 		if keyStep(e.Key) <= upTo {
+			if e.Key == "edge.address" {
+				e.Text = addressText(e.Text, d.Addr)
+			}
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// addressText says a problem with the VPS address in the wizard's words:
+// config's messages start with the key edge.address, which the wizard never
+// shows (CX6).
+func addressText(msg, addr string) string {
+	rest, ok := strings.CutPrefix(msg, "edge.address ")
+	switch {
+	case !ok:
+		return msg
+	case strings.Contains(rest, "is not a valid IP address or hostname"):
+		return "“" + addr + "” isn’t an IP address or a hostname. Enter the VPS’s public IP address, such as 203.0.113.10, or its name, such as vps.example.com."
+	case strings.HasPrefix(rest, "is required"):
+		return "Enter the VPS’s public IP address or hostname: home connects to it."
+	}
+	return sentence("the VPS address " + rest)
 }
 
 // firstIncomplete returns the first step before n whose answers are missing

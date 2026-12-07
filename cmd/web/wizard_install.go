@@ -560,6 +560,9 @@ func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
 	}
 	edgeOK := in.HasPro && edgeAnswers(in.Probe)
 	tunOK := in.HasGW && tunnelUp(in.GW)
+	if tunOK {
+		s.ops.settleTunnelWait(in.GW) // CX6: an install that only timed out waiting for home ended well
+	}
 
 	wz.mu.Lock()
 	if !edgeOK {

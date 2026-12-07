@@ -24,15 +24,15 @@ tray. */}}
 {{- else}}
 <section class="card cardp" aria-label="Published hostnames">
 {{- if .Hosts}}
-<table class="tbl">
+<table class="tbl stack">
 <thead><tr><th scope="col">Hostname</th><th scope="col">Goes to</th>{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
 <tbody>
 {{- range .Hosts}}
 <tr>
-<td><a class="mono" href="/hostname?name={{.Hostname}}">{{.Hostname}}</a></td>
-<td class="mono">{{.Target}}</td>
+<td data-label="Hostname"><a class="mono" href="/hostname?name={{.Hostname}}">{{.Hostname}}</a></td>
+<td class="mono" data-label="Goes to">{{.Target}}</td>
 {{- if $.Data.File.Managed}}
-<td><div class="actions">
+<td class="rowacts"><div class="actions">
 <a class="btn2" href="/hostnames/edit?name={{.Hostname}}">Edit</a>
 <form method="post" action="/hostnames/remove">{{template "csrf" $}}{{template "configedit-hash" $.Data.File}}<input type="hidden" name="hostname" value="{{.Hostname}}"><button class="btnq" type="submit">Stop publishing</button></form>
 </div></td>
