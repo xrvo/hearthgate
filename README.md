@@ -218,7 +218,7 @@ An agent reads **up** when it answers, **down** when edge nginx can't reach it (
 iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP
 ```
 
-With Docker's nftables firewall backend (`"firewall-backend": "nftables"` in `daemon.json`) there is no `DOCKER-USER` chain, and the Dashboard's iptables command fails. Add this table of your own instead; a drop in it holds whatever Docker's own tables accept (tested with Docker 29.10.1):
+With Docker's nftables firewall backend (`"firewall-backend": "nftables"` in `daemon.json`) there is no `DOCKER-USER` chain and that command fails. Add this table of your own instead (the Dashboard gives these commands too); a drop in it holds whatever Docker's own tables accept (tested with Docker 29.10.1):
 
 ```sh
 nft add table ip hearthgate

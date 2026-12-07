@@ -1,11 +1,16 @@
 {{/* Ticket CX1: the UI-reachable-from-apps notice. "uireach-notice" (data:
 *uiReachView, may be nil) shows on the Dashboard when Hearthgate's last
 check, from its own address on hearthgate-mgmt, reached the host's published
-UI port. Every value is a fixed constant; html/template escapes them anyway. */}}
+UI port. CY5: it gives the rule for both of Docker's firewall backends.
+Every value is a fixed constant; html/template escapes them anyway. */}}
 {{define "uireach-notice"}}{{with .}}
 <div class="notice warn uireach" role="status"><div>
-<p><strong>Apps can reach this UI through the Docker host.</strong> Hearthgate opened the host's port {{.Port}} from its own address on {{.Mgmt}}, so apps on {{.Mgmt}}, and in practice on {{.DMZ}} too, can open the sign-in page and try passwords. On the Docker host, run:</p>
-<pre class="term wrap">{{.Rule}}</pre>
-<p class="small ink2">It drops connections from both networks to port {{.Port}}; the LAN and the host itself still reach the UI. Save it with your system's iptables persistence, or a reboot drops it. With Docker's nftables firewall backend, add the matching nftables rule instead. Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks, and this notice stays. Once the rule is in place, the notice goes at the next check, within {{.Every}}.</p>
+<p><strong>Apps can reach this UI through the Docker host.</strong> Hearthgate opened the host's port {{.Port}} from its own address on {{.Mgmt}}, so apps on {{.Mgmt}}, and in practice on {{.DMZ}} too, can open the sign-in page and try passwords. On the Docker host, run the command for its firewall backend; Hearthgate can't see which one it uses.</p>
+<p>With iptables, Docker's default:</p>
+<pre class="term wrap cmds"><span>{{.Rule}}</span></pre>
+<p>With Docker's nftables backend (<code class="wrap">"firewall-backend": "nftables"</code> in <code>daemon.json</code>), which has no <code>DOCKER-USER</code> chain, instead:</p>
+<pre class="term wrap cmds">{{range .Nft}}<span>{{.}}
+</span>{{end}}</pre>
+<p class="small ink2">Either drops connections from both networks to port {{.Port}}; the LAN and the host itself still reach the UI. A reboot drops it unless you save it: with your system's iptables persistence, or by putting the output of <code>nft list table ip hearthgate</code> in your nftables configuration, without a <code>flush ruleset</code>, which would also remove Docker's tables. Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks, and this notice stays. Once the rule is in place, the notice goes at the next check, within {{.Every}}.</p>
 </div></div>
 {{- end}}{{end}}
