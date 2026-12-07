@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -136,17 +137,22 @@ type EdgeSend struct {
 	// edge's previous one was put back (CX5): the edge doesn't have the
 	// sent nginx.conf.
 	Restored bool
+	// nginxUntested is set when SendEdge scheduled ActionEdgeNginxReload and
+	// failed before `nginx -t` passed (SR6), so Has() excludes untested nginx.conf.
+	nginxUntested bool
 }
 
 // Has lists the files the edge has now with the content sent: Same, and
-// Sent once Copied, less nginx.conf when it was Restored.
+// Sent once Copied, less nginx.conf when it was Restored or left untested
+// because an earlier action failed before `nginx -t` passed (SR6).
 func (r *EdgeSend) Has() []string {
 	has := slices.Clone(r.Same)
 	if r.Copied {
 		for _, f := range r.Sent {
-			if !(r.Restored && f == edgeNginxPath) {
-				has = append(has, f)
+			if f == edgeNginxPath && (r.Restored || r.nginxUntested) {
+				continue
 			}
+			has = append(has, f)
 		}
 	}
 	return has
@@ -224,7 +230,22 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 		return res, nil
 	}
 	res.Actions = EdgeSendActions(res.Sent, res.Install)
-	script, err := EdgeSendScript(cfg.EdgeDir, res.Sent, res.Actions)
+	// SR6: if nginx is stopped on an installed edge, `docker compose exec -T nginx`
+	// would fail and falsely roll back a valid nginx.conf; use `up -d` instead.
+	if !res.Install && !st.Running["nginx"] && slices.Contains(res.Actions, render.ActionEdgeNginxReload) {
+		res.Actions = slices.DeleteFunc(res.Actions, func(a render.Action) bool { return a == render.ActionEdgeNginxReload })
+		if !slices.Contains(res.Actions, render.ActionEdgeUp) {
+			res.Actions = append(res.Actions, render.ActionEdgeUp)
+			slices.Sort(res.Actions)
+		}
+	}
+	var nonceBytes [16]byte
+	if _, err := rand.Read(nonceBytes[:]); err != nil {
+		return res, err
+	}
+	nonce := hex.EncodeToString(nonceBytes[:])
+	copiedMark, restoredMark, actionPrefix := edgeMarkers(nonce)
+	script, err := edgeSendScript(cfg.EdgeDir, res.Sent, res.Actions, nonce)
 	if err != nil {
 		return res, err
 	}
@@ -233,22 +254,28 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 		return res, err
 	}
 	log(fmt.Sprintf("Sending %s: %s", plural(len(res.Sent), "file"), strings.Join(res.Sent, ", ")))
+	nginxTestMark := actionMarkerWith(actionPrefix, render.ActionEdgeNginxReload, 0)
+	nginxReloadMark := actionMarkerWith(actionPrefix, render.ActionEdgeNginxReload, 1)
 	var running, marker string // the command running and its markAction line
+	nginxPassed := false
 	err = c.RunStream(ctx, script, bytes.NewReader(archive), func(line string) {
-		if line == remote.MarkCopied {
+		if line == copiedMark {
 			res.Copied = true
 			log("The files are in place.")
 			return
 		}
-		if line == markRestored && marker == actionMarker(render.ActionEdgeNginxReload, 0) {
+		if line == restoredMark && marker == nginxTestMark {
 			res.Restored = true
 			log("The edge's previous nginx.conf is back in place.")
 			return
 		}
-		if strings.HasPrefix(line, markAction) {
+		if strings.HasPrefix(line, actionPrefix) {
 			for _, a := range res.Actions {
 				for i, cmd := range a.Commands() {
-					if line == actionMarker(a, i) {
+					if line == actionMarkerWith(actionPrefix, a, i) {
+						if line == nginxReloadMark {
+							nginxPassed = true
+						}
 						running, marker = cmd, line
 						log(cmd + " ...")
 						return
@@ -258,11 +285,14 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 		}
 		p.Emit(Event{Kind: EventLog, Step: step, Text: remote.Clean(line), Edge: true})
 	})
+	if err != nil && slices.Contains(res.Actions, render.ActionEdgeNginxReload) && !nginxPassed {
+		res.nginxUntested = true
+	}
 	switch {
 	case err == nil || ctx.Err() != nil:
 	case !res.Copied:
 		err = fmt.Errorf("the edge didn't take its new files: %w", err)
-	case marker == actionMarker(render.ActionEdgeNginxReload, 0):
+	case marker == nginxTestMark:
 		if res.Restored {
 			err = fmt.Errorf("%w; the previous nginx.conf is back in place (%v)", ErrNginxRefused, err)
 		} else {
@@ -274,10 +304,25 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 	return res, err
 }
 
+// edgeMarkers returns the copied, restored and action-prefix markers for a
+// send run. When nonce is non-empty (SendEdge; SR6), each marker embeds the
+// per-run 128-bit nonce so untrusted container stdout/stderr cannot spoof it.
+func edgeMarkers(nonce string) (copied, restored, actionPrefix string) {
+	if nonce == "" {
+		return remote.MarkCopied, markRestored, markAction
+	}
+	p := "hearthgate:" + nonce + ":"
+	return p + "copied", p + "restored", p + "action "
+}
+
 // actionMarker is the line EdgeSendScript prints before the i-th command of
 // a.
 func actionMarker(a render.Action, i int) string {
-	return fmt.Sprintf("%s%d.%d", markAction, int(a), i)
+	return actionMarkerWith(markAction, a, i)
+}
+
+func actionMarkerWith(prefix string, a render.Action, i int) string {
+	return fmt.Sprintf("%s%d.%d", prefix, int(a), i)
 }
 
 // EdgeSendActions is what the sent files need, each action once, in
@@ -318,6 +363,10 @@ func edgeSendDir(dir string) (string, error) {
 // `nginx -t` puts it back, prints markRestored and fails; a passing one
 // removes it. Every path in the script is a constant.
 func EdgeSendScript(dir string, sent []string, actions []render.Action) (string, error) {
+	return edgeSendScript(dir, sent, actions, "")
+}
+
+func edgeSendScript(dir string, sent []string, actions []render.Action, nonce string) (string, error) {
 	qdir, err := edgeSendDir(dir)
 	if err != nil {
 		return "", err
@@ -330,9 +379,12 @@ func EdgeSendScript(dir string, sent []string, actions []render.Action) (string,
 			return "", fmt.Errorf("%q is not an edge file", p)
 		}
 	}
+	copiedMark, restoredMark, actionPrefix := edgeMarkers(nonce)
 	in := render.EdgeIncomingDir
 	var b strings.Builder
-	fmt.Fprintf(&b, "set -eu\nexec 2>&1\numask 022\nmkdir -p %[1]s\nchmod %#o %[1]s\ncd %[1]s\n", qdir, render.EdgeDirMode)
+	// SR6: umask 077 eliminates the brief 0755 window on new edge dirs and
+	// `[ ! -L ]` refuses a symlinked edge directory.
+	fmt.Fprintf(&b, "set -eu\nexec 2>&1\numask 077\n[ ! -L %[1]s ]\nmkdir -p %[1]s\nchmod %#o %[1]s\ncd %[1]s\n", qdir, render.EdgeDirMode)
 	fmt.Fprintf(&b, "rm -rf %[1]s\nmkdir -m %#o %[1]s\ntar -x -f - -C %[1]s\n", in, render.EdgeDirMode)
 	var dirs []string
 	for _, p := range sent {
@@ -350,15 +402,15 @@ func EdgeSendScript(dir string, sent []string, actions []render.Action) (string,
 		}
 		fmt.Fprintf(&b, "chmod %#o %s/%s\nmv -f %s/%s %s\n", render.EdgeFileMode, in, p, in, p, p)
 	}
-	fmt.Fprintf(&b, "rm -rf %s\necho %s\n", in, remote.MarkCopied)
+	fmt.Fprintf(&b, "rm -rf %s\necho %s\n", in, copiedMark)
 	for _, a := range actions {
 		for i, cmd := range a.Commands() {
 			if keep && a == render.ActionEdgeNginxReload && i == 0 {
 				fmt.Fprintf(&b, "echo %[1]s\nif ! %[2]s; then\n  if [ -f %[3]s ]; then mv -f %[3]s %[4]s; echo %[5]s; fi\n  exit 1\nfi\nrm -f %[3]s\n",
-					actionMarker(a, i), cmd, edgeNginxKept, edgeNginxPath, markRestored)
+					actionMarkerWith(actionPrefix, a, i), cmd, edgeNginxKept, edgeNginxPath, restoredMark)
 				continue
 			}
-			fmt.Fprintf(&b, "echo %s\n%s\n", actionMarker(a, i), cmd)
+			fmt.Fprintf(&b, "echo %s\n%s\n", actionMarkerWith(actionPrefix, a, i), cmd)
 		}
 	}
 	return b.String(), nil

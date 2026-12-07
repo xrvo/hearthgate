@@ -53,8 +53,21 @@ func (f *fakeSender) RunStream(_ context.Context, script string, stdin io.Reader
 	if f.stream != nil {
 		return f.stream(onLine)
 	}
-	onLine(remote.MarkCopied)
+	copied, _, _ := edgeMarkers(extractSendNonce(script))
+	onLine(copied)
 	return nil
+}
+
+// extractSendNonce reads the per-run nonce embedded in a SendEdge script (SR6).
+func extractSendNonce(script string) string {
+	for _, l := range strings.Split(script, "\n") {
+		if rest, ok := strings.CutPrefix(l, "echo hearthgate:"); ok {
+			if nonce, ok := strings.CutSuffix(rest, ":copied"); ok {
+				return nonce
+			}
+		}
+	}
+	return ""
 }
 
 // sendFiles are edge files with distinct content.
@@ -114,7 +127,8 @@ func untar(t *testing.T, data []byte) ([]string, map[string]string) {
 // commandLines are the docker commands the script runs after the move,
 // without the markers and nginx.conf's rollback around `nginx -t`.
 func commandLines(script string) []string {
-	_, after, _ := strings.Cut(script, "echo "+remote.MarkCopied+"\n")
+	copied, _, _ := edgeMarkers(extractSendNonce(script))
+	_, after, _ := strings.Cut(script, "echo "+copied+"\n")
 	var out []string
 	for _, l := range strings.Split(strings.TrimSpace(after), "\n") {
 		if strings.HasPrefix(l, "docker ") {
@@ -161,7 +175,7 @@ func TestSendEdgeEachCombination(t *testing.T) {
 				t.Errorf("has %v", res.Has())
 			}
 			script := strings.TrimPrefix(f.calls[1], "stream ")
-			if !strings.HasPrefix(script, "set -eu\nexec 2>&1\numask 022\nmkdir -p \"hearthgate\"\nchmod 0700 \"hearthgate\"\ncd \"hearthgate\"\n"+
+			if !strings.HasPrefix(script, "set -eu\nexec 2>&1\numask 077\n[ ! -L \"hearthgate\" ]\nmkdir -p \"hearthgate\"\nchmod 0700 \"hearthgate\"\ncd \"hearthgate\"\n"+
 				"rm -rf .incoming\nmkdir -m 0700 .incoming\ntar -x -f - -C .incoming\n") {
 				t.Errorf("script starts:\n%s", script)
 			}
@@ -220,7 +234,8 @@ func TestEdgeSendScript(t *testing.T) {
 	}
 	want := `set -eu
 exec 2>&1
-umask 022
+umask 077
+[ ! -L "/srv/hg-edge" ]
 mkdir -p "/srv/hg-edge"
 chmod 0700 "/srv/hg-edge"
 cd "/srv/hg-edge"
@@ -300,12 +315,17 @@ func TestSendEdgeFailures(t *testing.T) {
 	// nginx -t refuses: the files are in place, the reload never ran, and
 	// the old nginx.conf is back, so the edge isn't marked as having the
 	// new one.
-	f := &fakeSender{query: queryAnswer(files, changed), stream: func(on func(string)) error {
-		on(remote.MarkCopied)
-		on(actionMarker(render.ActionEdgeUp, 0))
-		on(actionMarker(render.ActionEdgeNginxReload, 0))
+	var f *fakeSender
+	markers := func() (copied, restored, actionPrefix string) {
+		return edgeMarkers(extractSendNonce(strings.TrimPrefix(f.calls[len(f.calls)-1], "stream ")))
+	}
+	f = &fakeSender{query: queryAnswer(files, changed), stream: func(on func(string)) error {
+		copied, restored, ap := markers()
+		on(copied)
+		on(actionMarkerWith(ap, render.ActionEdgeUp, 0))
+		on(actionMarkerWith(ap, render.ActionEdgeNginxReload, 0))
 		on("nginx: [emerg] unexpected \"}\"")
-		on(markRestored)
+		on(restored)
 		return errors.New("exit status 1")
 	}}
 	var lines []string
@@ -314,31 +334,58 @@ func TestSendEdgeFailures(t *testing.T) {
 		!res.Copied || !res.Restored || len(res.Has()) != 3 || slices.Contains(res.Has(), "nginx/nginx.conf") {
 		t.Errorf("nginx -t: %+v %v", res, err)
 	}
-	if !slices.Contains(lines, "docker compose exec -T nginx nginx -t ...") || slices.Contains(lines, actionMarker(render.ActionEdgeNginxReload, 0)) ||
+	if !slices.Contains(lines, "docker compose exec -T nginx nginx -t ...") ||
 		!slices.Contains(lines, "The edge's previous nginx.conf is back in place.") {
 		t.Errorf("progress %q", lines)
 	}
 
-	// The restored line counts only after nginx -t's marker.
+	// The restored line counts only after nginx -t's marker, and if an earlier
+	// action fails before nginx -t runs, Has() excludes untested nginx.conf (SR6).
 	f.stream = func(on func(string)) error {
-		on(remote.MarkCopied)
-		on(markRestored)
-		on(actionMarker(render.ActionEdgeUp, 0))
+		copied, restored, ap := markers()
+		on(copied)
+		on(restored)
+		on(actionMarkerWith(ap, render.ActionEdgeUp, 0))
 		return errors.New("exit status 1")
 	}
-	if res, _ = SendEdge(context.Background(), f, cfg, files, "push", nil); res.Restored || len(res.Has()) != 4 {
-		t.Errorf("early restored line: %+v", res)
+	if res, _ = SendEdge(context.Background(), f, cfg, files, "push", nil); res.Restored || len(res.Has()) != 3 || slices.Contains(res.Has(), "nginx/nginx.conf") {
+		t.Errorf("early restored line: %+v has=%v", res, res.Has())
 	}
 
-	// `up -d` fails after the move.
+	// `up -d` fails after the move (without nginx -t running, nginx.conf is not marked).
 	f.stream = func(on func(string)) error {
-		on(remote.MarkCopied)
-		on(actionMarker(render.ActionEdgeUp, 0))
+		copied, _, ap := markers()
+		on(copied)
+		on(actionMarkerWith(ap, render.ActionEdgeUp, 0))
 		return errors.New("exit status 1")
 	}
 	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
-	if err == nil || !strings.Contains(err.Error(), "the edge has its new files, but docker compose up -d --remove-orphans failed") || !res.Copied {
-		t.Errorf("up: %+v %v", res, err)
+	if err == nil || !strings.Contains(err.Error(), "the edge has its new files, but docker compose up -d --remove-orphans failed") || !res.Copied || slices.Contains(res.Has(), "nginx/nginx.conf") {
+		t.Errorf("up: %+v %v has=%v", res, err, res.Has())
+	}
+
+	// SR6: static (un-nonced) markers from untrusted container output cannot
+	// spoof Copied or Restored.
+	f.stream = func(on func(string)) error {
+		on(remote.MarkCopied)
+		on(markRestored)
+		return errors.New("exit status 1")
+	}
+	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
+	if err == nil || res.Copied || res.Restored {
+		t.Errorf("spoofed static markers accepted: %+v %v", res, err)
+	}
+
+	// SR6: when nginx is stopped on an installed edge, sending nginx.conf uses
+	// `docker compose up -d --remove-orphans` instead of failing `exec -T nginx`.
+	stoppedQuery := strings.Replace(queryAnswer(files, []string{"nginx/nginx.conf"}), "nginx\n", "", 1)
+	fStopped := &fakeSender{query: stoppedQuery}
+	res, err = SendEdge(context.Background(), fStopped, cfg, files, "push", nil)
+	if err != nil {
+		t.Fatalf("stopped nginx send: %v", err)
+	}
+	if got := commandLines(strings.TrimPrefix(fStopped.calls[1], "stream ")); !slices.Equal(got, []string{"docker compose up -d --remove-orphans"}) {
+		t.Errorf("stopped nginx ran %q, want [docker compose up -d --remove-orphans]", got)
 	}
 
 	// The archive never arrives: only what was there already counts.
@@ -481,5 +528,25 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 	}
 	if _, err := os.Stat(kept); !os.IsNotExist(err) {
 		t.Errorf("kept copy left after a pass: %v", err)
+	}
+
+	// SR6: a symlinked edge directory is refused by `[ ! -L ]`.
+	other := filepath.Join(home, "elsewhere")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(home, "edge-link")); err == nil {
+		script, err := EdgeSendScript("edge-link", sent, EdgeSendActions(sent, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		archive, _ := EdgeArchive(files, sent, testTime)
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Dir = home
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		cmd.Stdin = bytes.NewReader(archive)
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Errorf("symlinked edge dir succeeded:\n%s", out)
+		}
 	}
 }

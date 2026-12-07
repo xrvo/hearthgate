@@ -538,9 +538,9 @@ func manualCommands(cfg *config.Config, stale []string) edgeCommands {
 	}
 	return edgeCommands{
 		Dir:     dir,
-		Mkdir:   fmt.Sprintf("mkdir -p -m 700 %[1]s && mkdir -p -m 755 %[1]s/wireguard %[1]s/nginx", dir),
+		Mkdir:   fmt.Sprintf("mkdir -p %[1]s && chmod 700 %[1]s && mkdir -p -m 755 %[1]s/wireguard %[1]s/nginx", dir),
 		Chmod:   "cd " + dir + " && chmod 644 " + strings.Join(files, " "),
-		Extract: fmt.Sprintf("mkdir -p -m 700 %[1]s && tar -xpzf hearthgate-edge.tar.gz -C %[1]s", dir),
+		Extract: fmt.Sprintf("mkdir -p %[1]s && chmod 700 %[1]s && tar -xpzf hearthgate-edge.tar.gz -C %[1]s", dir),
 		Run:     commands(cs),
 	}
 }

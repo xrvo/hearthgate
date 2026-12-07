@@ -58,6 +58,9 @@ func TestUIReachNotice(t *testing.T) {
 		if got := strings.Contains(body, "Docker Desktop"); got != tc.open {
 			t.Errorf("%s: Docker Desktop caveat shown %v", tc.name, got)
 		}
+		if got := strings.Contains(body, "flush table ip hearthgate"); got != tc.open {
+			t.Errorf("%s: nftables flush hint shown %v", tc.name, got)
+		}
 	}
 	// Only the Dashboard carries it.
 	open = true

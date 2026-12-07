@@ -90,7 +90,7 @@ func TestAgentWhyAndFindings(t *testing.T) {
 		t.Errorf("rule %q", res[1].FirewallRule())
 	}
 	got := messages(AgentFindings(res))
-	for _, want := range []string{"fail agent beszel: the edge finds no container", "fail agent node: connecting to the VPS host on port 9100 timed out", rule, "sudo ufw allow from 10.211.0.0/24 to any port 9100 proto tcp"} {
+	for _, want := range []string{"warn agent beszel: the edge finds no container", "warn agent node: connecting to the VPS host on port 9100 timed out", rule, "sudo ufw allow from 10.211.0.0/24 to any port 9100 proto tcp"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("findings lack %q:\n%s", want, got)
 		}
@@ -111,10 +111,18 @@ func TestAgentWhyAndFindings(t *testing.T) {
 func TestPreflightRunsAgentCheck(t *testing.T) {
 	cfg := parse(t, agentsConfig)
 	r := &scriptRemote{run: "::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\nnginx\n", compose: "45800 open\n45801 timeout\n"}
-	got := messages(PreflightEdge(context.Background(), r, cfg, nil))
+	findings := PreflightEdge(context.Background(), r, cfg, nil)
+	got := messages(findings)
 	if len(r.called) != 2 || r.called[1] != wantAgentArgs ||
 		!strings.Contains(got, "ok agent beszel") || !strings.Contains(got, "--dport 9100 -j ACCEPT") {
 		t.Errorf("ran %q:\n%s", r.called, got)
+	}
+	// SR6: a stopped/firewalled agent emits StatusWarn, not StatusFail, so it
+	// does not block turning on SSH access.
+	for _, f := range findings {
+		if f.Status == StatusFail {
+			t.Errorf("down agent caused StatusFail in PreflightEdge: %+v", f)
+		}
 	}
 	if !strings.Contains(r.called[0], "test -f compose.yml") {
 		t.Errorf("preflight looks for the wrong compose file: %s", r.called[0])
@@ -217,8 +225,34 @@ func TestAgentCheckBatches(t *testing.T) {
 		agents = append(agents, config.EdgeAgent{Name: "a" + strconv.Itoa(i), Target: config.Target{Host: "agent", Port: 80}, Port: 45800 + i})
 	}
 	args, err := AgentCheckArgs(agents)
-	if err != nil || strings.Count(args, " & wait; c ") != 2 || !strings.HasSuffix(args, "& wait'") || strings.Count(args, " & ") != 25 {
+	wantWaits := (len(agents) - 1) / agentCheckBatch
+	if err != nil || strings.Count(args, " & wait; c ") != wantWaits || !strings.HasSuffix(args, "& wait'") || strings.Count(args, " & ") != 25 {
 		t.Errorf("args (%v): %s", err, args)
+	}
+}
+
+// SR6: ResultFor checks target match (including host:<port> -> EdgeHostIP:<port>)
+// and rejects stale checks older than AgentCheckMaxAge.
+func TestAgentCheckResultForTargetAndAge(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	chk := AgentCheck{
+		At: t0,
+		Results: []AgentCheckResult{
+			{Name: "beszel", Port: 45800, Dial: "beszel-agent:45876", TPort: 45876, Reach: AgentPortClosed},
+			{Name: "node", Port: 45801, Host: true, Dial: config.EdgeHostIP + ":9100", TPort: 9100, Reach: AgentTimedOut},
+		},
+	}
+	if _, ok := chk.ResultFor("beszel", 45800, "beszel-agent:45876", t0.Add(time.Minute)); !ok {
+		t.Error("matching target and fresh age rejected")
+	}
+	if _, ok := chk.ResultFor("node", 45801, "host:9100", t0.Add(time.Minute)); !ok {
+		t.Error("matching host:<port> target rejected")
+	}
+	if _, ok := chk.ResultFor("beszel", 45800, "other-agent:45876", t0.Add(time.Minute)); ok {
+		t.Error("changed target matched stale Result")
+	}
+	if _, ok := chk.ResultFor("beszel", 45800, "beszel-agent:45876", t0.Add(AgentCheckMaxAge+time.Second)); ok {
+		t.Error("expired check matched ResultFor")
 	}
 }
 
