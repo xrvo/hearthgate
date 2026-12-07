@@ -1,0 +1,134 @@
+package render_test
+
+// CY2: guard tests for the repo-wide rules (AGENTS.md § Hard rules, plan
+// decisions 9 and 13) and for README's commands matching what the UI shows.
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/render"
+)
+
+// repoRoot walks up from the package directory to the directory with go.mod.
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			t.Fatal("go.mod not found above the test's directory")
+		}
+		dir = up
+	}
+}
+
+func readRepoFile(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestGoModRequires: no new dependency without the owner (decision 9).
+// golang.org/x/crypto is for ssh, golang.org/x/sys is its indirect
+// dependency, and gopkg.in/yaml.v3 was approved earlier for hearthgate.yml.
+func TestGoModRequires(t *testing.T) {
+	allowed := map[string]bool{
+		"golang.org/x/crypto": true,
+		"golang.org/x/sys":    true,
+		"gopkg.in/yaml.v3":    true,
+	}
+	req := regexp.MustCompile(`^\s*(?:require\s+)?([a-z0-9.\-]+\.[a-z]+/\S+)\s+v\S+`)
+	for _, line := range strings.Split(readRepoFile(t, "go.mod"), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "module ") {
+			continue
+		}
+		if m := req.FindStringSubmatch(line); m != nil && !allowed[m[1]] {
+			t.Errorf("go.mod requires %s: a new dependency needs the owner (plan decision 9)", m[1])
+		}
+	}
+}
+
+// TestNoOsExec: Hearthgate runs no outside program (the image is FROM scratch).
+func TestNoOsExec(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && (d.Name() == ".local" || d.Name() == ".git" || d.Name() == "vendor") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imp := range f.Imports {
+			if imp.Path.Value == `"os/exec"` {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("%s imports os/exec: Hearthgate runs no outside program", rel)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReadmeEarlyRelease: the notice stays right under the title block.
+func TestReadmeEarlyRelease(t *testing.T) {
+	readme := readRepoFile(t, "README.md")
+	title := strings.Index(readme, "<h1")
+	notice := strings.Index(readme, "> **Early release.**")
+	if title < 0 || notice < 0 {
+		t.Fatal("README.md lost its title or its early-release notice")
+	}
+	between := readme[title:notice]
+	if strings.Contains(between, "\n#") || strings.Count(between, "\n") > 15 {
+		t.Error("README.md's early-release notice is no longer under its title")
+	}
+}
+
+// TestReadmeMatchesUI: README's commands are the ones the UI renders.
+func TestReadmeMatchesUI(t *testing.T) {
+	readme := readRepoFile(t, "README.md")
+	// The start-up hint in cmd/web/main.go (package main, so read its source).
+	m := regexp.MustCompile(`Run: (docker compose exec \S+ \S+ reset-password)`).FindStringSubmatch(readRepoFile(t, "cmd/web/main.go"))
+	if m == nil {
+		t.Fatal("cmd/web/main.go no longer prints the reset-password command")
+	}
+	want := map[string]string{
+		"reset-password":   m[1],
+		"restart":          render.ActionHomeRestartWireGuard.Commands()[0],
+		"DOCKER-USER rule": monitor.UIReachRule,
+	}
+	for what, s := range want {
+		if !strings.Contains(readme, s) {
+			t.Errorf("README.md's %s differs from the UI's %q", what, s)
+		}
+	}
+}

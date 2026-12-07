@@ -24,7 +24,8 @@ import (
 // holds the code's SHA-256, never the code. A code works once: the first
 // right guess removes the file, so a second claim finds it closed. While
 // nobody has chosen a password, each start makes a new code (the old one
-// can't be printed again). `web reset-password` makes a new code and removes
+// can't be printed again). `docker compose exec hearthgate hearthgate
+// reset-password` makes a new code and removes
 // the password, which reopens the claim; that runs in a separate process
 // (docker compose exec), so the server reads the file on every check rather
 // than keeping the code in memory.
@@ -125,7 +126,7 @@ func (c *SetupCode) atStart() (string, error) {
 	return c.renew()
 }
 
-// reset is `web reset-password`: a new code, then no password.
+// reset is `docker compose exec hearthgate hearthgate reset-password`: a new code, then no password.
 func (c *SetupCode) reset() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
