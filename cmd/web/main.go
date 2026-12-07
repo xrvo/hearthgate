@@ -299,7 +299,8 @@ func newHTTPServer(h http.Handler, cert tls.Certificate, log io.Writer) *http.Se
 
 func printCode(w io.Writer, code string) {
 	fmt.Fprintf(w, "Setup code: %s\n", code)
-	fmt.Fprintln(w, "Open https://<this server>:8484 (or the port set by HEARTHGATE_WEB_PORT), check that the browser shows the fingerprint above, and enter the code to choose a password. The code works once.")
+	// CD1: the port is fixed in the compose file; no HEARTHGATE_WEB_PORT any more.
+	fmt.Fprintln(w, "Open https://<this server>:8484, check that the browser shows the fingerprint above, and enter the code to choose a password. The code works once.")
 }
 
 func resetPassword(o options) int {
