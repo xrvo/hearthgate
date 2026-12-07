@@ -16,6 +16,9 @@ import (
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
+// EdgePostUp is edge wg0.conf's PostUp line, word for word (SR3).
+const EdgePostUp = "iptables-restore --noflush " + EdgeRulesInContainer
+
 // edgeData is what the edge templates read. Only the keys and the edge hash
 // come from Input; everything else is a fixed address or port, so the rules
 // file is the same for every install.
@@ -117,11 +120,20 @@ func renderEdgeTunnel(in Input) (Files, error) {
 	if err := executeEdge(files, EdgeWireGuardConf, TmplEdgeWireGuard, d); err != nil {
 		return nil, err
 	}
+	if err := checkEdgePostUp(files[EdgeWireGuardConf].Content); err != nil {
+		return nil, err
+	}
 	// The rules template gets no key: it is static.
 	if err := executeEdge(files, EdgeRules, TmplEdgeRules, newEdgeData()); err != nil {
 		return nil, err
 	}
 	return files, nil
+}
+
+// checkEdgePostUp is a last guard on the rendered edge wg0.conf matching
+// checkHomePostUp (SR3).
+func checkEdgePostUp(conf []byte) error {
+	return checkWireGuardPostUp("render edge tunnel", EdgePostUp, conf)
 }
 
 func renderEdgeNginx(in Input, edgeHash string) (Files, error) {

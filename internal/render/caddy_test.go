@@ -129,6 +129,12 @@ func TestCaddyFeatures(t *testing.T) {
 		if _, has := srv["routes"]; has != (name == "srv0") {
 			t.Errorf("%s routes present = %v", name, has)
 		}
+		if srv["read_header_timeout"] != float64(caddyReadHeaderTimeout) {
+			t.Errorf("%s read_header_timeout = %v, want %v", name, srv["read_header_timeout"], float64(caddyReadHeaderTimeout))
+		}
+		if srv["idle_timeout"] != float64(caddyIdleTimeout) {
+			t.Errorf("%s idle_timeout = %v, want %v", name, srv["idle_timeout"], float64(caddyIdleTimeout))
+		}
 	}
 
 	issuer := func(yaml string) map[string]any {
@@ -215,6 +221,17 @@ func TestCaddyRefusesHostile(t *testing.T) {
 		"colon target":       target("a:1", 80),
 		"space target":       target("a b", 80),
 		"dash target":        target("-a", 80),
+		"IPv4 target":        target("169.254.169.254", 80),
+		"loopback target":    target("127.0.0.1", 8484),
+		"FQDN target":        target("metadata.google.internal", 80),
+		"decimal IP target":  target("2130706433", 80),
+		"hex IP target":      target("0x7f000001", 80),
+		"localhost target":   target("localhost", 80),
+		"caddy target":       target("caddy", 443),
+		"wireguard target":   target("wireguard", 51820),
+		"nginx target":       target("nginx", 443),
+		"hearthgate target":  target("hearthgate", 8484),
+		"compose target":     target("hearthgate-caddy-1", 443),
 		"empty target":       target("", 80),
 		"long target":        target(strings.Repeat("a", 64), 80),
 		"port 0":             target("a", 0),

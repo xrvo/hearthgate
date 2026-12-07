@@ -21,15 +21,22 @@ import (
 // LetsEncryptStagingDir is the ACME directory tls.ca letsencrypt-staging uses.
 const LetsEncryptStagingDir = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
-// caddyProxyTimeout is how long the PROXY wrapper waits for the header.
-const caddyProxyTimeout = 5 * time.Second
+const (
+	// caddyProxyTimeout is how long the PROXY wrapper waits for the header.
+	caddyProxyTimeout = 5 * time.Second
+	// caddyReadHeaderTimeout bounds slow HTTP header reads (Slowloris; SR3).
+	caddyReadHeaderTimeout = 10 * time.Second
+	// caddyIdleTimeout bounds idle keep-alive connections through edge nginx (SR3).
+	caddyIdleTimeout = 2 * time.Minute
+)
 
 // The grammar of spikes/formats.md, checked again here so that nothing
 // rendered depends on the caller having parsed the settings. A target host
-// can't hold '{', so no Caddy placeholder ({env.…}, {file.…}) reaches a dial.
+// can't hold '{', so no Caddy placeholder ({env.…}, {file.…}) reaches a dial,
+// and cannot hold '.' or name a Hearthgate service (SR3).
 var (
 	caddyHostnameRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	caddyTargetRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
+	caddyTargetRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 	caddyEmailRe    = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
 )
 
@@ -54,9 +61,11 @@ type caddyHTTPApp struct {
 }
 
 type caddyServer struct {
-	Listen           []string       `json:"listen"`
-	ListenerWrappers []caddyWrapper `json:"listener_wrappers"`
-	Routes           []caddyRoute   `json:"routes,omitempty"`
+	Listen            []string       `json:"listen"`
+	ReadHeaderTimeout time.Duration  `json:"read_header_timeout,omitempty"`
+	IdleTimeout       time.Duration  `json:"idle_timeout,omitempty"`
+	ListenerWrappers  []caddyWrapper `json:"listener_wrappers"`
+	Routes            []caddyRoute   `json:"routes,omitempty"`
 }
 
 // caddyWrapper is a listener wrapper: proxy_protocol (with the other
@@ -137,7 +146,7 @@ func checkCaddyInput(s *config.Settings) error {
 			return fmt.Errorf("hostname %q is listed twice", p.Hostname)
 		}
 		seen[p.Hostname] = true
-		if !caddyTargetRe.MatchString(p.Target.Host) || p.Target.Port < 1 || p.Target.Port > 65535 {
+		if !caddyTargetRe.MatchString(p.Target.Host) || !config.ValidTargetHost(p.Target.Host) || p.Target.Port < 1 || p.Target.Port > 65535 {
 			return fmt.Errorf("%s: target %q is not container:port", p.Hostname, p.Target.String())
 		}
 	}
@@ -194,13 +203,17 @@ func caddyFromSettings(s *config.Settings) caddyConfig {
 		Apps: caddyApps{
 			HTTP: caddyHTTPApp{Servers: map[string]caddyServer{
 				"srv0": {
-					Listen:           []string{":" + strconv.Itoa(config.PublicHTTPSPort)},
-					ListenerWrappers: []caddyWrapper{proxy, {Wrapper: "tls"}},
-					Routes:           routes,
+					Listen:            []string{":" + strconv.Itoa(config.PublicHTTPSPort)},
+					ReadHeaderTimeout: caddyReadHeaderTimeout,
+					IdleTimeout:       caddyIdleTimeout,
+					ListenerWrappers:  []caddyWrapper{proxy, {Wrapper: "tls"}},
+					Routes:            routes,
 				},
 				"srv1": {
-					Listen:           []string{":" + strconv.Itoa(config.PublicHTTPPort)},
-					ListenerWrappers: []caddyWrapper{proxy},
+					Listen:            []string{":" + strconv.Itoa(config.PublicHTTPPort)},
+					ReadHeaderTimeout: caddyReadHeaderTimeout,
+					IdleTimeout:       caddyIdleTimeout,
+					ListenerWrappers:  []caddyWrapper{proxy},
 				},
 			}},
 			TLS: caddyTLSApp{Automation: caddyAutomation{Policies: []caddyPolicy{{Issuers: []caddyIssuer{issuer}}}}},

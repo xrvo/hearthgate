@@ -171,6 +171,24 @@ func TestEdgeWireGuardConf(t *testing.T) {
 			t.Errorf("wg0.conf has %q", bad)
 		}
 	}
+	// SR3: checkEdgePostUp enforces the exact PostUp line and refuses any
+	// extra wg-quick hooks, matching checkHomePostUp.
+	if err := checkEdgePostUp(renderEdgeFiles(t, in, "")[EdgeWireGuardConf].Content); err != nil {
+		t.Errorf("checkEdgePostUp on rendered edge wg0.conf: %v", err)
+	}
+	for _, bad := range []string{
+		"PostUp = x",
+		"PostUp = " + EdgePostUp + "; id",
+		"PostDown = id",
+		"PreUp = id",
+		"postup = " + EdgePostUp,
+		"PostUp = " + EdgePostUp + "\nPostUp = " + EdgePostUp,
+		"",
+	} {
+		if checkEdgePostUp([]byte(bad+"\n")) == nil {
+			t.Errorf("checkEdgePostUp accepted %q", bad)
+		}
+	}
 }
 
 // edgeNoComments drops the # comment lines, which may name what the

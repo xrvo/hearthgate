@@ -188,7 +188,7 @@ func CheckAgent(a EdgeAgent) error {
 	if !reAgentName.MatchString(a.Name) {
 		errs = append(errs, fmt.Errorf("name %q must be lowercase letters, digits and '-', starting and ending with a letter or digit (at most %d)", a.Name, MaxAgentNameLen))
 	}
-	if !reContainer.MatchString(a.Target.Host) || !validPort(a.Target.Port) {
+	if !ValidTargetHost(a.Target.Host) || !validPort(a.Target.Port) {
 		errs = append(errs, fmt.Errorf("target %q must be container:port or %s:port", a.Target.String(), HostTarget))
 	}
 	if err := CheckAgentPort(a.Port); err != nil {
@@ -505,8 +505,39 @@ func (r *ResolvedEdge) check() error {
 	return nil
 }
 
+// endpointBlockedPrefixes are IP ranges that must never be used as home
+// WireGuard's Endpoint (SR3): RFC 1122 "this network", limited broadcast,
+// and Hearthgate's internal subnets/addresses. On hearthgate-mgmt, the
+// bridge gateway (10.210.2.1), home WireGuard (MgmtHomeIP) and the Docker
+// container range (MgmtRange) are blocked while leaving the unallocated
+// static space used by the e2e stand-in VPS outside MgmtRange.
+var endpointBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix(TunnelSubnet),
+	netip.MustParsePrefix(DMZSubnet),
+	netip.MustParsePrefix("10.210.2.1/32"),
+	netip.MustParsePrefix(MgmtHomeIP + "/32"),
+	netip.MustParsePrefix(MgmtRange),
+	netip.MustParsePrefix(EdgeSubnet),
+}
+
 // ValidEndpointIP reports whether ip may go into home's Endpoint: a valid
-// IPv4 or IPv6 address with no zone, not unspecified, loopback or multicast.
+// IPv4 or IPv6 address (not IPv4-mapped IPv6) with no zone, not unspecified,
+// loopback, multicast, link-local, 0.0.0.0/8, broadcast, or one of
+// Hearthgate's internal subnets/addresses (SR3).
 func ValidEndpointIP(ip netip.Addr) bool {
-	return ip.IsValid() && ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast()
+	if !ip.IsValid() || ip.Zone() != "" || ip.Is4In6() {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return false
+	}
+	for _, p := range endpointBlockedPrefixes {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
