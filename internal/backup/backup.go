@@ -19,16 +19,20 @@
 //	                     of the above) as additional data
 //	sum        32 bytes  SHA-256 of everything before it
 //
-// PBKDF2 derives 64 bytes: the AES key, then the check key. The two
-// unkeyed sums let Open say a file is damaged (or cut short) without the
-// passphrase, so each failure has its own error. Open checks everything
-// before it returns, and the caller writes only what it returned.
+// PBKDF2 derives a 32-byte master key (single block, version 2; SR2), and
+// HKDF-SHA256 expands it into independent AES and check keys so defender and
+// offline attacker pay the same PBKDF2 cost. Version 1 backups (64-byte
+// PBKDF2) remain readable by Open. The two unkeyed sums let Open say a file
+// is damaged (or cut short) without the passphrase, so each failure has its
+// own error. Open checks everything before it returns, and the caller writes
+// only what it returned.
 package backup
 
 import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
@@ -44,20 +48,27 @@ const (
 	// Magic starts every backup file.
 	Magic = "HGBACKUP"
 	// Version is the format this package writes and the newest it reads.
-	Version = 1
+	// SR2: version 2 uses single-block PBKDF2 + HKDF-SHA256 key expansion;
+	// Open still reads version 1 backups.
+	Version    = 2
+	minVersion = 1
 	// MaxSize caps a backup file. Settings and keys are a few KB.
 	MaxSize = 256 << 10
 	// FileExt is the extension of a backup's file name.
 	FileExt = ".hgbackup"
 
 	// minIterations and maxIterations bound the rounds a file may ask for.
+	// SR2: lowered from 10_000_000 to bound CPU cost on untrusted headers.
 	minIterations = 1000
-	maxIterations = 10_000_000
+	maxIterations = 2_000_000
 
-	saltLen   = 16
-	nonceLen  = 12
-	sumLen    = sha256.Size
-	headerLen = len(Magic) + 1 + 4 + saltLen + nonceLen + sumLen + 4 + sumLen
+	saltLen     = 16
+	nonceLen    = 12
+	gcmTagLen   = 16
+	sumLen      = sha256.Size
+	headerLen   = len(Magic) + 1 + 4 + saltLen + nonceLen + sumLen + 4 + sumLen
+	hkdfInfoEnc = "hearthgate-backup-v2-enc"
+	hkdfInfoChk = "hearthgate-backup-v2-check"
 
 	formatName = "hearthgate-backup"
 )
@@ -92,13 +103,30 @@ type payload struct {
 	Files   map[string][]byte `json:"files"`
 }
 
-// keys derives the AES key and the check key from passphrase.
-func keys(passphrase string, salt []byte, iter int) (enc, check []byte, err error) {
-	k, err := pbkdf2.Key(sha256.New, passphrase, salt, iter, 64)
+// keys derives the AES key and the check key from passphrase for format v.
+// Version 2 derives one 32-byte PBKDF2 block and expands two domain-separated
+// keys via HKDF-SHA256; version 1 (legacy read-only) derives 64 bytes directly.
+func keys(v byte, passphrase string, salt []byte, iter int) (enc, check []byte, err error) {
+	if v == 1 {
+		k, err := pbkdf2.Key(sha256.New, passphrase, salt, iter, 64)
+		if err != nil {
+			return nil, nil, err
+		}
+		return k[:32], k[32:], nil
+	}
+	master, err := pbkdf2.Key(sha256.New, passphrase, salt, iter, 32)
 	if err != nil {
 		return nil, nil, err
 	}
-	return k[:32], k[32:], nil
+	enc, err = hkdf.Expand(sha256.New, master, hkdfInfoEnc, 32)
+	if err != nil {
+		return nil, nil, err
+	}
+	check, err = hkdf.Expand(sha256.New, master, hkdfInfoChk, 32)
+	if err != nil {
+		return nil, nil, err
+	}
+	return enc, check, nil
 }
 
 func checkSum(key, data []byte) []byte {
@@ -124,7 +152,7 @@ func Seal(c Contents, passphrase string) ([]byte, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	enc, check, err := keys(passphrase, salt[:], Iterations)
+	enc, check, err := keys(Version, passphrase, salt[:], Iterations)
 	if err != nil {
 		return nil, err
 	}
@@ -178,10 +206,11 @@ func Open(data []byte, passphrase string) (*Contents, error) {
 	if len(data) == len(Magic) {
 		return nil, ErrTruncated
 	}
-	switch v := data[len(Magic)]; {
+	v := data[len(Magic)]
+	switch {
 	case v > Version:
 		return nil, fmt.Errorf("%w (it is format %d; this one reads up to %d)", ErrNewerVersion, v, Version)
-	case v != Version:
+	case v < minVersion:
 		return nil, ErrDamaged
 	}
 	if len(data) < headerLen {
@@ -192,7 +221,9 @@ func Open(data []byte, passphrase string) (*Contents, error) {
 		return nil, ErrDamaged
 	}
 	off := len(Magic) + 1
-	iter := int(binary.BigEndian.Uint32(h[off:]))
+	// SR2: check uint32 bounds before converting to int so 32-bit platforms
+	// cannot wrap values >= 0x80000000 negative and panic on slicing.
+	iterU := binary.BigEndian.Uint32(h[off:])
 	off += 4
 	salt := h[off : off+saltLen]
 	off += saltLen
@@ -201,11 +232,14 @@ func Open(data []byte, passphrase string) (*Contents, error) {
 	check := h[off : off+sumLen]
 	checked := h[:off]
 	off += sumLen
-	n := int(binary.BigEndian.Uint32(h[off:]))
-	if n > MaxSize {
+	nU := binary.BigEndian.Uint32(h[off:])
+	if nU < gcmTagLen || nU > MaxSize {
 		return nil, ErrDamaged
 	}
-	want := headerLen + n + sumLen
+	want := headerLen + int(nU) + sumLen
+	if want < headerLen+sumLen || want > MaxSize {
+		return nil, ErrDamaged
+	}
 	switch {
 	case len(data) > want:
 		return nil, ErrDamaged
@@ -215,13 +249,13 @@ func Open(data []byte, passphrase string) (*Contents, error) {
 	if s := sha256.Sum256(data[:want-sumLen]); !bytes.Equal(s[:], data[want-sumLen:]) {
 		return nil, ErrDamaged
 	}
-	if iter < minIterations || iter > maxIterations {
+	if iterU < minIterations || iterU > maxIterations {
 		return nil, ErrDamaged
 	}
 	if passphrase == "" {
 		return nil, ErrNoPassphrase
 	}
-	enc, ck, err := keys(passphrase, salt, iter)
+	enc, ck, err := keys(v, passphrase, salt, int(iterU))
 	if err != nil {
 		return nil, err
 	}

@@ -50,6 +50,19 @@ const minPassphrase = 12
 // restoreWait bounds the wait for a running operation or the edge poll.
 const restoreWait = 15 * time.Second
 
+// backupCryptoSem serializes PBKDF2-heavy Seal and Open calls so concurrent
+// requests cannot multiply CPU usage (SR2).
+var backupCryptoSem = make(chan struct{}, 1)
+
+func acquireBackupCrypto(ctx context.Context) (func(), error) {
+	select {
+	case backupCryptoSem <- struct{}{}:
+		return func() { <-backupCryptoSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // backupOut, when set, is where a restore writes the home files in place of
 // project.OutDir (tests).
 var backupOut string
@@ -90,9 +103,18 @@ func (s *server) renderBackup(w http.ResponseWriter, r *http.Request, status int
 	s.render(w, r, status, "settings/backup", page{Title: "Backup", Nav: "settings", Data: d})
 }
 
-// backupContents reads the files a backup holds. A missing required file
-// is an error that says the setup isn't finished.
+// backupContents reads the files a backup holds under the editor, deploy-key
+// and known_hosts locks so the snapshot cannot span a concurrent edit (SR2).
+// A missing required file is an error that says the setup isn't finished.
 func (s *server) backupContents() (map[string][]byte, error) {
+	ed := s.configEdit()
+	ed.mu.Lock()
+	defer ed.mu.Unlock()
+	deployKeyMu.Lock()
+	defer deployKeyMu.Unlock()
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+
 	data, err := os.OpenRoot(s.dir)
 	if err != nil {
 		return nil, err
@@ -141,7 +163,13 @@ func (s *server) backupDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now().UTC()
+	releaseCrypto, err := acquireBackupCrypto(r.Context())
+	if err != nil {
+		s.renderBackup(w, r, http.StatusServiceUnavailable, "Another backup or restore is busy. Try again in a moment.")
+		return
+	}
 	out, err := backup.Seal(backup.Contents{Created: now, Hearth: s.supportVersion(), Files: files}, pass)
+	releaseCrypto()
 	if err != nil {
 		s.log.Printf("backup: %v", err)
 		s.renderBackup(w, r, http.StatusInternalServerError, sentence("The backup couldn't be made: "+err.Error()))
@@ -262,7 +290,8 @@ func checkKnownHosts(b []byte) error {
 
 func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 	nothing := " Nothing was written."
-	if s.restoreExisting() && r.PostFormValue("replace") != "yes" {
+	replace := r.PostFormValue("replace") == "yes"
+	if s.restoreExisting() && !replace {
 		s.renderRestore(w, r, http.StatusConflict,
 			"This Hearthgate already has settings or keys. Tick the box to replace them with the backup’s, then restore again."+nothing)
 		return
@@ -282,7 +311,15 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 		s.renderRestore(w, r, http.StatusUnprocessableEntity, "The file couldn't be read."+nothing)
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), restoreWait)
+	defer cancel()
+	releaseCrypto, err := acquireBackupCrypto(ctx)
+	if err != nil {
+		s.renderRestore(w, r, http.StatusConflict, "Another backup or restore is running: wait for it to finish, then restore again."+nothing)
+		return
+	}
 	c, err := backup.Open(data, r.PostFormValue("passphrase"))
+	releaseCrypto()
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		if errors.Is(err, backup.ErrTooLarge) {
@@ -297,15 +334,20 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// One operation at a time: wait out the edge poll, refuse a running
-	// operation.
-	ctx, cancel := context.WithTimeout(r.Context(), restoreWait)
-	defer cancel()
-	if s.ops.running() || s.ops.lock.Lock(ctx) != nil {
+	// SR2: reserve the operation runner + OpLock exclusively so neither Apply
+	// nor a concurrent restore can interleave, and re-check restoreExisting
+	// under the lock.
+	releaseOp, err := s.ops.beginExclusive(ctx)
+	if err != nil {
 		s.renderRestore(w, r, http.StatusConflict, "Another operation is running: wait for it to finish, then restore again."+nothing)
 		return
 	}
-	defer s.ops.lock.Unlock()
+	defer releaseOp()
+	if s.restoreExisting() && !replace {
+		s.renderRestore(w, r, http.StatusConflict,
+			"This Hearthgate already has settings or keys. Tick the box to replace them with the backup’s, then restore again."+nothing)
+		return
+	}
 	changes, err := s.restore(ctx, rs)
 	if err != nil {
 		s.log.Printf("restore: %v", err)
@@ -337,10 +379,13 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 }
 
 // restore renders the home files from rs (nothing is written if that
-// fails), then writes the keys and home files (ApplyPlan), the SSH files and
-// the settings. The wizard's marker goes: the restored settings aren't a
-// wizard run.
+// fails), then writes the keys and home files (ApplyPlan), keeps the
+// rendered edge files, writes the settings, updates or clears the SSH key
+// and known_hosts, and drops stale edge/SSH tracking state (SR2).
 func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, error) {
+	if err := s.configEdit().canRestore(); err != nil {
+		return nil, fmt.Errorf("%w. Nothing was written", err)
+	}
 	p := s.ops.project()
 	if backupOut != "" {
 		p.Out = backupOut
@@ -353,35 +398,92 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if err != nil {
 		return nil, fmt.Errorf("the home files couldn't be written: %w", err)
 	}
-	if err := s.saveEdgeApplied(plan.Files); err != nil { // CB8: the edge files the restored keys make
-		s.log.Printf("restore: keeping the edge files: %v", err)
-	}
-	if rs.Key != nil {
-		deployKeyMu.Lock()
-		err := writeFileAtomic(s.state, fileDeployKey, rs.Key, project.DataFileMode)
-		if err == nil {
-			err = writeFileAtomic(s.state, fileDeployPublic, rs.Pub, 0o644)
-		}
-		deployKeyMu.Unlock()
-		if err != nil {
-			return nil, fmt.Errorf("the keys are restored, but the SSH key couldn't be written: %w", err)
-		}
-	}
-	if rs.Known != nil {
-		knownHostsMu.Lock()
-		err := writeFileAtomic(s.state, fileKnownHosts, rs.Known, project.DataFileMode)
-		knownHostsMu.Unlock()
-		if err != nil {
-			return nil, fmt.Errorf("the keys are restored, but %s couldn't be written: %w", fileKnownHosts, err)
-		}
+	if err := s.saveEdgeApplied(plan.Files); err != nil { // CB8/SR2: fail rather than leave stale edge-applied.json
+		return nil, fmt.Errorf("the home files were written, but the edge files couldn't be kept: %w", err)
 	}
 	if err := s.configEdit().restore(rs.Settings); err != nil {
 		return nil, fmt.Errorf("the keys are restored, but the settings couldn't be written: %w", err)
 	}
-	if err := s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// SR2: update or clear the SSH deploy key and known_hosts so pre-existing
+	// credentials (including the key newServer created at start) never survive
+	// a restore whose backup omits them.
+	deployKeyMu.Lock()
+	var keyErr error
+	if rs.Key != nil {
+		keyErr = writeFileAtomic(s.state, fileDeployPublic, rs.Pub, 0o644)
+		if keyErr == nil {
+			keyErr = writeFileAtomic(s.state, fileDeployKey, rs.Key, project.DataFileMode)
+			if keyErr != nil {
+				s.state.Remove(fileDeployPublic)
+			}
+		}
+	} else {
+		keyErr = removeIfExists(s.state, fileDeployKey)
+		if err := removeIfExists(s.state, fileDeployPublic); keyErr == nil {
+			keyErr = err
+		}
+	}
+	deployKeyMu.Unlock()
+	if keyErr != nil {
+		return nil, fmt.Errorf("the keys are restored, but the SSH key couldn't be updated: %w", keyErr)
+	}
+	knownHostsMu.Lock()
+	var khErr error
+	if rs.Known != nil {
+		khErr = writeFileAtomic(s.state, fileKnownHosts, rs.Known, project.DataFileMode)
+	} else {
+		khErr = removeIfExists(s.state, fileKnownHosts)
+	}
+	knownHostsMu.Unlock()
+	if khErr != nil {
+		return nil, fmt.Errorf("the keys are restored, but %s couldn't be updated: %w", fileKnownHosts, khErr)
+	}
+	// SR2: clear stale edge marks, DNS cache, wizard marker and any cached SSH
+	// connection test from before the restore.
+	edgeCopiedMu.Lock()
+	if err := removeIfExists(s.state, fileEdgeCopied); err != nil {
 		s.log.Printf("restore: %v", err)
 	}
+	edgeCopiedMu.Unlock()
+	staleCountMu.Lock()
+	delete(staleCountCache, s.dir)
+	staleCountMu.Unlock()
+	if err := removeIfExists(s.state, fileEdgeOnEdge); err != nil {
+		s.log.Printf("restore: %v", err)
+	}
+	if err := removeIfExists(s.state, fileWizardRun); err != nil {
+		s.log.Printf("restore: %v", err)
+	}
+	resolveCaches.Delete(s.ops)
+	s.edge().setTest(nil)
 	return changes, nil
+}
+
+func removeIfExists(root *os.Root, name string) error {
+	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// canRestore checks, before ApplyPlan writes anything, that hearthgate.yml
+// is absent or a regular file (SR2).
+func (e *configEditor) canRestore() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	root, err := os.OpenRoot(e.s.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if info, err := root.Lstat(project.ConfigName); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", project.ConfigName)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // restore replaces hearthgate.yml with out, a restored file, as the UI's
