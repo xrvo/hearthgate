@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,8 +101,7 @@ func supportFixture(t *testing.T, c *configHarness, st *fake.Store) (secrets []s
 	sshKey := string(pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: raw}))
 	writeTestFile(t, filepath.Join(data, "tls.key"), tlsKey)
 	writeTestFile(t, filepath.Join(data, "id_ed25519"), sshKey)
-	writeTestFile(t, filepath.Join(data, "setup-code"), hashCode("ABCDEFGHJKLMNPQR"))
-	secrets = append(secrets, hex.EncodeToString(priv.Seed()), base64.StdEncoding.EncodeToString(raw[:48]), hashCode("ABCDEFGHJKLMNPQR"))
+	secrets = append(secrets, hex.EncodeToString(priv.Seed()), base64.StdEncoding.EncodeToString(raw[:48]))
 	for _, p := range []string{tlsKey, sshKey} {
 		for _, line := range strings.Split(p, "\n") {
 			if len(line) > 20 && !strings.HasPrefix(line, "-----") {
@@ -202,7 +202,7 @@ func TestSupportBundleHoldsNoKeyMaterial(t *testing.T) {
 			t.Errorf("no %s in the bundle; it holds %v", p, keysOf(files))
 		}
 	}
-	for _, p := range []string{"state.json", "id_ed25519", "password", "setup-code", "tls.key"} {
+	for _, p := range []string{"state.json", "id_ed25519", "password", "tls.key"} {
 		if files["data/"+p] != supportMarker+"\n" {
 			t.Errorf("data/%s = %q, want the marker", p, files["data/"+p])
 		}
@@ -230,6 +230,23 @@ func TestSupportBundleHoldsNoKeyMaterial(t *testing.T) {
 		if p != "README.txt" && !strings.Contains(files["README.txt"], p) {
 			t.Errorf("README doesn't list %s", p)
 		}
+	}
+
+	// SR4: setup-code invalidates HTTP sessions when present, so check its
+	// redaction directly through supportEntries.
+	codeHash := hashCode("ABCDEFGHJKLMNPQR")
+	writeTestFile(t, filepath.Join(c.s.state.Name(), fileSetupCode), codeHash)
+	var sawSetupMarker bool
+	for _, e := range c.s.supportEntries(httptest.NewRequest("GET", "/settings/support/bundle", nil)) {
+		if e.Path == "data/setup-code" && string(e.Content) == supportMarker+"\n" {
+			sawSetupMarker = true
+		}
+		if strings.Contains(string(e.Content), codeHash) {
+			t.Errorf("%s leaks setup-code hash", e.Path)
+		}
+	}
+	if !sawSetupMarker {
+		t.Error("data/setup-code not redacted in supportEntries")
 	}
 }
 
