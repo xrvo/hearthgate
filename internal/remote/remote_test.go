@@ -3,6 +3,9 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"go/parser"
 	"go/token"
@@ -213,27 +216,263 @@ func TestChangedHostKeyRefused(t *testing.T) {
 	}
 }
 
-// ctl's accept-new pins the key on first use and says so, even without
-// Stderr.
-func TestAcceptNew(t *testing.T) {
+// SR1: PinnedKeys skips malformed lines, honors @revoked, normalizes
+// [host]:22 and IPv6 literals, and oversized known_hosts fails closed.
+func TestPinnedKeysEdgeCases(t *testing.T) {
+	srv, c := setup(t, echoHandler, remotetest.Options{RSA: true})
+	k1 := srv.HostKey
+	k2 := srv.RSAKey
+	data := strings.Join([]string{
+		"not a valid known_hosts line at all",
+		HostKeyLine(srv.Host, srv.Port, k1),
+		"still-broken",
+		HostKeyLine(srv.Host, srv.Port, k2),
+		"@revoked " + HostKeyLine(srv.Host, srv.Port, k1),
+		"[vps.example]:22 " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k1))),
+		"[2001:DB8::1]:2222 " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k2))),
+	}, "\n") + "\n"
+
+	got := PinnedKeys([]byte(data), srv.Host, srv.Port)
+	if len(got) != 1 || !bytes.Equal(got[0].Marshal(), k2.Marshal()) {
+		t.Fatalf("got %d keys (%v), want only non-revoked RSA key", len(got), got)
+	}
+	if p22 := PinnedKeys([]byte(data), "vps.example", 22); len(p22) != 1 || !bytes.Equal(p22[0].Marshal(), k1.Marshal()) {
+		t.Errorf("[vps.example]:22 not normalized: %v", p22)
+	}
+	if v6 := PinnedKeys([]byte(data), "2001:db8::1", 2222); len(v6) != 1 || !bytes.Equal(v6[0].Marshal(), k2.Marshal()) {
+		t.Errorf("IPv6 canonicalization failed: %v", v6)
+	}
+	// Oversized known_hosts fails closed instead of silently truncating.
+	big := bytes.Repeat([]byte("#x\n"), maxKnownHosts/3+10)
+	if err := os.WriteFile(c.KnownHosts, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Run(context.Background(), "true", nil); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized known_hosts: %v", err)
+	}
+	if _, err := c.CaptureHostKey(context.Background()); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized known_hosts capture: %v", err)
+	}
+}
+
+// SR1: CaptureHostKey falls back to firstContactAlgorithms if a reinstalled
+// VPS dropped the previously pinned key algorithm, and passes no client key.
+func TestCaptureHostKeyFallbackAlgorithm(t *testing.T) {
+	// Server offers ONLY ED25519, while known_hosts pins an unrelated RSA key.
 	srv, c := setup(t, echoHandler, remotetest.Options{})
-	os.Remove(c.KnownHosts)
-	c.HostKeys = HostKeysAcceptNew
-	if _, err := c.Run(context.Background(), "true", nil); err != nil {
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
 		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(c.KnownHosts)
-	if string(data) != srv.KnownHostsLine(nil)+"\n" {
-		t.Errorf("known_hosts %q", data)
-	}
-	os.Remove(c.KnownHosts)
-	c.Disconnect()
-	var stderr bytes.Buffer
-	c.Stderr = &stderr
-	if _, err := c.Run(context.Background(), "true", nil); err != nil {
+	rsaPub, err := ssh.NewPublicKey(&rsaPriv.PublicKey)
+	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, stderr.String(), "saved its ED25519 host key", ssh.FingerprintSHA256(srv.HostKey), "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+	srv.WriteKnownHosts(t, c.KnownHosts, rsaPub)
+	hk, err := c.CaptureHostKey(context.Background())
+	if err != nil {
+		t.Fatalf("CaptureHostKey failed when server changed algorithm: %v", err)
+	}
+	if hk.Pinned || hk.Type != "ED25519" || hk.Fingerprint != ssh.FingerprintSHA256(srv.HostKey) {
+		t.Errorf("captured %+v", hk)
+	}
+	if srv.Logins() != 0 {
+		t.Error("CaptureHostKey signed in")
+	}
+}
+
+// SR1: MaxOutput == 0 defaults to DefaultMaxOutput so callers that omit it
+// cannot be OOM-killed by a flooding VPS.
+func TestDefaultMaxOutputCapsFlood(t *testing.T) {
+	_, c := setup(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
+		chunk := bytes.Repeat([]byte("A"), 64<<10)
+		for range (DefaultMaxOutput / (64 << 10)) + 4 {
+			if _, err := stdout.Write(chunk); err != nil {
+				return 1
+			}
+		}
+		return 0
+	}, remotetest.Options{})
+	if c.MaxOutput != 0 {
+		t.Fatalf("MaxOutput = %d, want 0", c.MaxOutput)
+	}
+	if _, err := c.Run(context.Background(), "flood", nil); !errors.Is(err, ErrTooMuchOutput) {
+		t.Errorf("Run flood with default MaxOutput: %v", err)
+	}
+	if err := c.RunStream(context.Background(), "flood", nil, func(string) {}); !errors.Is(err, ErrTooMuchOutput) {
+		t.Errorf("RunStream flood with default MaxOutput: %v", err)
+	}
+}
+
+// SR1: cl.NewSession() honors ctx.Done() and timing.connect even when a
+// compromised VPS answers keepalives but never replies to channel open.
+func TestNewSessionHonorsContextAndTimeout(t *testing.T) {
+	setTiming(t, 250*time.Millisecond, IdleTimeout, 50*time.Millisecond, 10)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil },
+	}
+	cfg.AddHostKey(hostSigner)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				// Answer keepalives so watch() never drops the connection,
+				// while intentionally never reading/answering chans!
+				go ssh.DiscardRequests(reqs)
+				_ = chans
+				<-done
+			}(nc)
+		}
+	}()
+
+	dir := t.TempDir()
+	remotetest.WriteClientKey(t, dir)
+	port := ln.Addr().(*net.TCPAddr).Port
+	kh := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(kh, []byte(HostKeyLine("127.0.0.1", port, hostSigner.PublicKey())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Target: "me@127.0.0.1", Port: port, Dir: "hearthgate", KnownHosts: kh, KeyDir: dir}
+	t.Cleanup(c.Disconnect)
+
+	// Caller ctx expires first -> returns context.DeadlineExceeded promptly.
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := c.Run(ctx, "true", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("caller deadline during stalled NewSession: got %v, want DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("stalled NewSession took %v", d)
+	}
+
+	// No caller deadline -> timing.connect bounds NewSession and drops cl.
+	start = time.Now()
+	if _, err := c.Run(context.Background(), "true", nil); err == nil || !strings.Contains(err.Error(), "sent no SSH greeting") {
+		t.Errorf("connect timeout during stalled NewSession: %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("stalled NewSession without ctx deadline took %v", d)
+	}
+	if c.connected() != nil {
+		t.Error("wedged connection was not dropped")
+	}
+}
+
+// SR1: RunStream/Stderr callbacks are serialized so concurrent stdout and
+// stderr output never races in project.Progress.
+func TestRunSerializesStdoutAndStderrCallbacks(t *testing.T) {
+	_, c := setup(t, func(_ string, _ io.Reader, stdout, stderr io.Writer) int {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				io.WriteString(stdout, "out line\n")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				io.WriteString(stderr, "err line\n")
+			}
+		}()
+		wg.Wait()
+		return 0
+	}, remotetest.Options{})
+	var active atomic.Bool
+	var raced atomic.Bool
+	check := func() {
+		if !active.CompareAndSwap(false, true) {
+			raced.Store(true)
+			return
+		}
+		time.Sleep(10 * time.Microsecond)
+		active.Store(false)
+	}
+	c.Stderr = writerFunc(func(p []byte) (int, error) {
+		check()
+		return len(p), nil
+	})
+	if err := c.RunStream(context.Background(), "both", nil, func(string) { check() }); err != nil {
+		t.Fatal(err)
+	}
+	if raced.Load() {
+		t.Error("stdout and stderr callbacks ran concurrently")
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// SR1: idle timer firing concurrently with acquire never closes an active
+// command's connection.
+func TestIdleExpireDoesNotKillActiveCommand(t *testing.T) {
+	setTiming(t, ConnectTimeout, 5*time.Millisecond, KeepaliveInterval, KeepaliveMisses)
+	_, c := setup(t, echoHandler, remotetest.Options{})
+	if _, err := c.Run(context.Background(), "prime", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := conns.entry(c.poolKey())
+	l := c.readLogin()
+	cl, release, err := c.acquire(context.Background(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stale idleExpire callback arriving while cl is busy.
+	s.idleExpire(cl, s.idleGen)
+	if c.connected() != cl {
+		t.Fatal("idleExpire closed an active connection")
+	}
+	release()
+	for range 20 {
+		time.Sleep(4 * time.Millisecond)
+		if out, err := c.Run(context.Background(), "ok", nil); err != nil || string(out) != "ok\n" {
+			t.Fatalf("Run during short idle timeout: %q, %v", out, err)
+		}
+	}
+}
+
+// SR1: caller context.DeadlineExceeded during dial is preserved, not
+// swallowed into an unwrapped generic timeout error.
+func TestConnErrorPreservesCallerDeadline(t *testing.T) {
+	setTiming(t, 5*time.Second, IdleTimeout, KeepaliveInterval, KeepaliveMisses)
+	_, c := setup(t, echoHandler, remotetest.Options{Silent: true})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := c.Run(ctx, "true", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want context.DeadlineExceeded", err)
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	if _, err := c.CaptureHostKey(ctx2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("CaptureHostKey got %v, want context.DeadlineExceeded", err)
+	}
 }
 
 // CS4's second pitfall: a server that accepts TCP and never answers fails

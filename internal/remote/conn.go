@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -72,14 +73,17 @@ type authState struct {
 
 // login is what one connection is made from, read afresh for each command.
 type login struct {
-	auth    *authState
-	signers []ssh.Signer
-	known   []byte // known_hosts as read; nil when missing
-	sum     [sha256.Size]byte
+	auth     *authState
+	signers  []ssh.Signer
+	known    []byte // known_hosts as read; nil when missing
+	knownErr error  // non-nil when known_hosts exists but could not be read or exceeded maxKnownHosts
+	sum      [sha256.Size]byte
 }
 
-// readLogin reads the keys and known_hosts. Files that are missing or cannot
-// be read are noted, not errors: the connection attempt explains them.
+// readLogin reads the keys and known_hosts. Files that are missing are noted,
+// not errors: the connection attempt explains them. A known_hosts file that
+// exceeds maxKnownHosts or cannot be read is recorded in knownErr so the
+// client fails closed instead of silently truncating pinned keys (SR1).
 func (c *Client) readLogin() *login {
 	l := &login{auth: &authState{}}
 	h := sha256.New()
@@ -87,9 +91,13 @@ func (c *Client) readLogin() *login {
 		h.Write([]byte(strconv.Itoa(len(b)) + ":"))
 		h.Write(b)
 	}
-	field([]byte(strconv.Itoa(int(c.HostKeys))))
 	field([]byte(c.KnownHosts))
-	l.known, _ = readCapped(c.KnownHosts, maxKnownHosts)
+	if data, err := readCapped(c.KnownHosts, maxKnownHosts); err == nil {
+		l.known = data
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		l.knownErr = err
+		field([]byte(err.Error()))
+	}
 	field(l.known)
 
 	a := l.auth
@@ -138,7 +146,14 @@ func readCapped(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, max))
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), max)
+	}
+	return data, nil
 }
 
 func reason(err error) string {
@@ -152,33 +167,84 @@ func reason(err error) string {
 // ---------------------------------------------------------------------------
 // Host keys
 
-// KnownHostsName is how known_hosts names an address: host, or [host]:port.
+// KnownHostsName is how known_hosts names an address: host, or [host]:port,
+// with IP literals canonicalized.
 func KnownHostsName(host string, port int) string {
+	if a, err := netip.ParseAddr(host); err == nil {
+		host = a.Unmap().String()
+	}
 	return knownhosts.Normalize(net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
+// normalizeKnownHost normalizes one host pattern from a known_hosts entry
+// (e.g. [host]:22 -> host, canonicalizing IPv6 literals).
+func normalizeKnownHost(h string) string {
+	if host, portStr, err := net.SplitHostPort(h); err == nil {
+		if p, err := strconv.Atoi(portStr); err == nil && p >= 1 && p <= 65535 {
+			return KnownHostsName(host, p)
+		}
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Unmap().String()
+	}
+	return h
+}
+
 // PinnedKeys returns the keys a known_hosts file (data) holds for host and
-// port, in file order. Lines that do not parse are skipped.
+// port, in file order. Lines that do not parse are skipped; keys marked
+// @revoked for host and port are excluded (SR1).
 func PinnedKeys(data []byte, host string, port int) []ssh.PublicKey {
 	want := KnownHostsName(host, port)
-	var keys []ssh.PublicKey
+	var keys, revoked []ssh.PublicKey
 	for len(data) > 0 {
 		marker, hosts, key, _, rest, err := ssh.ParseKnownHosts(data)
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			// Skip only the malformed line instead of aborting the rest of the file.
+			if nl := bytes.IndexByte(data, '\n'); nl >= 0 {
+				data = data[nl+1:]
+				continue
+			}
 			break
 		}
 		data = rest
-		if marker != "" {
-			continue
-		}
+		matched := false
 		for _, h := range hosts {
-			if h == want {
-				keys = append(keys, key)
+			if strings.EqualFold(normalizeKnownHost(h), want) {
+				matched = true
 				break
 			}
 		}
+		if !matched {
+			continue
+		}
+		switch marker {
+		case "":
+			keys = append(keys, key)
+		case "revoked", "@revoked":
+			revoked = append(revoked, key)
+		}
 	}
-	return keys
+	if len(revoked) == 0 {
+		return keys
+	}
+	out := keys[:0]
+	for _, k := range keys {
+		km := k.Marshal()
+		isRevoked := false
+		for _, r := range revoked {
+			if bytes.Equal(km, r.Marshal()) {
+				isRevoked = true
+				break
+			}
+		}
+		if !isRevoked {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // hostKeyAlgorithms restricts the handshake to what is pinned (CS4): left to
@@ -264,10 +330,11 @@ func DescribeHostKey(host string, port int, key ssh.PublicKey) *HostKey {
 var errCaptured = errors.New("host key captured, not trusted")
 
 // CaptureHostKey connects, records the host key the VPS presents and hangs
-// up before signing in: it trusts nothing and sends nothing. It asks for the
-// key types known_hosts pins for the host, so a host that also has others
-// shows the pinned one; with nothing pinned, ED25519 first (CS4). Errors are
-// explained as Run's are.
+// up before signing in: it trusts nothing and sends no credentials (SR1:
+// empty signers). It prefers the key types known_hosts pins for the host (so
+// a host offering others shows the pinned one), followed by
+// firstContactAlgorithms so a reinstalled VPS that changed host-key
+// algorithm can still be captured. Errors are explained as Run's are.
 func (c *Client) CaptureHostKey(ctx context.Context) (*HostKey, error) {
 	var seen ssh.PublicKey
 	cb := func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -275,12 +342,20 @@ func (c *Client) CaptureHostKey(ctx context.Context) (*HostKey, error) {
 		return errCaptured
 	}
 	l := c.readLogin()
+	if l.knownErr != nil {
+		return nil, fmt.Errorf("reading %s: %w", c.KnownHosts, l.knownErr)
+	}
 	pinned := PinnedKeys(l.known, c.host(), c.Port)
 	algos := firstContactAlgorithms
 	if len(pinned) > 0 {
-		algos = hostKeyAlgorithms(pinned)
+		algos = append([]string(nil), hostKeyAlgorithms(pinned)...)
+		for _, a := range firstContactAlgorithms {
+			if !contains(algos, a) {
+				algos = append(algos, a)
+			}
+		}
 	}
-	cl, err := c.dial(ctx, l, cb, algos)
+	cl, err := c.dial(ctx, &login{}, cb, algos)
 	if cl != nil {
 		cl.Close()
 	}
@@ -296,21 +371,15 @@ func (c *Client) CaptureHostKey(ctx context.Context) (*HostKey, error) {
 	if err == nil {
 		err = errors.New("the VPS presented no host key")
 	}
-	return nil, c.connError(err, nil)
+	return nil, c.connError(ctx, err, nil)
 }
 
 // hostKeyCheck is the callback and algorithm list for l: only pinned keys
-// pass. With HostKeysAcceptNew, a host with no pinned key has its key pinned
-// on first use, and the fingerprint is announced.
+// pass (SR1: strict host-key verification unconditionally).
 func (c *Client) hostKeyCheck(l *login) (ssh.HostKeyCallback, []string) {
 	pinned := PinnedKeys(l.known, c.host(), c.Port)
 	if len(pinned) > 0 {
 		return pinnedCallback(pinned), hostKeyAlgorithms(pinned)
-	}
-	if c.HostKeys == HostKeysAcceptNew {
-		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			return c.acceptNew(key)
-		}, firstContactAlgorithms
 	}
 	return func(string, net.Addr, ssh.PublicKey) error {
 		return &knownhosts.KeyError{}
@@ -334,29 +403,6 @@ func pinnedCallback(pinned []ssh.PublicKey) ssh.HostKeyCallback {
 	}
 }
 
-// acceptNew pins key for the host in KnownHosts and says so (ctl's
-// StrictHostKeyChecking=accept-new).
-func (c *Client) acceptNew(key ssh.PublicKey) error {
-	hk := DescribeHostKey(c.host(), c.Port, key)
-	if err := os.MkdirAll(filepath.Dir(c.KnownHosts), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(c.KnownHosts, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.WriteString(hk.Line + "\n"); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	fmt.Fprintf(c.stderr(), "First connection to %s: saved its %s host key in %s.\n  Fingerprint: %s\n  To verify, compare with `%s` run on the VPS.\n",
-		c.host(), hk.Type, c.KnownHosts, hk.Fingerprint, hk.KeygenCmd)
-	return nil
-}
-
 // ---------------------------------------------------------------------------
 // Dialling
 
@@ -371,6 +417,7 @@ func (c *Client) dial(ctx context.Context, l *login, cb ssh.HostKeyCallback, alg
 		return nil, err
 	}
 	addr := net.JoinHostPort(c.host(), strconv.Itoa(c.Port))
+	callerDeadline, hasCallerDeadline := ctx.Deadline()
 	dctx, cancel := context.WithTimeout(ctx, timing.connect)
 	defer cancel()
 	conn, err := DialContext(dctx, "tcp", addr)
@@ -401,6 +448,12 @@ func (c *Client) dial(ctx context.Context, l *login, cb ssh.HostKeyCallback, alg
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case errors.As(err, &ne) && ne.Timeout():
+			// If the socket deadline came from the caller's context rather
+			// than timing.connect, report DeadlineExceeded even when the
+			// socket timer fires microseconds before ctx.Err() updates (SR1).
+			if hasCallerDeadline && !deadline.After(callerDeadline) {
+				return nil, context.DeadlineExceeded
+			}
 			return nil, fmt.Errorf("%w: %w", errHandshakeTimeout, err)
 		}
 		return nil, err
@@ -423,11 +476,12 @@ var conns = &pool{conns: map[string]*shared{}}
 // shared is one edge's connection. Its mutex is held while dialling, so
 // commands for the same edge wait for one login rather than make several.
 type shared struct {
-	mu     sync.Mutex
-	client *ssh.Client
-	inputs [sha256.Size]byte
-	busy   int // commands running on client
-	idle   *time.Timer
+	mu      sync.Mutex
+	client  *ssh.Client
+	inputs  [sha256.Size]byte
+	busy    int // commands running on client
+	idle    *time.Timer
+	idleGen uint64 // bumped on every schedule/cancel so stale idle callbacks are no-ops (SR1)
 }
 
 func (p *pool) entry(key string) *shared {
@@ -468,6 +522,7 @@ func (c *Client) acquire(ctx context.Context, l *login) (*ssh.Client, func(), er
 	if s.idle != nil {
 		s.idle.Stop()
 		s.idle = nil
+		s.idleGen++
 	}
 	cl := s.client
 	var once sync.Once
@@ -483,8 +538,23 @@ func (s *shared) release(cl *ssh.Client) {
 	s.busy--
 	if s.busy <= 0 {
 		s.busy = 0
-		s.idle = time.AfterFunc(timing.idle, func() { s.drop(cl) })
+		s.idleGen++
+		gen := s.idleGen
+		s.idle = time.AfterFunc(timing.idle, func() { s.idleExpire(cl, gen) })
 	}
+}
+
+// idleExpire closes cl only when it is still the shared connection, idle, and
+// belongs to this timer generation, so a concurrent acquire is never killed
+// (SR1).
+func (s *shared) idleExpire(cl *ssh.Client, gen uint64) {
+	s.mu.Lock()
+	if s.client != cl || s.busy > 0 || s.idleGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	s.closeLocked()
+	s.mu.Unlock()
 }
 
 // drop closes cl, and forgets it if it is still the shared connection.
@@ -502,6 +572,7 @@ func (s *shared) closeLocked() {
 		s.idle.Stop()
 		s.idle = nil
 	}
+	s.idleGen++
 	if s.client != nil {
 		s.client.Close()
 	}

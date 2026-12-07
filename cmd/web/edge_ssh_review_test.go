@@ -184,8 +184,8 @@ func TestWebClientsAreStrict(t *testing.T) {
 	}
 	check := func(what string, c *remote.Client) {
 		t.Helper()
-		if c.HostKeys != remote.HostKeysStrict || c.KnownHosts != e.s.knownHostsPath() || c.KeyDir != e.s.state.Name() {
-			t.Errorf("%s: policy %v, known_hosts %q, keys %q", what, c.HostKeys, c.KnownHosts, c.KeyDir)
+		if c.KnownHosts != e.s.knownHostsPath() || c.KeyDir != e.s.state.Name() {
+			t.Errorf("%s: known_hosts %q, keys %q", what, c.KnownHosts, c.KeyDir)
 		}
 	}
 	check("operations", e.s.client(cfg))
@@ -335,5 +335,84 @@ func TestNoKeyRotation(t *testing.T) {
 	}
 	if body := e.page(""); strings.Contains(body, "/edge/rotate") || strings.Contains(body, "Rotat") {
 		t.Error("the Edge page still offers key rotation")
+	}
+}
+
+// SR1: pinHostKey strips only the matching host from a comma-separated line,
+// preserving co-listed hosts, comments and @marker lines.
+func TestPinHostKeyPreservesColistedHostsAndComments(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	_, _, key, _, _, err := ssh.ParseKnownHosts([]byte(edgeTestHostKey2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, keyPart, _ := strings.Cut(edgeTestHostKey, " ")
+	initial := "# header comment\n" +
+		"@revoked 203.0.113.9 " + keyPart + "\n" +
+		"other.example,198.51.100.7 " + keyPart + "\n" +
+		"[198.51.100.7]:22 " + keyPart + "\n"
+	if err := writeFileAtomic(e.s.state, fileKnownHosts, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.pinHostKey("198.51.100.7", 22, key); err != nil {
+		t.Fatal(err)
+	}
+	got := e.knownHosts()
+	for _, want := range []string{
+		"# header comment\n",
+		"@revoked 203.0.113.9 " + keyPart + "\n",
+		"other.example " + keyPart + "\n",
+		edgeTestHostKey2 + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("known_hosts missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "other.example,198.51.100.7") || strings.Contains(got, "[198.51.100.7]:22") {
+		t.Errorf("old host entry survived:\n%s", got)
+	}
+}
+
+// SR1: invalid or out-of-range port query parameters never reach AuthCmd.
+func TestSetupViewIgnoresInvalidPortQuery(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	for _, bad := range []string{"-1", "0", "65536", "999999", "abc"} {
+		body := e.page("?setup=1&user=ubuntu&port=" + bad)
+		if strings.Contains(body, "-p "+bad) {
+			t.Errorf("port=%s reached AuthCmd:\n%s", bad, body)
+		}
+	}
+}
+
+// SR1: concurrent trustTest and cancel never pin a cancelled test's key.
+func TestTrustTestSerializedWithCancel(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	for range 20 {
+		os.Remove(e.s.knownHostsPath())
+		e.newKeyTest(edgeTestHostKey)
+		tok := e.s.edge().getTest().Token()
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var trustErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			trustErr = e.s.trustTest(tok)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			e.s.edge().setTest(nil)
+		}()
+		close(start)
+		wg.Wait()
+		kh := e.knownHosts()
+		if trustErr != nil && kh != "" {
+			t.Fatalf("trustTest failed (%v) yet wrote known_hosts %q", trustErr, kh)
+		}
+		if trustErr == nil && kh != edgeTestHostKey+"\n" {
+			t.Fatalf("trustTest succeeded yet known_hosts = %q", kh)
+		}
 	}
 }
