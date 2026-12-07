@@ -626,3 +626,83 @@ func TestSSHRoutesRefuseWithoutEdgeSSH(t *testing.T) {
 	write(cfgPath, strings.Replace(base, "%s", ", ssh: root@host", 1))
 	try("edge.ssh set", true)
 }
+
+// SR4: public POSTs (/login, /claim) enforce parseTooLarge (413) before their
+// handlers run, without tripping login backoff; cross-origin oversized POSTs
+// still get 403.
+func TestPublicPostBodyCapped(t *testing.T) {
+	big := "password=" + strings.Repeat("a", maxBodyBytes+1)
+	post := func(h *harness, path, origin string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "https://"+testHost+path, strings.NewReader(big))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", origin)
+		r.RemoteAddr = "198.51.100.77:1234"
+		w := httptest.NewRecorder()
+		h.s.ServeHTTP(w, r)
+		return w
+	}
+
+	// Claim open: /claim rejects >1 MiB with 413 and doesn't touch backoff.
+	hClaim := newHarness(t)
+	wantStatus(t, post(hClaim, "/claim", "https://"+testHost), http.StatusRequestEntityTooLarge)
+	wantStatus(t, post(hClaim, "/claim", "https://evil.example"), http.StatusForbidden)
+	if len(hClaim.s.limit.clients) != 0 {
+		t.Errorf("oversized /claim tripped backoff: %v", hClaim.s.limit.clients)
+	}
+
+	// Claimed: /login rejects >1 MiB with 413 and doesn't penalize backoff.
+	hLogin := newHarness(t)
+	hLogin.claim()
+	for i := 0; i < freeFailures+2; i++ {
+		wantStatus(t, post(hLogin, "/login", "https://"+testHost), http.StatusRequestEntityTooLarge)
+	}
+	wantStatus(t, post(hLogin, "/login", "https://evil.example"), http.StatusForbidden)
+	if len(hLogin.s.limit.clients) != 0 {
+		t.Errorf("oversized /login tripped backoff: %v", hLogin.s.limit.clients)
+	}
+}
+
+// SR4: sameOrigin normalizes default :443 on IPv4/host/IPv6, rejects duplicate
+// Origin headers, and rejects paths/queries/fragments/userinfo/empty ports.
+func TestSameOriginEdgeCases(t *testing.T) {
+	req := func(host string, origins ...string) *http.Request {
+		r := httptest.NewRequest("POST", "https://"+testHost+"/login", nil)
+		r.Host = host
+		for _, o := range origins {
+			r.Header.Add("Origin", o)
+		}
+		return r
+	}
+	for name, r := range map[string]*http.Request{
+		"exact port":          req("hg.local:8484", "https://hg.local:8484"),
+		"case-insensitive":    req("HG.Local:8484", "HTTPS://hg.local:8484"),
+		"host explicit 443":   req("hg.local:443", "https://hg.local"),
+		"origin explicit 443": req("hg.local", "https://hg.local:443"),
+		"both explicit 443":   req("hg.local:443", "https://hg.local:443"),
+		"ipv6 explicit 443":   req("[::1]:443", "https://[::1]"),
+		"ipv6 custom port":    req("[::1]:8484", "https://[::1]:8484"),
+	} {
+		if !sameOrigin(r) {
+			t.Errorf("%s: sameOrigin = false, want true", name)
+		}
+	}
+	for name, r := range map[string]*http.Request{
+		"missing origin":   req("hg.local:8484"),
+		"duplicate origin": req("hg.local:8484", "https://hg.local:8484", "https://evil.example"),
+		"http scheme":      req("hg.local:8484", "http://hg.local:8484"),
+		"wrong port":       req("hg.local:8484", "https://hg.local:443"),
+		"ipv6 wrong port":  req("[::1]:8484", "https://[::1]:443"),
+		"trailing slash":   req("hg.local:8484", "https://hg.local:8484/"),
+		"query":            req("hg.local:8484", "https://hg.local:8484?x=1"),
+		"empty query":      req("hg.local:8484", "https://hg.local:8484?"),
+		"fragment":         req("hg.local:8484", "https://hg.local:8484#"),
+		"userinfo":         req("hg.local:8484", "https://u@hg.local:8484"),
+		"empty port":       req("hg.local", "https://hg.local:"),
+		"null origin":      req("hg.local:8484", "null"),
+		"empty host":       req("", "https://hg.local:8484"),
+	} {
+		if sameOrigin(r) {
+			t.Errorf("%s: sameOrigin = true, want false", name)
+		}
+	}
+}

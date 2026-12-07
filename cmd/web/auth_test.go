@@ -509,3 +509,84 @@ func TestLimiterBounded(t *testing.T) {
 		t.Errorf("stale entries kept: %d", len(l.clients))
 	}
 }
+
+// SR4: an out-of-process reset-password (creating fileSetupCode and removing
+// filePassword) invalidates sessions immediately, redirects /login to /claim
+// even if a stale password file is present, and prevents replacePassword from
+// resurrecting the revoked session or recreating filePassword.
+func TestResetPasswordPreventsSplitBrainAndResurrection(t *testing.T) {
+	h := newHarness(t)
+	tok := h.claim()
+	sessID := idOf(tok)
+
+	// Simulate reset-password running out-of-process while a session is active.
+	if _, err := h.s.code.reset(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.s.passwordStamp(); ok {
+		t.Fatal("passwordStamp ok while claim is open")
+	}
+
+	// replacePassword for the old session must refuse without invoking write.
+	wrote := false
+	gone, err := h.s.sessions.replacePassword(sessID, func() error {
+		wrote = true
+		return nil
+	})
+	if err != errSessionEnded {
+		t.Fatalf("replacePassword err = %v, want errSessionEnded", err)
+	}
+	if wrote {
+		t.Fatal("replacePassword ran write after reset-password")
+	}
+	if len(gone) != 1 || gone[0] != (ended{sessID, view.EndPasswordChanged}) {
+		t.Errorf("gone = %v, want [%v]", gone, ended{sessID, view.EndPasswordChanged})
+	}
+	if _, set := h.s.readPassword(); set {
+		t.Fatal("filePassword recreated after reset-password")
+	}
+
+	// Even if a stale filePassword exists beside fileSetupCode, passwordStamp,
+	// GET /login and POST /login treat the claim as open.
+	hash, err := hashPassword(testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.savePassword(hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.s.passwordStamp(); ok {
+		t.Fatal("passwordStamp ok with both fileSetupCode and filePassword present")
+	}
+	wantRedirect(t, h.get("/login", ""), "/claim")
+	wantRedirect(t, h.request("POST", "/login", "", url.Values{"password": {testPassword}}), "/claim")
+}
+
+// SR4: checkPassword rejects inputs longer than maxPasswordBytes without
+// running PBKDF2, and sessionStore stays bounded at maxSessions.
+func TestOversizedPasswordAndSessionCap(t *testing.T) {
+	old := pbkdf2Iterations
+	pbkdf2Iterations = 1000
+	defer func() { pbkdf2Iterations = old }()
+
+	hash, err := hashPassword(testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkPassword(hash, strings.Repeat("x", maxPasswordBytes+1)) {
+		t.Fatal("checkPassword matched oversized password")
+	}
+
+	h := newHarness(t)
+	first := h.claim()
+	for i := 0; i < maxSessions+5; i++ {
+		h.advance(time.Second)
+		_ = h.signIn(testPassword)
+		if got := len(h.s.sessions.m); got > maxSessions {
+			t.Fatalf("sessions = %d, want <= %d", got, maxSessions)
+		}
+	}
+	if h.s.sessionAlive(idOf(first)) {
+		t.Error("oldest session survived past maxSessions cap")
+	}
+}

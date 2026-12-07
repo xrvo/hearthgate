@@ -334,9 +334,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rt, found := byMethod[method]
 
 	if found && rt.access == public {
-		if !safeMethod(r.Method) && !sameOrigin(r) {
-			s.forbidden(w, r)
-			return
+		if !safeMethod(r.Method) {
+			if !sameOrigin(r) {
+				s.forbidden(w, r)
+				return
+			}
+			// SR4: bound public POSTs (/login, /claim) before handlers read the form,
+			// so an oversized upload gets 413 instead of hashing "" and tripping backoff.
+			if parseTooLarge(r) {
+				s.message(w, r, http.StatusRequestEntityTooLarge, "That's too large",
+					fmt.Sprintf("The form or file sent is larger than Hearthgate takes (%d KB at most). Nothing was changed.", maxBodyBytes>>10))
+				return
+			}
 		}
 		rt.h(s, w, r)
 		return
@@ -404,11 +413,41 @@ func parseTooLarge(r *http.Request) bool {
 
 func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }
 
-// sameOrigin reports whether the request's Origin is this server's. Every
-// browser sends Origin on a POST; a request without one is refused.
+// sameOrigin reports whether the request carries a single Origin header
+// matching this server's HTTPS origin (treating an explicit :443 default
+// port as equivalent to an omitted port; SR4). Every browser sends Origin on
+// a POST; a request without one (or with duplicate Origin headers) is refused.
 func sameOrigin(r *http.Request) bool {
-	o := r.Header.Get("Origin")
-	return o != "" && r.Host != "" && strings.EqualFold(o, "https://"+r.Host)
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 || r.Host == "" {
+		return false
+	}
+	rawOrigin := origins[0]
+	if strings.ContainsAny(rawOrigin, "?# \t\r\n") || strings.ContainsAny(r.Host, "/?#@ \t\r\n") {
+		return false
+	}
+	o, err := url.Parse(rawOrigin)
+	if err != nil || !strings.EqualFold(o.Scheme, "https") || o.Host == "" ||
+		strings.HasSuffix(o.Host, ":") || o.User != nil || o.Path != "" {
+		return false
+	}
+	h, err := url.Parse("https://" + r.Host)
+	if err != nil || h.Host == "" || strings.HasSuffix(h.Host, ":") || h.User != nil || h.Path != "" {
+		return false
+	}
+	return strings.EqualFold(stripDefaultHTTPSPort(o), stripDefaultHTTPSPort(h))
+}
+
+func stripDefaultHTTPSPort(u *url.URL) string {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" || port == "443" {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func setSecurityHeaders(h http.Header, hsts bool) {

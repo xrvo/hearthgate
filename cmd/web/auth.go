@@ -55,6 +55,8 @@ const (
 
 	minPasswordRunes = 12
 	maxPasswordBytes = 1024
+	// maxSessions bounds the in-memory session map (SR4).
+	maxSessions = 64
 )
 
 // pbkdf2Iterations is plan A decision 13's cost. The hash records its own
@@ -85,8 +87,12 @@ func hashPassword(pw string) ([]byte, error) {
 }
 
 // checkPassword reports whether pw matches the hash file's content. Anything
-// not in hashPassword's exact format matches nothing.
+// not in hashPassword's exact format, or longer than maxPasswordBytes (SR4),
+// matches nothing.
 func checkPassword(stored []byte, pw string) bool {
+	if len(pw) > maxPasswordBytes {
+		return false
+	}
 	m := hashFormat.FindSubmatch(stored)
 	if m == nil {
 		return false
@@ -129,8 +135,11 @@ func (s *server) readPassword() (data []byte, ok bool) {
 }
 
 // passwordStamp identifies the current password file. ok is false without
-// one: then no session is valid.
+// one or while a setup-code claim/reset is open (SR4): then no session is valid.
 func (s *server) passwordStamp() (stamp [32]byte, ok bool) {
+	if s.claimOpen() {
+		return stamp, false
+	}
 	data, ok := s.readPassword()
 	if !ok {
 		return stamp, false
@@ -330,17 +339,44 @@ func idOf(token string) view.SessionID {
 
 // create starts a session under the current password and returns its token.
 func (st *sessionStore) create() (token string, sess session, err error) {
+	token, sess, _, err = st.createEvicting()
+	return token, sess, err
+}
+
+// createEvicting starts a session under the current password, capping the
+// store at maxSessions by sweeping ended sessions first and then evicting
+// the least-recently-seen session (SR4).
+func (st *sessionStore) createEvicting() (token string, sess session, evicted []ended, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	stamp, ok := st.stamp()
 	if !ok {
-		return "", session{}, errors.New("no password is set")
+		return "", session{}, nil, errors.New("no password is set")
+	}
+	now := st.now()
+	if len(st.m) >= maxSessions {
+		for id, p := range st.m {
+			if why := st.endReason(p, now, stamp, ok); why != 0 {
+				delete(st.m, id)
+				evicted = append(evicted, ended{id, why})
+			}
+		}
+		for len(st.m) >= maxSessions {
+			var oldestID view.SessionID
+			var oldestSeen time.Time
+			for id, p := range st.m {
+				if oldestID == "" || p.seen.Before(oldestSeen) || (p.seen.Equal(oldestSeen) && id < oldestID) {
+					oldestID, oldestSeen = id, p.seen
+				}
+			}
+			delete(st.m, oldestID)
+			evicted = append(evicted, ended{oldestID, view.EndExpired})
+		}
 	}
 	token = randomToken()
-	now := st.now()
 	p := &session{id: idOf(token), csrf: randomToken(), created: now, seen: now, stamp: stamp}
 	st.m[p.id] = p
-	return token, *p, nil
+	return token, *p, evicted, nil
 }
 
 // endReason says why p has ended by now, or 0 if it hasn't. Holds st.mu.
@@ -415,19 +451,34 @@ func (st *sessionStore) sweep() []ended {
 	return out
 }
 
-// replacePassword runs write, which saves a new password, and then moves
-// the session keep (none when "") to the new password and removes every
-// other one. Nothing can check a session in between.
+var errSessionEnded = errors.New("session ended before password change")
+
+// replacePassword checks that keep (when non-empty) is still valid under the
+// current password stamp before running write, then moves keep to the new
+// stamp and removes every other session (SR4). Nothing can check a session
+// in between, and an out-of-process reset-password cannot be undone.
 func (st *sessionStore) replacePassword(keep view.SessionID, write func() error) ([]ended, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if keep != "" {
+		p := st.m[keep]
+		stamp, ok := st.stamp()
+		if p == nil || st.endReason(p, st.now(), stamp, ok) != 0 {
+			var out []ended
+			if p != nil {
+				delete(st.m, keep)
+				out = append(out, ended{keep, view.EndPasswordChanged})
+			}
+			return out, errSessionEnded
+		}
+	}
 	if err := write(); err != nil {
 		return nil, err
 	}
-	stamp, _ := st.stamp()
+	stamp, ok := st.stamp()
 	var out []ended
 	for id, p := range st.m {
-		if id == keep {
+		if id == keep && ok {
 			p.stamp = stamp
 			continue
 		}
@@ -509,10 +560,11 @@ func (s *server) signIn(w http.ResponseWriter, r *http.Request) error {
 	if old, ok := s.authenticate(r, false); ok && s.sessions.remove(old.id) {
 		s.endAll([]ended{{old.id, view.EndLogout}})
 	}
-	token, _, err := s.sessions.create()
+	token, _, evicted, err := s.sessions.createEvicting()
 	if err != nil {
 		return err
 	}
+	s.endAll(evicted)
 	setCookie(w, token)
 	return nil
 }
@@ -615,7 +667,7 @@ func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	if _, set := s.readPassword(); !set && s.claimOpen() {
+	if s.claimOpen() {
 		http.Redirect(w, r, "/claim", http.StatusSeeOther)
 		return
 	}
@@ -627,12 +679,12 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	if s.claimOpen() {
+		http.Redirect(w, r, "/claim", http.StatusSeeOther)
+		return
+	}
 	stored, set := s.readPassword()
 	if !set {
-		if s.claimOpen() {
-			http.Redirect(w, r, "/claim", http.StatusSeeOther)
-			return
-		}
 		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "No password is set. Run docker compose exec hearthgate hearthgate reset-password on the server for a setup code."})
 		return
 	}
@@ -676,6 +728,10 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
+	if s.claimOpen() {
+		s.needSignIn(w, r)
+		return
+	}
 	if d := s.limit.wait(key, s.now()); d > 0 {
 		s.tooMany(w, r, d, "password", authForm{})
 		return
@@ -692,12 +748,27 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	gone, err := s.sessions.replacePassword(sess.id, func() error { return s.savePassword(hash) })
+	gone, err := s.sessions.replacePassword(sess.id, func() error {
+		if err := s.savePassword(hash); err != nil {
+			return err
+		}
+		// SR4: if reset-password created fileSetupCode while savePassword ran,
+		// undo the write so no split-brain password file survives beside it.
+		if s.claimOpen() {
+			_ = s.state.Remove(filePassword)
+			return errSessionEnded
+		}
+		return nil
+	})
+	s.endAll(gone)
+	if errors.Is(err, errSessionEnded) {
+		s.needSignIn(w, r)
+		return
+	}
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	s.endAll(gone)
 	http.Redirect(w, r, "/password?changed=1", http.StatusSeeOther)
 }
 
