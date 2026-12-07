@@ -4,7 +4,10 @@
 // it by source (spike CS1). Instead Hearthgate, which sits on mgmt, dials the
 // host's published port from its own mgmt address every UIReachInterval: if
 // that connects, apps on mgmt (and, by the same Docker behaviour, on dmz) can
-// reach the UI, and the Dashboard shows the DOCKER-USER rule that stops them.
+// reach the UI, and the Dashboard shows the host rules that stop them: the
+// DOCKER-USER rule for Docker's iptables backend and an nftables table for its
+// nftables backend (CY5). Hearthgate has no Docker socket, so it can't tell
+// which backend the host uses and gives both.
 //
 // The check is a bare TCP connect, closed at once: it sends no request, so it
 // never reaches sign-in and can't count against the login backoff.
@@ -16,6 +19,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +37,21 @@ const (
 // inserts one rule per source.)
 var UIReachRule = "iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +
 	" -p tcp -m conntrack --ctorigdstport " + strconv.Itoa(config.UIPort) + " --ctdir ORIGINAL -j DROP"
+
+// UIReachNftRules (CY5) are the same rule for Docker's nftables firewall
+// backend, which has no DOCKER-USER chain: a table of Hearthgate's own on the
+// forward hook, whose drop holds whatever Docker's tables accept. Shell
+// commands, one per line, as README gives them (tested on Docker 29.10.1 by
+// tests/e2e/dind.sh nftables).
+var UIReachNftRules = []string{
+	"nft add table ip hearthgate",
+	"nft add chain ip hearthgate forward '{ type filter hook forward priority filter; policy accept; }'",
+	"nft add rule ip hearthgate forward ip saddr '{ " + config.DMZSubnet + ", " + config.MgmtSubnet + " }'" +
+		" meta l4proto tcp ct original proto-dst " + strconv.Itoa(config.UIPort) + " ct direction original drop",
+}
+
+// uiReachNftLine is UIReachNftRules as one shell line, for the log.
+var uiReachNftLine = strings.Join(UIReachNftRules, " && ")
 
 // UIReachResult is the outcome of one check.
 type UIReachResult struct {
@@ -173,8 +192,9 @@ func (w *UIReachWatch) Check(ctx context.Context) UIReachResult {
 	w.mu.Unlock()
 	switch {
 	case res.Reachable && !prev.Reachable:
-		w.logf("WARNING: the UI's published port answers at %s from Hearthgate's mgmt address %s, so apps on %s and %s can reach it. Block them on the Docker host: %s",
-			res.Addr, res.From, config.DMZNetwork, config.MgmtNetwork, UIReachRule)
+		// CY5: tests/e2e/dind.sh reads the commands back from this line.
+		w.logf("WARNING: the UI's published port answers at %s from Hearthgate's mgmt address %s, so apps on %s and %s can reach it. Block them on the Docker host: %s; with Docker's nftables firewall backend, instead: %s",
+			res.Addr, res.From, config.DMZNetwork, config.MgmtNetwork, UIReachRule, uiReachNftLine)
 	case !res.Reachable && prev.Reachable:
 		w.logf("the UI's published port no longer answers from Hearthgate's mgmt address")
 	case !res.Ran && prev.At.IsZero():

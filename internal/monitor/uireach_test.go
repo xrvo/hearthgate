@@ -20,6 +20,18 @@ func TestUIReachRule(t *testing.T) {
 	}
 }
 
+// CY5: README's nftables commands, which tests/e2e/dind.sh nftables ran.
+func TestUIReachNftRules(t *testing.T) {
+	want := []string{
+		"nft add table ip hearthgate",
+		"nft add chain ip hearthgate forward '{ type filter hook forward priority filter; policy accept; }'",
+		"nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' meta l4proto tcp ct original proto-dst 8484 ct direction original drop",
+	}
+	if fmt.Sprintf("%q", UIReachNftRules) != fmt.Sprintf("%q", want) {
+		t.Errorf("nft rules\n got %q\nwant %q", UIReachNftRules, want)
+	}
+}
+
 func TestUIReachTargets(t *testing.T) {
 	got := fmt.Sprint(UIReachTargets())
 	if want := "[10.210.2.128:8484 10.210.2.1:8484]"; got != want {
@@ -145,6 +157,10 @@ func TestUIReachWatch(t *testing.T) {
 	w.Check(context.Background())
 	if res := w.Last(); !res.Reachable || len(logs) != 2 || !strings.Contains(logs[1], UIReachRule) {
 		t.Fatalf("open: %+v, logs %q", res, logs)
+	}
+	// CY5: and the nftables commands, as one line dind.sh can split.
+	if !strings.HasSuffix(logs[1], "; with Docker's nftables firewall backend, instead: "+strings.Join(UIReachNftRules, " && ")) {
+		t.Fatalf("open: no nftables commands at the end of %q", logs[1])
 	}
 	// Blocked again: cleared, with one line.
 	f.open = map[netip.AddrPort]bool{}

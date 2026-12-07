@@ -16,9 +16,10 @@ import (
 // uiReachView is the notice's data: present only when the last check
 // connected.
 type uiReachView struct {
-	Rule  string // the DOCKER-USER rule covering dmz and mgmt
-	Port  int    // the published UI port
-	DMZ   string // network names, for the text
+	Rule  string   // the DOCKER-USER rule covering dmz and mgmt
+	Nft   []string // CY5: the same for Docker's nftables backend, in order
+	Port  int      // the published UI port
+	DMZ   string   // network names, for the text
 	Mgmt  string
 	Every string // how often the check runs, in words
 }
@@ -35,6 +36,6 @@ func (s *server) uiReachView() *uiReachView {
 	if s.uireach == nil || !s.uireach.Last().Reachable {
 		return nil
 	}
-	return &uiReachView{Rule: monitor.UIReachRule, Port: config.UIPort, DMZ: config.DMZNetwork, Mgmt: config.MgmtNetwork,
+	return &uiReachView{Rule: monitor.UIReachRule, Nft: monitor.UIReachNftRules, Port: config.UIPort, DMZ: config.DMZNetwork, Mgmt: config.MgmtNetwork,
 		Every: fmt.Sprintf("%d minutes", int(monitor.UIReachInterval.Minutes()))}
 }

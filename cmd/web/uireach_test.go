@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,12 @@ func TestUIReachNotice(t *testing.T) {
 		body := h.get("/", token).Body.String()
 		if got := strings.Contains(body, rule); got != tc.open {
 			t.Errorf("%s: rule shown %v", tc.name, got)
+		}
+		// CY5: and the nftables commands, one per line, escaped.
+		for _, l := range monitor.UIReachNftRules {
+			if got := strings.Contains(body, html.EscapeString(l)); got != tc.open {
+				t.Errorf("%s: nft command %q shown %v", tc.name, l, got)
+			}
 		}
 		if got := strings.Contains(body, "Docker Desktop"); got != tc.open {
 			t.Errorf("%s: Docker Desktop caveat shown %v", tc.name, got)

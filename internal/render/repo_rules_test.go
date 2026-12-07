@@ -131,4 +131,16 @@ func TestReadmeMatchesUI(t *testing.T) {
 			t.Errorf("README.md's %s differs from the UI's %q", what, s)
 		}
 	}
+	// CY5: README's nft commands (the lines starting "nft " in its code
+	// blocks, which tests/e2e/dind.sh nftables runs) are the Dashboard's, in
+	// order, with nothing extra.
+	var nft []string
+	for _, l := range strings.Split(readme, "\n") {
+		if strings.HasPrefix(l, "nft ") {
+			nft = append(nft, l)
+		}
+	}
+	if strings.Join(nft, "\n") != strings.Join(monitor.UIReachNftRules, "\n") {
+		t.Errorf("README.md's nft commands\n%s\ndiffer from the UI's\n%s", strings.Join(nft, "\n"), strings.Join(monitor.UIReachNftRules, "\n"))
+	}
 }

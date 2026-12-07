@@ -715,3 +715,8 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
   .tbl.stack td[data-label]::before { content: attr(data-label); display: block; font: 600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--muted); }
   .tbl.stack td.rowacts { padding-top: 8px; }
 }
+
+/* ---- CY5 ---- */
+/* One command per line in the UI-reachable notice; a command that wraps at
+   phone width hangs under its first line, so each new command stands out. */
+.term.cmds > span { display: block; padding-left: 2ch; text-indent: -2ch; }
