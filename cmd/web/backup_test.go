@@ -86,10 +86,15 @@ func (b *backupHarness) download(pass, confirm string) *httptest.ResponseRecorde
 
 // upload posts a restore with file as the backup.
 func (b *backupHarness) upload(file []byte, pass string, replace bool) *httptest.ResponseRecorder {
+	return b.uploadAs(b.csrfToken, "https://"+testHost, file, pass, replace)
+}
+
+// uploadAs is upload with the given CSRF token and Origin.
+func (b *backupHarness) uploadAs(csrf, origin string, file []byte, pass string, replace bool) *httptest.ResponseRecorder {
 	b.t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	mw.WriteField("csrf", b.csrfToken)
+	mw.WriteField("csrf", csrf)
 	mw.WriteField("passphrase", pass)
 	if replace {
 		mw.WriteField("replace", "yes")
@@ -99,7 +104,7 @@ func (b *backupHarness) upload(file []byte, pass string, replace bool) *httptest
 	mw.Close()
 	r := httptest.NewRequest("POST", "https://"+testHost+"/setup/restore", &body)
 	r.Header.Set("Content-Type", mw.FormDataContentType())
-	r.Header.Set("Origin", "https://"+testHost)
+	r.Header.Set("Origin", origin)
 	r.AddCookie(&http.Cookie{Name: cookieName, Value: b.token})
 	w := httptest.NewRecorder()
 	b.s.ServeHTTP(w, r)
@@ -276,14 +281,32 @@ func TestRestoreOverExistingSettingsAsksFirst(t *testing.T) {
 	b.noPassphraseLogged()
 }
 
+// CX5: a body over the server's cap gets the size message, not the CSRF
+// refusal; another site's upload is still refused first, and a small one
+// without the token is refused. None writes anything.
 func TestRestoreUploadIsCapped(t *testing.T) {
 	b := newBackupHarness(t)
-	w := b.upload(make([]byte, maxBodyBytes+1), backupPass, false)
-	if w.Code == http.StatusOK {
-		t.Fatalf("a body over the cap was taken: %d", w.Code)
-	}
-	if _, err := os.Stat(filepath.Join(b.s.dir, project.SettingsFile)); err == nil {
-		t.Error("wrote settings")
+	big := make([]byte, maxBodyBytes+1)
+	origin := "https://" + testHost
+	for _, tc := range []struct {
+		name, csrf, origin string
+		file               []byte
+		code               int
+		want               string
+	}{
+		{"over the cap", b.csrfToken, origin, big, 413, "larger than Hearthgate takes"},
+		{"over the cap, no token", "", origin, big, 413, "Nothing was changed"},
+		{"over the cap, another site", b.csrfToken, "https://evil.example", big, 403, "didn&#39;t come from this page"},
+		{"small, wrong token", "not-the-token", origin, []byte("x"), 403, "didn&#39;t come from this page"},
+		{"small, another site", b.csrfToken, "https://evil.example", []byte("x"), 403, "didn&#39;t come from this page"},
+	} {
+		w := b.uploadAs(tc.csrf, tc.origin, tc.file, backupPass, false)
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.want) {
+			t.Errorf("%s: %d\n%s", tc.name, w.Code, w.Body)
+		}
+		if _, err := os.Stat(filepath.Join(b.s.dir, project.SettingsFile)); err == nil {
+			t.Fatalf("%s: wrote settings", tc.name)
+		}
 	}
 }
 

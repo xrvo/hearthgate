@@ -24,6 +24,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -56,8 +57,10 @@ var (
 	sessionEnds view.SessionEnds
 )
 
-// maxBodyBytes caps every request body. Forms are small; nothing uploads.
-// The HTTP server's own limits and timeouts are W1's (newHTTPServer).
+// maxBodyBytes caps every request body. Forms are small; the one upload,
+// a backup to restore (CX2), is capped lower by backup.MaxSize. A body over
+// this gets parseTooLarge's message, not the CSRF refusal (CX5). The HTTP
+// server's own limits and timeouts are W1's (newHTTPServer).
 const maxBodyBytes = 1 << 20
 
 // csp is plan B's Content-Security-Policy (§ Security model changes).
@@ -360,9 +363,22 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusMethodNotAllowed, "Not allowed", "This page doesn't take that kind of request.")
 		return
 	}
-	if !safeMethod(r.Method) && (!sameOrigin(r) || !secretEqual(r.PostFormValue(csrfField), sess.csrf)) {
-		s.forbidden(w, r)
-		return
+	if !safeMethod(r.Method) {
+		if !sameOrigin(r) {
+			s.forbidden(w, r)
+			return
+		}
+		if parseTooLarge(r) {
+			// Same-origin, but the token can't be read: refused, with
+			// the reason, and nothing acted on.
+			s.message(w, r, http.StatusRequestEntityTooLarge, "That's too large",
+				fmt.Sprintf("The form or file sent is larger than Hearthgate takes (%d KB at most). Nothing was changed.", maxBodyBytes>>10))
+			return
+		}
+		if !secretEqual(r.PostFormValue(csrfField), sess.csrf) {
+			s.forbidden(w, r)
+			return
+		}
 	}
 	if rt.access == signedInSSH && !s.edgeSSH() {
 		s.message(w, r, http.StatusConflict, "SSH access is off",
@@ -370,6 +386,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rt.h(s, w, r)
+}
+
+// parseTooLarge parses the request's form, multipart or not, and reports
+// whether its body was over maxBodyBytes (CX5). Any other parse error
+// leaves the CSRF token unread, so the check refuses it.
+func parseTooLarge(r *http.Request) bool {
+	var err error
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "multipart/form-data" {
+		err = r.ParseMultipartForm(maxBodyBytes)
+	} else {
+		err = r.ParseForm()
+	}
+	var tooLarge *http.MaxBytesError
+	return errors.As(err, &tooLarge)
 }
 
 func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }

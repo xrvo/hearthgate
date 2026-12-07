@@ -132,15 +132,24 @@ type EdgeSend struct {
 	// Copied is set once the sent files are in place on the edge, even when
 	// an action failed after that.
 	Copied bool
+	// Restored is set when `nginx -t` refused the sent nginx.conf and the
+	// edge's previous one was put back (CX5): the edge doesn't have the
+	// sent nginx.conf.
+	Restored bool
 }
 
 // Has lists the files the edge has now with the content sent: Same, and
-// Sent once Copied.
+// Sent once Copied, less nginx.conf when it was Restored.
 func (r *EdgeSend) Has() []string {
+	has := slices.Clone(r.Same)
 	if r.Copied {
-		return append(slices.Clone(r.Same), r.Sent...)
+		for _, f := range r.Sent {
+			if !(r.Restored && f == edgeNginxPath) {
+				has = append(has, f)
+			}
+		}
 	}
-	return slices.Clone(r.Same)
+	return has
 }
 
 // RestartsTunnel reports whether the send started or restarted the edge's
@@ -154,6 +163,17 @@ func (r *EdgeSend) RestartsTunnel() bool {
 // nginx.conf: nginx was not reloaded and keeps its old configuration.
 var ErrNginxRefused = errors.New("nginx -t refused the new nginx.conf, so nginx was not reloaded and still runs its old configuration")
 
+// edgeNginxPath is nginx.conf's path in the edge directory.
+var edgeNginxPath = strings.TrimPrefix(render.EdgeNginxConf, render.EdgePrefix)
+
+// edgeNginxKept is where EdgeSendScript keeps the edge's nginx.conf, in the
+// edge directory, while the new one is tested (CX5).
+const edgeNginxKept = ".nginx.conf.old"
+
+// markRestored is the line EdgeSendScript prints once it has put the kept
+// nginx.conf back after a refused `nginx -t`.
+const markRestored = "hearthgate:restored"
+
 // markAction starts the line SendEdge's script prints before each command
 // of an action (actionMarker), so a failure is told by its command.
 const markAction = "hearthgate:action "
@@ -163,7 +183,8 @@ const markAction = "hearthgate:action "
 // in the edge directory) whose checksum differs as a tar archive on
 // standard input, unpacks it into .incoming/, moves each file into place
 // and runs the smallest set of actions that covers them (EdgeSendActions).
-// A failing `nginx -t` stops before the reload (ErrNginxRefused). step is
+// A failing `nginx -t` stops before the reload (ErrNginxRefused) and puts
+// the edge's previous nginx.conf back (EdgeSend.Restored). step is
 // the progress step its events go to. Recording what the edge has is the
 // caller's (EdgeSend.Has). Its errors say whether the edge took the files.
 func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render.Files, step string, p Progress) (*EdgeSend, error) {
@@ -219,6 +240,11 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 			log("The files are in place.")
 			return
 		}
+		if line == markRestored && marker == actionMarker(render.ActionEdgeNginxReload, 0) {
+			res.Restored = true
+			log("The edge's previous nginx.conf is back in place.")
+			return
+		}
 		if strings.HasPrefix(line, markAction) {
 			for _, a := range res.Actions {
 				for i, cmd := range a.Commands() {
@@ -237,7 +263,11 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 	case !res.Copied:
 		err = fmt.Errorf("the edge didn't take its new files: %w", err)
 	case marker == actionMarker(render.ActionEdgeNginxReload, 0):
-		err = fmt.Errorf("%w (%v)", ErrNginxRefused, err)
+		if res.Restored {
+			err = fmt.Errorf("%w; the previous nginx.conf is back in place (%v)", ErrNginxRefused, err)
+		} else {
+			err = fmt.Errorf("%w (%v)", ErrNginxRefused, err)
+		}
 	case running != "":
 		err = fmt.Errorf("the edge has its new files, but %s failed: %w", running, err)
 	}
@@ -283,7 +313,10 @@ func edgeSendDir(dir string) (string, error) {
 // EdgeSendScript is the script SendEdge runs, with the archive of sent on
 // its standard input. dir must pass edgeSendDir and each of sent be one of
 // EdgeFilePaths; otherwise no script is made. Each command of actions is
-// announced by its actionMarker line.
+// announced by its actionMarker line. When nginx.conf is sent to be tested
+// (ActionEdgeNginxReload), the edge's old one is kept aside first: a refused
+// `nginx -t` puts it back, prints markRestored and fails; a passing one
+// removes it. Every path in the script is a constant.
 func EdgeSendScript(dir string, sent []string, actions []render.Action) (string, error) {
 	qdir, err := edgeSendDir(dir)
 	if err != nil {
@@ -310,12 +343,21 @@ func EdgeSendScript(dir string, sent []string, actions []render.Action) (string,
 	if len(dirs) > 0 {
 		fmt.Fprintf(&b, "mkdir -p %s\nchmod %#o %s\n", strings.Join(dirs, " "), render.EdgeSubdirMode, strings.Join(dirs, " "))
 	}
+	keep := slices.Contains(sent, edgeNginxPath) && slices.Contains(actions, render.ActionEdgeNginxReload)
 	for _, p := range sent {
+		if keep && p == edgeNginxPath {
+			fmt.Fprintf(&b, "rm -f %[1]s\nif [ -f %[2]s ]; then cp -p %[2]s %[1]s; fi\n", edgeNginxKept, p)
+		}
 		fmt.Fprintf(&b, "chmod %#o %s/%s\nmv -f %s/%s %s\n", render.EdgeFileMode, in, p, in, p, p)
 	}
 	fmt.Fprintf(&b, "rm -rf %s\necho %s\n", in, remote.MarkCopied)
 	for _, a := range actions {
 		for i, cmd := range a.Commands() {
+			if keep && a == render.ActionEdgeNginxReload && i == 0 {
+				fmt.Fprintf(&b, "echo %[1]s\nif ! %[2]s; then\n  if [ -f %[3]s ]; then mv -f %[3]s %[4]s; echo %[5]s; fi\n  exit 1\nfi\nrm -f %[3]s\n",
+					actionMarker(a, i), cmd, edgeNginxKept, edgeNginxPath, markRestored)
+				continue
+			}
 			fmt.Fprintf(&b, "echo %s\n%s\n", actionMarker(a, i), cmd)
 		}
 	}

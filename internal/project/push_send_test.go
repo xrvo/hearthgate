@@ -111,13 +111,16 @@ func untar(t *testing.T, data []byte) ([]string, map[string]string) {
 	}
 }
 
-// commandLines are the script's lines after the move, without the markers.
+// commandLines are the docker commands the script runs after the move,
+// without the markers and nginx.conf's rollback around `nginx -t`.
 func commandLines(script string) []string {
 	_, after, _ := strings.Cut(script, "echo "+remote.MarkCopied+"\n")
 	var out []string
 	for _, l := range strings.Split(strings.TrimSpace(after), "\n") {
-		if l != "" && !strings.HasPrefix(l, "echo "+markAction) {
+		if strings.HasPrefix(l, "docker ") {
 			out = append(out, l)
+		} else if c, ok := strings.CutPrefix(l, "if ! "); ok {
+			out = append(out, strings.TrimSuffix(c, "; then"))
 		}
 	}
 	return out
@@ -228,6 +231,8 @@ mkdir -p wireguard nginx
 chmod 0755 wireguard nginx
 chmod 0644 .incoming/wireguard/wg0.conf
 mv -f .incoming/wireguard/wg0.conf wireguard/wg0.conf
+rm -f .nginx.conf.old
+if [ -f nginx/nginx.conf ]; then cp -p nginx/nginx.conf .nginx.conf.old; fi
 chmod 0644 .incoming/nginx/nginx.conf
 mv -f .incoming/nginx/nginx.conf nginx/nginx.conf
 rm -rf .incoming
@@ -235,7 +240,11 @@ echo hearthgate:copied
 echo hearthgate:action 3.0
 docker compose restart wireguard
 echo hearthgate:action 4.0
-docker compose exec -T nginx nginx -t
+if ! docker compose exec -T nginx nginx -t; then
+  if [ -f .nginx.conf.old ]; then mv -f .nginx.conf.old nginx/nginx.conf; echo hearthgate:restored; fi
+  exit 1
+fi
+rm -f .nginx.conf.old
 echo hearthgate:action 4.1
 docker compose exec -T nginx nginx -s reload
 `
@@ -288,21 +297,37 @@ func TestSendEdgeFailures(t *testing.T) {
 	files := sendFiles()
 	changed := []string{"compose.yml", "nginx/nginx.conf"}
 
-	// nginx -t refuses: the files are in place, the reload never ran.
+	// nginx -t refuses: the files are in place, the reload never ran, and
+	// the old nginx.conf is back, so the edge isn't marked as having the
+	// new one.
 	f := &fakeSender{query: queryAnswer(files, changed), stream: func(on func(string)) error {
 		on(remote.MarkCopied)
 		on(actionMarker(render.ActionEdgeUp, 0))
 		on(actionMarker(render.ActionEdgeNginxReload, 0))
 		on("nginx: [emerg] unexpected \"}\"")
+		on(markRestored)
 		return errors.New("exit status 1")
 	}}
 	var lines []string
 	res, err := SendEdge(context.Background(), f, cfg, files, "push", func(e Event) { lines = append(lines, e.Text) })
-	if !errors.Is(err, ErrNginxRefused) || !res.Copied || len(res.Has()) != 4 {
+	if !errors.Is(err, ErrNginxRefused) || !strings.Contains(err.Error(), "the previous nginx.conf is back in place") ||
+		!res.Copied || !res.Restored || len(res.Has()) != 3 || slices.Contains(res.Has(), "nginx/nginx.conf") {
 		t.Errorf("nginx -t: %+v %v", res, err)
 	}
-	if !slices.Contains(lines, "docker compose exec -T nginx nginx -t ...") || slices.Contains(lines, actionMarker(render.ActionEdgeNginxReload, 0)) {
+	if !slices.Contains(lines, "docker compose exec -T nginx nginx -t ...") || slices.Contains(lines, actionMarker(render.ActionEdgeNginxReload, 0)) ||
+		!slices.Contains(lines, "The edge's previous nginx.conf is back in place.") {
 		t.Errorf("progress %q", lines)
+	}
+
+	// The restored line counts only after nginx -t's marker.
+	f.stream = func(on func(string)) error {
+		on(remote.MarkCopied)
+		on(markRestored)
+		on(actionMarker(render.ActionEdgeUp, 0))
+		return errors.New("exit status 1")
+	}
+	if res, _ = SendEdge(context.Background(), f, cfg, files, "push", nil); res.Restored || len(res.Has()) != 4 {
+		t.Errorf("early restored line: %+v", res)
 	}
 
 	// `up -d` fails after the move.
@@ -413,21 +438,48 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 	}
 
 	// An update of nginx.conf whose nginx -t fails: the file is moved, the
-	// reload never runs, the script fails.
+	// reload never runs, the old file is put back and the script fails.
+	old := files["nginx/nginx.conf"].Content
+	kept := filepath.Join(home, "edge", edgeNginxKept)
 	files["nginx/nginx.conf"] = render.File{Content: []byte("bad\n"), Mode: render.EdgeFileMode}
 	os.Remove(log)
 	if err := os.WriteFile(filepath.Join(home, "refuse"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sent := []string{"nginx/nginx.conf"}
-	if err := run(sent, EdgeSendActions(sent, false)); err == nil {
+	err := run(sent, EdgeSendActions(sent, false))
+	if err == nil {
 		t.Error("a failing nginx -t passed")
+	} else if !strings.Contains(err.Error(), markRestored) {
+		t.Errorf("no restored line: %v", err)
 	}
 	got, _ := os.ReadFile(log)
 	if string(got) != "compose exec -T nginx nginx -t\n" {
 		t.Errorf("docker ran %q", got)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, "edge", "nginx/nginx.conf")); string(b) != "bad\n" {
+	if b, _ := os.ReadFile(filepath.Join(home, "edge", "nginx/nginx.conf")); string(b) != string(old) || mode("nginx/nginx.conf") != 0o644 {
 		t.Errorf("nginx.conf %q", b)
+	}
+	if _, err := os.Stat(kept); !os.IsNotExist(err) {
+		t.Errorf("kept copy left after a refusal: %v", err)
+	}
+
+	// The same update when nginx -t passes: the new file stays, nginx is
+	// reloaded, the kept copy is gone.
+	files["nginx/nginx.conf"] = render.File{Content: []byte("good\n"), Mode: render.EdgeFileMode}
+	os.Remove(log)
+	os.Remove(filepath.Join(home, "refuse"))
+	if err := run(sent, EdgeSendActions(sent, false)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(log)
+	if string(got) != "compose exec -T nginx nginx -t\ncompose exec -T nginx nginx -s reload\n" {
+		t.Errorf("docker ran %q", got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "edge", "nginx/nginx.conf")); string(b) != "good\n" {
+		t.Errorf("nginx.conf %q", b)
+	}
+	if _, err := os.Stat(kept); !os.IsNotExist(err) {
+		t.Errorf("kept copy left after a pass: %v", err)
 	}
 }
