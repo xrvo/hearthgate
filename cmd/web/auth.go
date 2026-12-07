@@ -7,8 +7,8 @@
 // The server keeps only the token's SHA-256, which is also the session's
 // view.SessionID, so nothing it hands the live layer is a credential. Each
 // session remembers a stamp of the password file it was made under; when the
-// file changes or goes (a password change here, `web reset-password` from
-// another process), every session with an older stamp has ended.
+// file changes or goes (a password change here, `docker compose exec hearthgate hearthgate reset-password`
+// from another process), every session with an older stamp has ended.
 //
 // Every session that ends is reported on s.ends after it is gone: sign-out
 // (EndLogout), a password change or reset (EndPasswordChanged) and the
