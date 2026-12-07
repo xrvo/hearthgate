@@ -19,13 +19,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -186,6 +189,10 @@ func (s *server) supportEntries(r *http.Request) []supportEntry {
 
 	for _, f := range supportData {
 		if b, ok := readSupportFile(roots, f.Name); ok {
+			if f.Name == fileEdgeOnEdge {
+				out = append(out, supportEntry{Path: "data/" + f.Name, What: f.What, Content: scrubEdgeOnEdge(b, needles)})
+				continue
+			}
 			add("data/"+f.Name, f.What, b)
 		}
 	}
@@ -227,30 +234,61 @@ func (s *server) supportRoots() []*os.Root {
 	roots := []*os.Root{s.state}
 	if s.dir != "" {
 		if rt, err := os.OpenRoot(s.dir); err == nil {
-			roots = append(roots, rt)
+			// Deduplicate when s.state and s.dir are the same directory (/data).
+			si, err1 := s.state.Stat(".")
+			di, err2 := rt.Stat(".")
+			if err1 == nil && err2 == nil && os.SameFile(si, di) {
+				rt.Close()
+			} else {
+				roots = append(roots, rt)
+			}
 		}
 	}
 	return roots
 }
 
+// readRegularSupport reads name from rt only when it is a regular file (never
+// following symlinks; SR5).
+func readRegularSupport(rt *os.Root, name string) ([]byte, bool) {
+	linfo, err := rt.Lstat(name)
+	if err != nil || !linfo.Mode().IsRegular() {
+		return nil, false
+	}
+	f, err := rt.Open(name)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, supportMaxFile))
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}
+
 func readSupportFile(roots []*os.Root, name string) ([]byte, bool) {
 	for _, rt := range roots {
-		f, err := rt.Open(name)
-		if err != nil {
-			continue
-		}
-		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			f.Close()
-			continue
-		}
-		b, err := io.ReadAll(io.LimitReader(f, supportMaxFile))
-		f.Close()
-		if err == nil {
+		if b, ok := readRegularSupport(rt, name); ok {
 			return b, true
 		}
 	}
 	return nil, false
+}
+
+// readAllSupportFiles returns regular-file contents for name across every
+// root so a secondary root's secrets are never shadowed (SR5).
+func readAllSupportFiles(roots []*os.Root, name string) [][]byte {
+	var out [][]byte
+	for _, rt := range roots {
+		if b, ok := readRegularSupport(rt, name); ok {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 func supportFileExists(roots []*os.Root, name string) bool {
@@ -263,8 +301,12 @@ func supportFileExists(roots []*os.Root, name string) bool {
 }
 
 // isSupportSecret reports whether a file by this base name is never copied,
-// wherever it is found: the secrets, and state.json's old backups.
+// wherever it is found: the secrets, edge-applied.json (holds edge wg0.conf),
+// and state.json's old backups (SR5).
 func isSupportSecret(name string) bool {
+	if name == fileEdgeApplied || strings.HasPrefix(name, fileEdgeApplied+".") {
+		return true
+	}
 	for _, f := range supportSecrets {
 		if name == f.Name || strings.HasPrefix(name, f.Name+".") {
 			return true
@@ -292,13 +334,7 @@ func readSupportDir(dir string) []supportEntry {
 		if !d.Type().IsRegular() || isSupportSecret(path.Base(p)) {
 			return nil
 		}
-		f, err := rt.Open(p)
-		if err != nil {
-			return nil
-		}
-		b, err := io.ReadAll(io.LimitReader(f, supportMaxFile))
-		f.Close()
-		if err == nil {
+		if b, ok := readRegularSupport(rt, p); ok {
 			out = append(out, supportEntry{Path: p, Content: b})
 		}
 		return nil
@@ -307,71 +343,185 @@ func readSupportDir(dir string) []supportEntry {
 }
 
 // supportNeedles are the secret values to scrub wherever they appear: the
-// keys in state.json, the password and setup-code hashes, each line of the
-// PEM files' bodies, and the asking session's token.
+// keys in state.json (across all roots, with fallback extraction if corrupt),
+// edge-applied.json WireGuard keys, the password and setup-code hashes,
+// PEM key lines and overlapping base64 windows, and the asking session's
+// token and CSRF token (SR5).
 func (s *server) supportNeedles(roots []*os.Root, r *http.Request) []string {
-	var out []string
-	if b, ok := readSupportFile(roots, project.StateFile); ok {
+	var raw, pemNeedles []string
+	for _, b := range readAllSupportFiles(roots, project.StateFile) {
 		if st, err := state.Parse(b, project.StateFile); err == nil {
-			out = append(out, st.HomePrivate, st.EdgePrivate, st.Preshared)
+			raw = append(raw, st.HomePrivate, st.EdgePrivate, st.Preshared)
+		} else {
+			for _, m := range supportCorruptStateKey.FindAllSubmatch(b, -1) {
+				raw = append(raw, string(m[1]))
+			}
+		}
+	}
+	// Also extract any PrivateKey/PresharedKey values from kept edge files.
+	if edge, err := s.readEdgeFiles(); err == nil {
+		for _, f := range edge {
+			for _, m := range supportKeyValueExtract.FindAllSubmatch(f.Content, -1) {
+				raw = append(raw, string(m[1]))
+			}
 		}
 	}
 	for _, name := range []string{filePassword, fileSetupCode} {
-		if b, ok := readSupportFile(roots, name); ok {
-			out = append(out, strings.TrimSpace(string(b)))
+		for _, b := range readAllSupportFiles(roots, name) {
+			raw = append(raw, strings.TrimSpace(string(b)))
 		}
 	}
 	for _, name := range []string{project.SSHKeyFile, fileTLSKey} {
-		b, _ := readSupportFile(roots, name)
-		for len(b) > 0 {
-			var blk *pem.Block
-			if blk, b = pem.Decode(b); blk == nil {
-				break
-			}
-			enc := string(pem.EncodeToMemory(&pem.Block{Type: blk.Type, Bytes: blk.Bytes}))
-			for _, line := range strings.Split(enc, "\n") {
-				if !strings.HasPrefix(line, "-----") {
-					out = append(out, line)
+		for _, b := range readAllSupportFiles(roots, name) {
+			pemNeedles = appendPEMNeedles(pemNeedles, b)
+		}
+	}
+	if r != nil {
+		if c, err := r.Cookie(cookieName); err == nil {
+			raw = append(raw, c.Value)
+		}
+		if sess, ok := r.Context().Value(sessionKey{}).(session); ok && sess.csrf != "" {
+			raw = append(raw, sess.csrf)
+		}
+	}
+	return expandSupportNeedles(raw, pemNeedles)
+}
+
+func appendPEMNeedles(out []string, raw []byte) []string {
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "-----") {
+			continue
+		}
+		if len(line) >= 12 {
+			out = append(out, line)
+		}
+	}
+	rest := raw
+	for len(rest) > 0 {
+		var blk *pem.Block
+		if blk, rest = pem.Decode(rest); blk == nil {
+			break
+		}
+		b64Full := base64.StdEncoding.EncodeToString(blk.Bytes)
+		if len(b64Full) >= 12 {
+			out = append(out, b64Full)
+		}
+		for _, width := range []int{64, 76} {
+			for i := 0; i < len(b64Full); i += width {
+				chunk := b64Full[i:min(i+width, len(b64Full))]
+				if len(chunk) >= 12 {
+					out = append(out, chunk)
 				}
 			}
 		}
-	}
-	if c, err := r.Cookie(cookieName); err == nil {
-		out = append(out, c.Value)
-	}
-	// Longest first, so a needle inside another doesn't leave a remainder;
-	// short ones would only mark harmless text.
-	keep := out[:0]
-	for _, n := range out {
-		if len(n) >= 16 {
-			keep = append(keep, n)
+		const win, step = 24, 12
+		if len(b64Full) >= win {
+			for i := 0; i+win <= len(b64Full); i += step {
+				out = append(out, b64Full[i:i+win])
+			}
+			out = append(out, b64Full[len(b64Full)-win:])
+		}
+		if len(b64Full) >= 12 {
+			out = append(out, b64Full[len(b64Full)-12:])
 		}
 	}
-	sort.Slice(keep, func(i, j int) bool { return len(keep[i]) > len(keep[j]) })
+	return out
+}
+
+func expandSupportNeedles(general, pemNeedles []string) []string {
+	seen := map[string]bool{}
+	add := func(s string, minLen int) {
+		if len(s) < minLen || seen[s] {
+			return
+		}
+		seen[s] = true
+	}
+	addWithVariants := func(n string, minLen int) {
+		if len(n) < minLen {
+			return
+		}
+		add(n, minLen)
+		unpadded := strings.TrimRight(n, "=")
+		add(unpadded, minLen)
+		add(url.QueryEscape(n), minLen)
+		add(url.QueryEscape(unpadded), minLen)
+		escaped := html.EscapeString(n)
+		add(escaped, minLen)
+		add(strings.ReplaceAll(escaped, "+", "&#43;"), minLen)
+		// Base64url form (+ -> -, / -> _) in case a key was re-encoded as URL-safe base64.
+		if strings.ContainsAny(n, "+/") {
+			b64url := strings.NewReplacer("+", "-", "/", "_").Replace(n)
+			add(b64url, minLen)
+			add(strings.TrimRight(b64url, "="), minLen)
+		}
+	}
+	for _, n := range general {
+		addWithVariants(n, 16)
+	}
+	for _, n := range pemNeedles {
+		addWithVariants(n, 12)
+	}
+	keep := make([]string, 0, len(seen))
+	for n := range seen {
+		keep = append(keep, n)
+	}
+	// Longest first, so a needle inside another doesn't leave a remainder.
+	sort.Slice(keep, func(i, j int) bool {
+		if len(keep[i]) != len(keep[j]) {
+			return len(keep[i]) > len(keep[j])
+		}
+		return keep[i] < keep[j]
+	})
 	return keep
 }
 
 var (
-	// supportKeyValue is a WireGuard key line's value, also inside a JSON
-	// string (it stops at the backslash of an escaped newline).
-	supportKeyValue = regexp.MustCompile(`(?i)\b((?:Private|Preshared)Key[ \t]*=[ \t]*)[^\s"\\]+`)
-	// supportKeyField is state.json's fields, should a copy turn up.
-	supportKeyField = regexp.MustCompile(`("(?:home_private_key|edge_private_key|preshared_key|private_key)"\s*:\s*)"[^"]*"`)
-	// supportPEM is any PEM private key block.
-	supportPEM = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	// supportKeyValue is a WireGuard key line's value, including JSON-escaped
+	// tabs (\t) and stopping at the backslash of an escaped newline (SR5).
+	supportKeyValue        = regexp.MustCompile(`(?i)\b((?:Private|Preshared)Key(?:[ \t]|\\t)*=(?:[ \t]|\\t)*)[^\s"\\]+`)
+	supportKeyValueExtract = regexp.MustCompile(`(?i)\b(?:Private|Preshared)Key[ \t]*=[ \t]*([^\s"\\]{16,})`)
+	// supportKeyField and supportKeyFieldEscaped match state.json's key fields,
+	// both raw JSON and JSON-escaped strings inside activity.json/status.json (SR5).
+	supportKeyField        = regexp.MustCompile(`("(?:home_private_key|edge_private_key|preshared_key|private_key)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	supportKeyFieldEscaped = regexp.MustCompile(`(\\"(?:home_private_key|edge_private_key|preshared_key|private_key)\\"(?:\s|\\[tnr])*:(?:\s|\\[tnr])*\\")(?:[^"\\]|\\[^"])*\\"`)
+	supportCorruptStateKey = regexp.MustCompile(`"(?:home_private_key|edge_private_key|preshared_key|private_key)"\s*:\s*"([^"\\]{16,})"`)
+	// supportPEM is any complete PEM private key block; supportPEMTruncated
+	// catches a PEM private key whose END marker was truncated (SR5).
+	supportPEM          = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	supportPEMTruncated = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\r|\n|\\r|\\n|[ \t])*[A-Za-z0-9+/=]{12,}(?:\\r|\\n|[A-Za-z0-9+/=\r\n \t])*`)
 	// supportHash is a password hash as auth.go writes it.
 	supportHash = regexp.MustCompile(hashScheme + `\$[0-9]+\$[A-Za-z0-9+/=_-]+\$[A-Za-z0-9+/=_-]+`)
 )
 
-// scrubSupport replaces every secret in b with supportMarker.
+// scrubSupport replaces every secret in b with supportMarker. Regexes run
+// before needles so a needle match inside a PEM block cannot break
+// supportPEMTruncated (SR5).
 func scrubSupport(b []byte, needles []string) []byte {
+	b = supportPEM.ReplaceAll(b, []byte(supportMarker))
+	b = supportPEMTruncated.ReplaceAll(b, []byte(supportMarker))
+	b = supportKeyValue.ReplaceAll(b, []byte("${1}"+supportMarker))
+	b = supportKeyField.ReplaceAll(b, []byte(`${1}"`+supportMarker+`"`))
+	b = supportKeyFieldEscaped.ReplaceAll(b, []byte(`${1}`+supportMarker+`\"`))
+	b = supportHash.ReplaceAll(b, []byte(supportMarker))
 	for _, n := range needles {
 		b = bytes.ReplaceAll(b, []byte(n), []byte(supportMarker))
 	}
-	b = supportPEM.ReplaceAll(b, []byte(supportMarker))
-	b = supportKeyValue.ReplaceAll(b, []byte("${1}"+supportMarker))
-	b = supportKeyField.ReplaceAll(b, []byte(`${1}"`+supportMarker+`"`))
-	return supportHash.ReplaceAll(b, []byte(supportMarker))
+	return b
+}
+
+// scrubEdgeOnEdge decodes edge-onedge.json's base64-marshaled Files map,
+// scrubs each decoded file's plaintext bytes, re-marshals, and scrubs the
+// resulting JSON (SR5). Falls back to scrubSupport on non-standard JSON.
+func scrubEdgeOnEdge(raw []byte, needles []string) []byte {
+	var rec edgeOnEdgeRecord
+	if err := json.Unmarshal(raw, &rec); err == nil && rec.Files != nil {
+		for k, content := range rec.Files {
+			rec.Files[k] = scrubSupport(content, needles)
+		}
+		return scrubSupport(supportJSON(rec), needles)
+	}
+	return scrubSupport(raw, needles)
 }
 
 // supportStatus is the last results the monitor holds, as JSON.

@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -13,6 +15,7 @@ import (
 	"encoding/pem"
 	"io"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -281,5 +284,151 @@ func TestSupportBundleNeedsASession(t *testing.T) {
 		if w := c.get(p, ""); w.Code == 200 {
 			t.Errorf("%s served without a session", p)
 		}
+	}
+}
+
+// SR5: cover 76-col & truncated PEM blocks (SEC-10b), JSON-escaped/URL/HTML/
+// unpadded variants & base64-encoded edge-onedge.json Files (SEC-10c), and
+// multi-root scanning, symlink refusal, corrupt state.json fallback, sess.csrf
+// and edge-applied.json in isSupportSecret (SEC-17b).
+func TestSupportRedactionHardening(t *testing.T) {
+	c, st, _ := p6(t)
+	data := c.s.state.Name()
+
+	// 1. Two distinct state.json files across s.state and s.dir (no shadowing),
+	//    plus a corrupt state.json fallback test below.
+	rootA := newTestState(t)
+	rootB := newTestState(t)
+	bA, _ := rootA.Encode()
+	bB, _ := rootB.Encode()
+	writeTestFile(t, filepath.Join(data, "state.json"), string(bA))
+	writeTestFile(t, filepath.Join(c.s.dir, "state.json"), string(bB))
+
+	// 2. 76-col custom P-256 tls.key (ECDSA PKCS#8 wraps with a short tail line).
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecDER, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64Full := base64.StdEncoding.EncodeToString(ecDER)
+	var pem76 strings.Builder
+	pem76.WriteString("-----BEGIN PRIVATE KEY-----\n")
+	for i := 0; i < len(b64Full); i += 76 {
+		pem76.WriteString(b64Full[i:min(i+76, len(b64Full))] + "\n")
+	}
+	pem76.WriteString("-----END PRIVATE KEY-----\n")
+	writeTestFile(t, filepath.Join(data, fileTLSKey), pem76.String())
+
+	// 3. Real edgeOnEdgeRecord (map[string][]byte -> base64 in JSON) holding
+	//    an unhashed wg0.conf with a rotated key not in state.json.
+	rotated := newTestState(t)
+	rawOnEdge, err := json.Marshal(edgeOnEdgeRecord{
+		Files: map[string][]byte{
+			"wireguard/wg0.conf": []byte(wgConf(t, rotated, rotated)),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(data, fileEdgeOnEdge), string(rawOnEdge))
+
+	// 4. Symlinked data file pointing at filePassword must be skipped.
+	if err := os.Symlink(filePassword, filepath.Join(data, updateFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Activity log carrying every tricky leak vector:
+	//    - 76-col headerless body line from tls.key
+	//    - truncated PEM block (cut off mid-key with 6-char tail, no END)
+	//    - JSON-escaped rotated state.json field & \t-separated WireGuard key
+	//    - URL-escaped, HTML &#43;-escaped, unpadded base64, and secondary-root key
+	//    - the active session's CSRF token
+	csrfTok := c.csrf(c.token)
+	keyWithPlus := rootA.HomePrivate
+	truncTail := "AbCd=="
+	truncPEM := "-----BEGIN PRIVATE KEY-----\n" + b64Full[:64] + "\n" + truncTail
+	leakMsg := strings.Join([]string{
+		"pem76=" + b64Full[:76],
+		"pem76tail=" + b64Full[len(b64Full)-12:],
+		"trunc=" + truncPEM,
+		`json_state={"home_private_key": "` + rotated.HomePrivate + `"}`,
+		"wg_tab=PrivateKey\t=\t" + rotated.EdgePrivate,
+		"url=" + url.QueryEscape(keyWithPlus),
+		"html=" + strings.ReplaceAll(keyWithPlus, "+", "&#43;"),
+		"unpadded=" + strings.TrimRight(rootB.EdgePrivate, "="),
+		"csrf=" + csrfTok,
+	}, "\n")
+	st.AddEvent(monitor.Event{At: c.s.now().Add(-time.Minute), Kind: monitor.EventApplied, Message: leakMsg})
+
+	w := c.get("/settings/support/bundle", c.token)
+	if w.Code != 200 {
+		t.Fatalf("download: %d", w.Code)
+	}
+	files := untar(t, w.Body.Bytes())
+
+	// Symlinked update-check.json must not appear in the bundle.
+	if _, ok := files["data/"+updateFile]; ok {
+		t.Errorf("symlinked data/%s was copied into bundle", updateFile)
+	}
+
+	// Decoded edge-onedge.json Files must have zero rotated private/preshared keys.
+	var gotOnEdge edgeOnEdgeRecord
+	if err := json.Unmarshal([]byte(files["data/"+fileEdgeOnEdge]), &gotOnEdge); err != nil {
+		t.Fatalf("unmarshal scrubbed edge-onedge.json: %v", err)
+	}
+	wgDecoded := string(gotOnEdge.Files["wireguard/wg0.conf"])
+	for _, secret := range []string{rotated.HomePrivate, rotated.EdgePrivate, rotated.Preshared} {
+		if strings.Contains(wgDecoded, secret) {
+			t.Errorf("decoded edge-onedge.json leaked %q", secret)
+		}
+	}
+
+	// Check every file in the bundle for any leaked secret.
+	var all strings.Builder
+	for p, content := range files {
+		all.WriteString(p + "\n" + content + "\n")
+	}
+	allStr := all.String()
+	for name, secret := range map[string]string{
+		"pem76 first line":    b64Full[:76],
+		"pem76 tail 12 chars": b64Full[len(b64Full)-12:],
+		"truncated PEM tail":  truncTail,
+		"rotated home key":    rotated.HomePrivate,
+		"rotated edge key":    rotated.EdgePrivate,
+		"URL-escaped key":     url.QueryEscape(keyWithPlus),
+		"unpadded rootB key":  strings.TrimRight(rootB.EdgePrivate, "="),
+		"rootB home key":      rootB.HomePrivate,
+		"session CSRF token":  csrfTok,
+	} {
+		if strings.Contains(allStr, secret) {
+			t.Errorf("bundle leaked %s (%q)", name, secret)
+		}
+	}
+	if strings.Contains(allStr, "BEGIN PRIVATE KEY") {
+		t.Error("bundle leaked truncated PEM header")
+	}
+
+	// 6. Corrupt state.json fallback extraction & isSupportSecret(edge-applied.json).
+	if !isSupportSecret(fileEdgeApplied) || !isSupportSecret(fileEdgeApplied+".bak") {
+		t.Error("isSupportSecret must reject edge-applied.json and backups")
+	}
+	corruptKey := newTestState(t).HomePrivate
+	corruptJSON := `{"version":1,"home_private_key":"` + corruptKey + `","broken":`
+	writeTestFile(t, filepath.Join(data, "state.json"), corruptJSON)
+	roots := c.s.supportRoots()
+	defer func() {
+		for _, rt := range roots {
+			if rt != c.s.state {
+				rt.Close()
+			}
+		}
+	}()
+	needles := c.s.supportNeedles(roots, httptest.NewRequest("GET", "/settings/support/bundle", nil))
+	scrubbed := string(scrubSupport([]byte("leaked "+corruptKey), needles))
+	if strings.Contains(scrubbed, corruptKey) {
+		t.Errorf("corrupt state.json fallback missed key: %q", scrubbed)
 	}
 }
