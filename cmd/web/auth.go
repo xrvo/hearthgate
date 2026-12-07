@@ -633,7 +633,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/claim", http.StatusSeeOther)
 			return
 		}
-		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "No password is set. Run hearthgate reset-password on the server for a setup code."})
+		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "No password is set. Run docker compose exec hearthgate hearthgate reset-password on the server for a setup code."})
 		return
 	}
 	if d := s.limit.wait(key, s.now()); d > 0 {

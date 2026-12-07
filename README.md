@@ -49,7 +49,7 @@ Hearthgate is deliberately small. The web UI is for you, the owner, with one pas
 - Optional: an SSH user on the VPS that can run `docker`, so the UI installs and updates the edge for you. Without it you copy the edge's files yourself.
 - A browser on your home network, for the web UI.
 
-**Tested on:** a Linux Docker engine with the iptables firewall backend, by the end-to-end test. **Not yet tested:** Docker Desktop, Docker's nftables firewall backend, rootless Docker, a real VPS provider's port publishing, and a Docker daemon restart or host reboot. Reports are welcome.
+**Tested on:** a Linux Docker engine (29.10.1) with the iptables firewall backend and with Docker's nftables firewall backend, including a Docker daemon restart, by the end-to-end test (the nftables backend and the restart in a Docker-in-Docker sandbox, `tests/e2e/dind.sh`). **Not yet tested:** Docker Desktop, rootless Docker, a real VPS provider's port publishing, and a host reboot. Reports are welcome.
 
 ## Quick start
 
@@ -218,7 +218,15 @@ An agent reads **up** when it answers, **down** when edge nginx can't reach it (
 iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP
 ```
 
-With Docker's nftables firewall backend there is no `DOCKER-USER` chain; add the matching nftables rule instead (untested). Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks. The check assumes the UI is published on 8484.
+With Docker's nftables firewall backend (`"firewall-backend": "nftables"` in `daemon.json`) there is no `DOCKER-USER` chain, and the Dashboard's iptables command fails. Add this table of your own instead; a drop in it holds whatever Docker's own tables accept (tested with Docker 29.10.1):
+
+```sh
+nft add table ip hearthgate
+nft add chain ip hearthgate forward '{ type filter hook forward priority filter; policy accept; }'
+nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' meta l4proto tcp ct original proto-dst 8484 ct direction original drop
+```
+
+To keep it across reboots, save `nft list table ip hearthgate` in your system's nftables configuration, without a `flush ruleset` that would also remove Docker's tables. Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks. The check assumes the UI is published on 8484.
 
 **For a bug report,** **Settings → Support bundle** downloads one `.tar.gz` in place of a shell (the Hearthgate image has none). Every secret in it reads `<redacted>`, but it holds your hostnames, the VPS's address and recent activity: read it before you share it.
 
