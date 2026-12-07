@@ -71,7 +71,7 @@ register GET /settings/monitoring (settings_monitoring*.go). */}}
 {{- if .Account.Others}}
 <form method="post" action="/settings/sessions">{{template "csrf" $}}<button class="btn2" type="submit">Sign out the other sessions</button></form>
 {{- end}}
-<p class="ink2 small">Lost the password? Run <code>docker compose exec hearthgate web reset-password</code> to get a fresh setup code.</p>
+<p class="ink2 small">Lost the password? Run <code>docker compose exec hearthgate hearthgate reset-password</code>{{/* CD1 */}} to get a fresh setup code.</p>
 </section>
 
 <p class="ink2 small"><a href="/config">See hearthgate.yml</a></p>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 2 992 436" role="img" aria-labelledby="title desc">
   <title id="title">Hearthgate architecture</title>
-  <desc id="desc">Visitors connect to the cloud edge on port 443. The edge passes the TCP stream, still encrypted, through a WireGuard tunnel that the home gateway dialled. The home gateway terminates TLS and routes to your apps. In the other direction, monitoring hubs at home pull from agents on the edge. Below, the Hearthgate web UI runs at home on its own hearthgate-web network, serving HTTPS on port 8484 to the LAN. It reads the project, the gateway status and the Caddy logs read-only, writes only generated/ and its own data volume, probes your public hostnames from home and, if SSH is set, connects to the edge.</desc>
+  <desc id="desc">Visitors connect to the low-trust VPS on ports 443 and 80. Edge nginx passes the TCP stream, still encrypted, with a PROXY header, to edge WireGuard, which forwards it through the tunnel that home dialled. Home WireGuard forwards it to Caddy, which terminates TLS and routes to your apps on hearthgate-dmz. In the other direction, monitoring hubs on hearthgate-mgmt reach agents on the VPS at gateway:45800 to 45898. Below, Hearthgate runs at home on hearthgate-lan and hearthgate-mgmt, serving the web UI over HTTPS on port 8484 to the LAN. It writes the WireGuard and Caddy configs into volumes they mount read-only, probes the tunnel, the agents and your hostnames from home and, if SSH is on, installs and updates the edge.</desc>
   <!-- Same layout as the wide drawing in hearthgate-site's src/components/Diagram.astro, restyled for a GitHub README:
        GitHub's neutral colours and system font, the site's ember accent, with text sized to stay readable when the image is scaled to README width. -->
   <style>
@@ -50,11 +50,11 @@
   <rect class="box edge" x="190" y="56" width="230" height="212" rx="6"/>
   <rect class="chip" x="206" y="84" width="198" height="52" rx="6"/>
   <text class="chip-title" x="220" y="107">TCP passthrough</text>
-  <text class="chip-sub" x="220" y="126">nginx stream, no TLS</text>
+  <text class="chip-sub" x="220" y="126">nginx, PROXY header</text>
   <rect class="chip" x="206" y="160" width="198" height="52" rx="6"/>
   <text class="chip-title" x="220" y="183">Monitoring agents</text>
-  <text class="chip-sub" x="220" y="202">reachable from home only</text>
-  <text class="caption" x="305" y="246" text-anchor="middle">no certificates · no config</text>
+  <text class="chip-sub" x="220" y="202">on hearthgate-edge</text>
+  <text class="caption" x="305" y="246" text-anchor="middle">stock images · no certificates</text>
 
   <!-- home -->
   <text class="label accent" x="675" y="40" text-anchor="middle">Home · high trust</text>
@@ -64,13 +64,13 @@
   <text class="chip-sub" x="590" y="126">Caddy, your certificates</text>
   <rect class="chip" x="576" y="160" width="198" height="52" rx="6"/>
   <text class="chip-title" x="590" y="183">Monitoring hubs</text>
-  <text class="chip-sub" x="590" y="202">pull from the agents</text>
-  <text class="caption" x="675" y="246" text-anchor="middle">keys · firewall · config</text>
+  <text class="chip-sub" x="590" y="202">gateway:45800–45898</text>
+  <text class="caption" x="675" y="246" text-anchor="middle">keys · firewall · settings</text>
 
   <!-- public path -->
   <rect class="node" x="14" y="88" width="104" height="44" rx="22"/>
   <text x="66" y="115.5" text-anchor="middle">Visitors</text>
-  <text class="note" x="162" y="100" text-anchor="middle">:443</text>
+  <text class="note" x="162" y="100" text-anchor="middle">:443 :80</text>
   <line class="hot" x1="122" y1="110" x2="194" y2="110"/>
   <polygon class="hot-head" points="204,110 193,105 193,115"/>
   <line class="hot" x1="404" y1="110" x2="564" y2="110"/>
@@ -87,18 +87,18 @@
   <text class="note" x="490" y="204" text-anchor="middle">home pulls</text>
 
   <!-- web UI -->
-  <text class="label accent" x="490" y="304" text-anchor="middle">Web UI · own network hearthgate-web</text>
+  <text class="label accent" x="490" y="304" text-anchor="middle">Hearthgate · on hearthgate-lan and hearthgate-mgmt</text>
   <rect class="box home" x="190" y="314" width="600" height="100" rx="6"/>
   <rect class="chip" x="206" y="330" width="198" height="52" rx="6"/>
   <text class="chip-title" x="220" y="353">Web UI</text>
-  <text class="chip-sub" x="220" y="372">hearthgate · :8484 HTTPS</text>
+  <text class="chip-sub" x="220" y="372">:8484 HTTPS, your LAN</text>
   <rect class="chip" x="420" y="330" width="170" height="52" rx="6"/>
-  <text class="chip-title" x="434" y="353">Reads, read-only</text>
-  <text class="chip-sub" x="434" y="372">project, status, logs</text>
+  <text class="chip-title" x="434" y="353">Probes</text>
+  <text class="chip-sub" x="434" y="372">tunnel, agents</text>
   <rect class="chip" x="604" y="330" width="170" height="52" rx="6"/>
-  <text class="chip-title" x="618" y="353">Writes</text>
-  <text class="chip-sub" x="618" y="372">generated/, web-data</text>
-  <text class="caption" x="490" y="402" text-anchor="middle">never joins dmz or mgmt</text>
+  <text class="chip-title" x="618" y="353">Writes configs</text>
+  <text class="chip-sub" x="618" y="372">wg0.conf, caddy.json</text>
+  <text class="caption" x="490" y="402" text-anchor="middle">no Docker socket · no shell · not root</text>
 
   <!-- web UI paths -->
   <rect class="node" x="14" y="336" width="104" height="44" rx="22"/>
@@ -108,7 +108,10 @@
   <polygon class="hot-head" points="204,358 193,353 193,363"/>
   <line class="cool" x1="305" y1="314" x2="305" y2="278"/>
   <polygon class="cool-head" points="305,270 300.5,279 309.5,279"/>
-  <text class="note" x="299" y="300" text-anchor="end">SSH, if set</text>
+  <text class="note" x="299" y="300" text-anchor="end">SSH, if on</text>
+  <line class="cool" x1="675" y1="314" x2="675" y2="278"/>
+  <polygon class="cool-head" points="675,270 670.5,279 679.5,279"/>
+  <text class="note" x="681" y="300">read-only volumes</text>
   <line class="cool" x1="790" y1="358" x2="826" y2="358"/>
   <polygon class="cool-head" points="834,358 825,353.5 825,362.5"/>
   <text class="note" x="842" y="354">probes your</text>
