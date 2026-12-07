@@ -159,9 +159,9 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 <strong>{{if .KnownFPs}}A different host key from {{.Target}}{{else}}First connection to {{.Target}}{{end}}</strong>
 <p>The VPS presented this host key. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</p>
 {{- range .NewFPs}}
-<p class="mono small">{{.}}</p>
+<p class="mono small wrap">{{.}}</p>
 {{- end}}
-{{- if .KnownFPs}}<p class="small">It would replace the key Hearthgate trusted for this address: {{range .KnownFPs}}<span class="mono">{{.}}</span> {{end}}. Trust it only if you reinstalled or replaced the VPS.</p>{{end}}
+{{- if .KnownFPs}}<p class="small">It would replace the key Hearthgate trusted for this address: {{range $i, $fp := .KnownFPs}}{{if $i}} {{end}}<span class="mono wrap">{{$fp}}</span>{{end}}. Trust it only if you reinstalled or replaced the VPS.</p>{{end}}
 <div class="actions">
 <form method="post" action="/edge/ssh/trust">{{template "csrf" $.Data}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/edge/ssh/cancel">{{template "csrf" $.Data}}<button class="btn2" type="submit">It doesn’t match</button></form>

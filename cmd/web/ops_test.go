@@ -515,6 +515,10 @@ func TestTrayAndReview(t *testing.T) {
 			t.Errorf("review: no %s in\n%s", want, body)
 		}
 	}
+	// CZ2: one diff line per line, in the terminal style that colours them.
+	if !strings.Contains(body, `<pre class="term diff"><span class="dl `) || strings.Contains(body, "</span>\n\n<span class=\"dl ") {
+		t.Errorf("review: diff lines not one per line in a .term pre:\n%s", body)
+	}
 	if strings.Contains(body, "drops the tunnel") {
 		t.Error("review warns of a tunnel restart for a hostname and an agent")
 	}

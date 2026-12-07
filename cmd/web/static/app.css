@@ -688,3 +688,16 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 /* ---- CR1 ---- */
 .tunnelmsg > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .tunnelmsg p, .tunnelmsg form { margin: 0; }
+
+/* ---- CZ2 ---- */
+/* Review's diff sits flush in its file box; the box's corners clip it. */
+.file .term { border-radius: 0; }
+/* The theme toggle needs app.js: without scripting it would be a dead button. */
+@media (scripting: none) { [data-theme-toggle] { display: none; } }
+/* At phone width a key-value list stacks: long values (keys, fingerprints) get the full width. */
+@media (max-width: 600px) {
+  .kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .kv dd + dt { margin-top: 8px; }
+}
+/* hearthgate.yml shown as it is: long lines scroll inside the card, not the page. */
+.cardp > pre.mono { overflow-x: auto; }

@@ -342,7 +342,7 @@ func TestSecurityHeaders(t *testing.T) {
 			"Content-Security-Policy":   want,
 			"Strict-Transport-Security": "", // self-signed: see Startup.OwnCert
 			"X-Content-Type-Options":    "nosniff",
-			"Referrer-Policy":           "no-referrer",
+			"Referrer-Policy":           "same-origin", // CZ2
 			"Cache-Control":             "no-store",
 		} {
 			if got := w.Header().Get(k); got != v {
