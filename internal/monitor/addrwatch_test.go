@@ -81,15 +81,28 @@ func TestAddressWatchRemembersWhileUpAndRewritesWhenDown(t *testing.T) {
 	if got := h.w.Known(); got.String() != "192.0.2.9" {
 		t.Fatalf("Known with old files = %v", got)
 	}
-	// Down, and the name resolves elsewhere: one rewrite from the remembered address.
+	// Down, and the name resolves elsewhere: requires 2 consecutive matching
+	// TunnelDown rounds before rewriting from the remembered address.
 	h.addr = "198.51.100.100"
 	h.round(TunnelDown)
+	if len(h.rewrites) != 0 {
+		t.Fatalf("rewrote on a single TunnelDown: %v", h.rewrites)
+	}
 	h.round(TunnelDown)
-	if len(h.rewrites) != 1 || h.rewrites[0][0].String() != "192.0.2.9" {
+	if len(h.rewrites) != 1 || h.rewrites[0][0].String() != "192.0.2.9" || h.rewrites[0][1].String() != "198.51.100.100" {
 		t.Fatalf("rewrites = %v", h.rewrites)
 	}
+	// Moving again immediately is held back by the watch-wide AddressRetry
+	// cooldown, then rewrites once AddressRetry has passed.
 	h.addr = "198.51.100.200"
 	h.round(TunnelDown)
+	h.round(TunnelDown)
+	if len(h.rewrites) != 1 {
+		t.Fatalf("rewrote within watch-wide cooldown: %v", h.rewrites)
+	}
+	for range 4 {
+		h.round(TunnelDown)
+	}
 	if len(h.rewrites) != 2 || h.rewrites[1] != [2]netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("198.51.100.200")} {
 		t.Fatalf("rewrites = %v", h.rewrites)
 	}
@@ -124,11 +137,16 @@ func TestAddressWatchUsesAppliedBeforeTheTunnelIsUp(t *testing.T) {
 	h := newAddrHarness(t)
 	h.addr = "198.51.100.7"
 	h.round(TunnelDown)
+	if len(h.rewrites) != 0 {
+		t.Fatalf("rewrote on first TunnelDown: %v", h.rewrites)
+	}
+	h.round(TunnelDown)
 	if len(h.rewrites) != 1 || h.rewrites[0][0] != netip.MustParseAddr("203.0.113.5") {
 		t.Fatalf("rewrites = %v", h.rewrites)
 	}
 	// Same address as applied: nothing to do.
 	h = newAddrHarness(t)
+	h.round(TunnelDown)
 	h.round(TunnelDown)
 	if len(h.rewrites) != 0 {
 		t.Fatalf("rewrites = %v", h.rewrites)
@@ -157,6 +175,7 @@ func TestAddressWatchRetriesAFailedRewrite(t *testing.T) {
 	h.fail = errors.New("pending changes")
 	h.round(TunnelDown)
 	h.round(TunnelDown)
+	h.round(TunnelDown)
 	if len(h.rewrites) != 1 {
 		t.Fatalf("retried within a minute: %v", h.rewrites)
 	}
@@ -165,7 +184,7 @@ func TestAddressWatchRetriesAFailedRewrite(t *testing.T) {
 		t.Fatalf("Change = %+v", c)
 	}
 	h.fail = nil
-	for range 6 {
+	for range 5 {
 		h.round(TunnelDown)
 	}
 	if len(h.rewrites) != 2 {
@@ -180,7 +199,68 @@ func TestAddressWatchRefusesUnusableAddresses(t *testing.T) {
 	h := newAddrHarness(t)
 	h.addr = "127.0.0.1"
 	h.round(TunnelDown)
+	h.round(TunnelDown)
 	if len(h.rewrites) != 0 {
 		t.Fatalf("rewrites = %v", h.rewrites)
+	}
+}
+
+// TestAddressWatchDebouncesSingleDown verifies SEC-29: a single transient
+// TunnelDown (or alternating Down/Up or Down/NoInterface) never rewrites.
+func TestAddressWatchDebouncesSingleDown(t *testing.T) {
+	h := newAddrHarness(t)
+	h.round(TunnelUp)
+	h.addr = "198.51.100.7"
+	for range 5 {
+		h.round(TunnelDown)
+		h.round(TunnelUp)
+	}
+	for range 5 {
+		h.round(TunnelDown)
+		h.round(TunnelNoInterface)
+	}
+	if len(h.rewrites) != 0 {
+		t.Fatalf("transient single TunnelDown triggered rewrites: %v", h.rewrites)
+	}
+}
+
+// TestAddressWatchFlappingDNSThrottled verifies SEC-29: round-robin / flapping
+// A/B DNS neither confirms a rewrite when alternating every round nor bypasses
+// the watch-wide AddressRetry cooldown when switching between IPs.
+func TestAddressWatchFlappingDNSThrottled(t *testing.T) {
+	h := newAddrHarness(t)
+	h.round(TunnelUp)
+
+	// Alternating A/B every round: never gets 2 consecutive matching IPs.
+	for i := range 10 {
+		if i%2 == 0 {
+			h.addr = "198.51.100.10"
+		} else {
+			h.addr = "198.51.100.20"
+		}
+		h.round(TunnelDown)
+	}
+	if len(h.rewrites) != 0 {
+		t.Fatalf("flapping A/B DNS triggered rewrites: %v", h.rewrites)
+	}
+
+	// Settle on A for 2 rounds -> 1 rewrite, then switch to B for 2 rounds
+	// within AddressRetry -> throttled until AddressRetry passes.
+	h.addr = "198.51.100.10"
+	h.round(TunnelDown)
+	h.round(TunnelDown)
+	if len(h.rewrites) != 1 {
+		t.Fatalf("expected 1 rewrite after 2 matching rounds, got %v", h.rewrites)
+	}
+	h.addr = "198.51.100.20"
+	for range 5 { // 50s < AddressRetry (60s)
+		h.round(TunnelDown)
+	}
+	if len(h.rewrites) != 1 {
+		t.Fatalf("watch-wide cooldown failed to throttle switch to B: %v", h.rewrites)
+	}
+	h.round(TunnelDown) // 60s == AddressRetry
+	if len(h.rewrites) != 2 || h.rewrites[1][1] != netip.MustParseAddr("198.51.100.20") {
+		t.Fatalf("expected rewrite to B after cooldown, got %v", h.rewrites)
 	}
 }

@@ -9,11 +9,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +149,10 @@ func serve(ln net.Listener, handle func(net.Conn)) {
 
 // TestCheckTLS dials real listeners for each hop CheckTLS can stop at.
 func TestCheckTLS(t *testing.T) {
+	orig := tlsEndpointCheck
+	tlsEndpointCheck = func(netip.Addr) bool { return true }
+	t.Cleanup(func() { tlsEndpointCheck = orig })
+
 	ctx := context.Background()
 
 	// Nothing listening: the edge's port refuses.
@@ -211,6 +218,143 @@ func TestAppFailure(t *testing.T) {
 			if !strings.Contains(text, w) {
 				t.Errorf("%d lacks %q:\n%s", c.status, w, text)
 			}
+		}
+	}
+}
+
+// TestCertificateFindingAndTLSFailureBoundPeerText verifies SEC-28: a hostile
+// peer certificate with a huge SAN list or huge/control-char Issuer CN never
+// leaks unbounded or raw control-character text into Finding.Message.
+func TestCertificateFindingAndTLSFailureBoundPeerText(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Go's x509.HostnameError.Error() lists every SAN when len(DNSNames) < 100;
+	// 80 long DNS names produce a >6 KiB stdlib error string.
+	sans := make([]string, 0, 80)
+	for i := range 80 {
+		sans = append(sans, fmt.Sprintf("san-%03d.%s.example.net", i, strings.Repeat("a", 60)))
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "\x1b[31mEvil\r\nCA\t" + strings.Repeat("X", 6000)},
+		DNSNames:     sans,
+		NotBefore:    now.Add(-24 * time.Hour),
+		NotAfter:     now.Add(60 * 24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hugeSANLeaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sanity-check that stdlib x509.HostnameError itself would exceed 5 KiB.
+	if rawErr := hugeSANLeaf.VerifyHostname(host); rawErr == nil || len(rawErr.Error()) < 5000 {
+		t.Fatalf("expected huge stdlib HostnameError, got len=%d", len(rawErr.Error()))
+	}
+
+	trusted := parse(t, "edge: {address: 198.51.100.7}\npublish: {"+host+": app:80}\n")
+	staging := parse(t, "edge: {address: 198.51.100.7}\npublish: {"+host+": app:80}\ntls: {ca: letsencrypt-staging}\n")
+	addr := EdgeHTTPS(trusted)
+
+	f := CertificateFinding(trusted, host, addr, []*x509.Certificate{hugeSANLeaf}, now)
+	if f.Status != StatusFail || f.Hop != HopCertificate {
+		t.Fatalf("CertificateFinding huge SAN: %+v", f)
+	}
+	if !strings.HasPrefix(f.Message, host+": certificate is for a different name") ||
+		!strings.Contains(f.Message, "certificate is not valid for "+host) {
+		t.Errorf("unexpected message: %q", f.Message)
+	}
+	if len(f.Message) > 512 || strings.Contains(f.Message, "san-000") {
+		t.Errorf("unbounded SAN text leaked into message (len=%d): %q", len(f.Message), f.Message)
+	}
+
+	// Same huge SAN cert via TLSFailure (both bare and wrapped HostnameError).
+	for _, errIn := range []error{
+		x509.HostnameError{Certificate: hugeSANLeaf, Host: host},
+		&tls.CertificateVerificationError{
+			UnverifiedCertificates: []*x509.Certificate{hugeSANLeaf},
+			Err:                    x509.HostnameError{Certificate: hugeSANLeaf, Host: host},
+		},
+	} {
+		tf := TLSFailure(trusted, host, addr, errIn)
+		if tf.Hop != HopCertificate || tf.Status != StatusFail {
+			t.Fatalf("TLSFailure huge SAN: %+v", tf)
+		}
+		if !strings.Contains(tf.Message, "is not valid") || !strings.Contains(tf.Message, "certificate is not valid for "+host) {
+			t.Errorf("TLSFailure message = %q", tf.Message)
+		}
+		if len(tf.Message) > 512 || strings.Contains(tf.Message, "san-000") {
+			t.Errorf("TLSFailure leaked SAN text (len=%d): %q", len(tf.Message), tf.Message)
+		}
+	}
+
+	// Valid hostname with huge control-char-laden Issuer.CommonName.
+	tmpl.DNSNames = []string{host}
+	der2, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hugeIssuerLeaf, err := x509.ParseCertificate(der2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi := CertificateFinding(staging, host, addr, []*x509.Certificate{hugeIssuerLeaf}, now)
+	if fi.Status != StatusOK || fi.Hop != HopCertificate {
+		t.Fatalf("CertificateFinding huge issuer: %+v", fi)
+	}
+	if len(fi.Message) > 512 {
+		t.Errorf("huge issuer CN not bounded (len=%d): %q", len(fi.Message), fi.Message)
+	}
+	if strings.ContainsAny(fi.Message, "\x1b\r\n\t\x00\x7f") {
+		t.Errorf("control characters survived in message: %q", fi.Message)
+	}
+
+	// Huge error string with control characters in TLSFailure and AppFailure.
+	hugeErr := errors.New("\x1b[2J\r\n" + strings.Repeat("Z", 6000))
+	for _, gf := range []Finding{
+		TLSFailure(trusted, host, addr, &net.OpError{Op: "dial", Net: "tcp", Err: hugeErr}),
+		TLSFailure(trusted, host, addr, x509.CertificateInvalidError{Reason: x509.IncompatibleUsage, Detail: hugeErr.Error()}),
+		TLSFailure(trusted, host, addr, hugeErr),
+		AppFailure(trusted, host, addr, 0, hugeErr),
+	} {
+		if len(gf.Message) > 512 {
+			t.Errorf("error message not bounded (len=%d): %q", len(gf.Message), gf.Message)
+		}
+		if strings.ContainsAny(gf.Message, "\x1b\r\n\t\x00\x7f") {
+			t.Errorf("control characters survived in error message: %q", gf.Message)
+		}
+	}
+}
+
+// TestCheckTLSRefusesBlockedEndpointIPs verifies SEC-33: the default CheckTLS
+// dialer enforces config.ValidEndpointIP before connecting, blocking loopback,
+// link-local and Hearthgate internal subnets while still allowing e2e IPs.
+func TestCheckTLSRefusesBlockedEndpointIPs(t *testing.T) {
+	var accepted atomic.Int32
+	ln := listen(t)
+	serve(ln, func(net.Conn) { accepted.Add(1) })
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	for _, addr := range []string{"127.0.0.1", "169.254.169.254", "10.210.1.3"} {
+		cfg := parse(t, "edge: {address: "+addr+"}\npublish: {"+host+": app:80}\ntls: {ca: internal}\n")
+		cfg.HTTPSPort = port
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		f := CheckTLS(ctx, cfg, host)
+		cancel()
+		if f.Hop != HopEdge || f.Status != StatusFail || !strings.Contains(f.Message, "not allowed") {
+			t.Errorf("%s: got %+v, want HopEdge not allowed", addr, f)
+		}
+	}
+	if n := accepted.Load(); n != 0 {
+		t.Errorf("loopback listener accepted %d connections, want 0", n)
+	}
+	for _, allowed := range []string{"10.210.2.60", "10.210.2.61", "172.17.0.1"} {
+		if !config.ValidEndpointIP(netip.MustParseAddr(allowed)) {
+			t.Errorf("e2e endpoint IP %s unexpectedly rejected by ValidEndpointIP", allowed)
 		}
 	}
 }

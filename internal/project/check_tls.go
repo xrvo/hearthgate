@@ -7,14 +7,86 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/remote"
 )
 
 // TLSDialTimeout bounds the TCP connect of one endpoint check.
 const TLSDialTimeout = 10 * time.Second
+
+const (
+	// maxIssuerCNRunes and maxTLSErrRunes bound attacker-controlled text
+	// from peer certificates and TLS errors before it enters a Finding.
+	maxIssuerCNRunes = 128
+	maxTLSErrRunes   = 256
+)
+
+// tlsEndpointCheck validates the resolved IP before CheckTLS connects; tests
+// dialing a local loopback listener override it explicitly.
+var tlsEndpointCheck = config.ValidEndpointIP
+
+func checkTLSEndpoint(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid endpoint address %q", address)
+	}
+	ip := ap.Addr().Unmap()
+	if !tlsEndpointCheck(ip) {
+		return fmt.Errorf("endpoint address %s is not allowed", ip)
+	}
+	return nil
+}
+
+// cleanTLSText strips control characters and invalid UTF-8 from peer-supplied
+// text and caps the result to maxRunes runes.
+func cleanTLSText(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	s = remote.Clean(s)
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if r == '\t' {
+			continue
+		}
+		if count == maxRunes {
+			if maxRunes == 1 {
+				return "…"
+			}
+			out := b.String()
+			_, lastSize := utf8.DecodeLastRuneInString(out)
+			return out[:len(out)-lastSize] + "…"
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String()
+}
+
+// formatTLSError formats a TLS/dial error without interpolating unbounded
+// peer-certificate fields such as x509.HostnameError's SAN list.
+func formatTLSError(hostname string, err error) string {
+	if err == nil {
+		return ""
+	}
+	var wrongHost x509.HostnameError
+	if errors.As(err, &wrongHost) {
+		h := hostname
+		if h == "" {
+			h = wrongHost.Host
+		}
+		return fmt.Sprintf("certificate is not valid for %s", cleanTLSText(h, maxIssuerCNRunes))
+	}
+	return cleanTLSText(err.Error(), maxTLSErrRunes)
+}
 
 // EdgeHTTPS is the address visitors connect to: edge.address:https_port.
 func EdgeHTTPS(cfg *config.Config) string {
@@ -47,8 +119,11 @@ func CheckEndpoints(ctx context.Context, cfg *config.Config, onFinding func(Find
 func CheckTLS(ctx context.Context, cfg *config.Config, hostname string) Finding {
 	addr := EdgeHTTPS(cfg)
 	dialer := &tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: TLSDialTimeout},
-		Config:    TLSConfig(cfg, hostname),
+		NetDialer: &net.Dialer{
+			Timeout: TLSDialTimeout,
+			Control: checkTLSEndpoint,
+		},
+		Config: TLSConfig(cfg, hostname),
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -70,7 +145,7 @@ func CertificateFinding(cfg *config.Config, hostname, addr string, certs []*x509
 	}
 	leaf := certs[0]
 	if err := leaf.VerifyHostname(hostname); err != nil {
-		f.Message = fmt.Sprintf("%s: certificate is for a different name: %v", hostname, err)
+		f.Message = fmt.Sprintf("%s: certificate is for a different name: %s", hostname, formatTLSError(hostname, err))
 		f.Hints = []string{"something other than this gateway may be answering on " + addr, caddyLogs}
 		return f
 	}
@@ -84,7 +159,7 @@ func CertificateFinding(cfg *config.Config, hostname, addr string, certs []*x509
 		f.Hints = notRenewing
 	case !verify:
 		f.Status = StatusOK
-		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, leaf.Issuer.CommonName, cfg.TLSCA, days)
+		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLSCA, days)
 	case left < CertificateRenewalWarning:
 		f.Message = fmt.Sprintf("%s: certificate expires in %d days and has not been renewed", hostname, days)
 		f.Hints = notRenewing
@@ -112,7 +187,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 	switch {
 	case errors.As(err, &op) && op.Op == "dial":
 		f.Hop = HopEdge
-		f.Message = fmt.Sprintf("%s: cannot connect to the edge at %s: %v", hostname, addr, op.Err)
+		f.Message = fmt.Sprintf("%s: cannot connect to the edge at %s: %s", hostname, addr, formatTLSError(hostname, op.Err))
 		f.Hints = []string{
 			"if the edge stack is not running, start it from the Edge page",
 			fmt.Sprintf("open %d/tcp in the VPS firewall and in the provider's security group", cfg.HTTPSPort),
@@ -120,7 +195,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 		}
 	case errors.As(err, &unknownCA), errors.As(err, &invalid), errors.As(err, &wrongHost):
 		f.Hop = HopCertificate
-		f.Message = fmt.Sprintf("%s: the certificate served through %s is not valid: %v", hostname, addr, err)
+		f.Message = fmt.Sprintf("%s: the certificate served through %s is not valid: %s", hostname, addr, formatTLSError(hostname, err))
 		f.Hints = []string{
 			fmt.Sprintf("a certificate is issued the first time a hostname is requested, and only if DNS for %s points at %s", hostname, cfg.EdgeAddress),
 			"if you are testing with tls.ca set to letsencrypt-staging or internal, set it in hearthgate.yml so check expects that",
@@ -128,7 +203,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 		}
 	default:
 		f.Hop = HopGateway
-		f.Message = fmt.Sprintf("%s: the edge at %s accepted the connection, but no TLS answer came back from home: %v", hostname, addr, err)
+		f.Message = fmt.Sprintf("%s: the edge at %s accepted the connection, but no TLS answer came back from home: %s", hostname, addr, formatTLSError(hostname, err))
 		f.Hints = []string{
 			"if the home stack is not running, start it: " + composeUp,
 			"if the tunnel check below fails, fix that first",
@@ -158,7 +233,7 @@ func AppFailure(cfg *config.Config, hostname, addr string, status int, err error
 	case 504:
 		f.Message = fmt.Sprintf("%s: the gateway answered through %s, but the app did not answer it in time (504)", hostname, addr)
 	default:
-		f.Message = fmt.Sprintf("%s: the gateway completed TLS through %s, but no HTTP answer came back: %v", hostname, addr, err)
+		f.Message = fmt.Sprintf("%s: the gateway completed TLS through %s, but no HTTP answer came back: %s", hostname, addr, formatTLSError(hostname, err))
 	}
 	f.Hints = []string{
 		fmt.Sprintf("check that %s is running and listening: docker compose ps", app),

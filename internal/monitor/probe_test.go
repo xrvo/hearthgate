@@ -220,7 +220,11 @@ func newTestProbe(t *testing.T, s probeSetup) (*monitor.PublicProbe, *fake.Clock
 	if err != nil {
 		t.Fatal(err)
 	}
-	hooks := monitor.ProbeHooks{Rand: func(int64) int64 { return 0 }, Roots: s.roots}
+	hooks := monitor.ProbeHooks{
+		Rand:  func(int64) int64 { return 0 },
+		Roots: s.roots,
+		Dial:  new(net.Dialer).DialContext,
+	}
 	if s.steps != nil {
 		hooks.OnStep = func(step string) { s.steps <- step }
 	}
@@ -627,12 +631,15 @@ func TestProbeJitter(t *testing.T) {
 	}
 	var asked []int64
 	var mu sync.Mutex
-	p.SetTestHooks(monitor.ProbeHooks{Rand: func(n int64) int64 {
-		mu.Lock()
-		defer mu.Unlock()
-		asked = append(asked, n)
-		return int64(7 * time.Second)
-	}})
+	p.SetTestHooks(monitor.ProbeHooks{
+		Dial: new(net.Dialer).DialContext,
+		Rand: func(n int64) int64 {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, n)
+			return int64(7 * time.Second)
+		},
+	})
 	out := probeAsync(probeCtx(t), p, cfg, monitor.ProbeTarget{Hostname: probeHost})
 	clk.BlockUntil(probeCtx(t), 1)
 	clk.Advance(7*time.Second - time.Millisecond)
@@ -656,6 +663,7 @@ func TestProbeJitter(t *testing.T) {
 	if err != nil || p.Jitter() != 3*time.Second {
 		t.Fatalf("jitter 3s: %v, %s", err, p.Jitter())
 	}
+	p.SetTestHooks(monitor.ProbeHooks{Dial: new(net.Dialer).DialContext})
 	if _, err := monitor.NewPublicProbe(monitor.ProbeOptions{Version: "1.2.3", Jitter: -time.Second}); err == nil {
 		t.Error("negative jitter accepted")
 	}
@@ -680,6 +688,7 @@ func TestProbeJitterSpread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.SetTestHooks(monitor.ProbeHooks{Dial: new(net.Dialer).DialContext})
 	cfg := edgeConfig(t, refusedPort(t), config.CAInternal)
 	seen := map[time.Duration]bool{}
 	for i := range 20 {
@@ -764,5 +773,42 @@ func TestProbeConcurrent(t *testing.T) {
 	close(errs)
 	for e := range errs {
 		t.Error(e)
+	}
+}
+
+// TestProbeRefusesBlockedEndpointIPs verifies SEC-33: PublicProbe's default
+// dialer enforces config.ValidEndpointIP before connecting, refusing loopback,
+// link-local and Hearthgate internal subnets.
+func TestProbeRefusesBlockedEndpointIPs(t *testing.T) {
+	var accepted atomic.Int32
+	ln := listenLocal(t)
+	acceptWith(ln, func(net.Conn) { accepted.Add(1) })
+	port := portOf(ln)
+
+	clk := fake.NewClock(pt0)
+	p, err := monitor.NewPublicProbe(monitor.ProbeOptions{
+		Version: "1.2.3",
+		Clock:   clk,
+		Lookup:  atEdge().lookup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only zero out jitter; keep the production dialer with Control intact.
+	p.SetTestHooks(monitor.ProbeHooks{Rand: func(int64) int64 { return 0 }})
+
+	for _, addr := range []string{"127.0.0.1", "169.254.169.254", "10.210.1.3"} {
+		cfg, err := config.Parse([]byte("edge: {address: " + addr + "}\npublish: {" + probeHost + ": photos:2342}\ntls: {ca: internal}\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.HTTPSPort = port
+		s := p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
+		if s.Up || s.Finding == nil || s.Finding.Hop != project.HopEdge || !strings.Contains(s.Finding.Message, "not allowed") {
+			t.Errorf("%s: got %+v (finding=%+v), want HopEdge not allowed", addr, s, s.Finding)
+		}
+	}
+	if n := accepted.Load(); n != 0 {
+		t.Errorf("loopback listener accepted %d connections, want 0", n)
 	}
 }
