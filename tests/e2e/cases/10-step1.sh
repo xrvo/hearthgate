@@ -37,7 +37,7 @@ if [ "$rc" = 200 ] && edge_unpack "$RUN/edge.tar.gz" && [ -f "$EDGE_DIR/compose.
 else
 	fail "the edge .tar.gz downloads and unpacks into the edge directory ($rc; $(tar -tzf "$RUN/edge.tar.gz" 2>&1 | tr '\n' ' ' | cut -c1-200))"
 fi
-if edge up -d >/dev/null 2>&1; then pass "the edge starts from the unpacked files (docker compose up -d)"; else fail "the edge starts from the unpacked files"; edge up -d 2>&1 | tail -5; fi
+if edge up -d >/dev/null 2>&1; then pass "the edge starts from the unpacked files (docker compose up -d)"; else fail "the edge starts from the unpacked files"; edge up -d 2>&1 | tail -5 || true; fi
 docker run -d --name e2e-app --network hearthgate-dmz "$WHOAMI" >/dev/null
 if home restart wireguard >/dev/null 2>&1; then pass "docker compose restart wireguard"; else fail "docker compose restart wireguard"; fi
 if wait_handshake 60; then
@@ -94,7 +94,7 @@ rc=$(ui_post /hostnames/new /hostnames/add --data-urlencode hostname=new.e2e.tes
 if [ "$rc" = 303 ]; then pass "the Hostnames page saves new.e2e.test"; else fail "the Hostnames page saves new.e2e.test ($rc)"; fi
 review=$(ui_get /review)
 says "Review lists caddy.json" "caddy.json" "$review"
-if grep -q "No change on the edge." <<<"$review" && ! grep -q "restarts WireGuard" <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "publishing an app changes no tunnel or edge file"; else fail "publishing an app changes no tunnel or edge file"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5; fi
+if grep -q "No change on the edge." <<<"$review" && ! grep -q "restarts WireGuard" <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "publishing an app changes no tunnel or edge file"; else fail "publishing an app changes no tunnel or edge file"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5 || true; fi
 rc=$(ui_post /review /apply --data-urlencode "hash=$(ui_field "$review" hash)")
 if [ "$rc" = 303 ]; then pass "Apply starts"; else fail "Apply starts ($rc)"; fi
 if fetch_ok new.e2e.test 60; then pass "new.e2e.test answers through the edge"; else fail "new.e2e.test answers through the edge"; fi

@@ -2,8 +2,8 @@
 #
 # Results: pass, fail, expect, refuse, says, skip.
 # Stacks:  home (docker compose in $WORK), edge (docker compose in $EDGE_DIR),
-#          vol_cat, edge_unpack, wait_handshake.
-# The UI:  ui_use, ui_claim, ui_signin, ui_code, ui_get, ui_text, ui_field,
+#          vol_cat, vol_sum, sha256, edge_unpack, wait_handshake.
+# The UI:  ui_use, ui_ready, ui_claim, ui_signin, ui_code, ui_get, ui_text, ui_field,
 #          ui_post, ui_post_loc, ui_download, ui_wait (an HTTP client that keeps a
 #          session in a cookie jar, takes each form's CSRF token from the page
 #          it is posted from, and sends the UI's own Origin).
@@ -34,8 +34,15 @@ edge() { (cd "$EDGE_DIR" && docker compose -p "$EDGE_PROJECT" "$@"); }
 
 # vol_cat <volume> <file>: a file in one of home's named volumes, read-only.
 vol_cat() { docker run --rm -v "$1:/v:ro" "$ALPINE" cat "/v/$2"; }
-# vol_sum <volume> <file>: its SHA-256 ("missing" when it can't be read).
-vol_sum() { vol_cat "$1" "$2" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+# sha256: the SHA-256 of stdin, hex only. CY6: macOS has shasum, not
+# sha256sum, unless GNU coreutils is installed; use whichever is there.
+if command -v sha256sum >/dev/null 2>&1; then
+	sha256() { sha256sum | cut -d' ' -f1; }
+else
+	sha256() { shasum -a 256 | cut -d' ' -f1; }
+fi
+# vol_sum <volume> <file>: its SHA-256 (that of nothing when it can't be read).
+vol_sum() { vol_cat "$1" "$2" 2>/dev/null | sha256; }
 
 # edge_unpack <archive>: what a user does on the VPS with the manual path's
 # download: unpack it in the edge directory, keeping the archive's modes.
@@ -115,8 +122,22 @@ ui_signin() {
 	[ "$rc" = 303 ] && [ "$(ui_code /)" != 303 ]
 }
 
+# ui_ready [seconds]: until the UI completes a TLS request (any HTTP status),
+# up to 60 s. CY6: after home is recreated, Docker Desktop's port forward can
+# accept the connection and drop TLS for 30 s or more; on Linux the first try
+# answers.
+ui_ready() {
+	local _
+	for _ in $(seq 1 "$(( ${1:-60} / 2 ))"); do
+		curl -sk --max-time 5 -o /dev/null "$UI/" && return 0
+		sleep 2
+	done
+	return 1
+}
+
 # ui_claim <container>: read the setup code from the container's log, choose
-# $UI_PW with it, then sign in. Waits up to 60 s for the code.
+# $UI_PW with it, then sign in. Waits up to 60 s for the code, then up to 60 s
+# for the UI to answer (ui_ready): every claim follows a fresh `home up -d`.
 ui_claim() {
 	local logs code csrf rc _
 	for _ in $(seq 1 30); do
@@ -126,6 +147,7 @@ ui_claim() {
 	done
 	code=$(sed -n 's/.*Setup code: *//p' <<<"$logs" | tail -1 | tr -d '\r ')
 	[ -n "$code" ] || return 1
+	ui_ready || true
 	rm -f "$JAR"
 	csrf=$(ui_field /claim csrf)
 	rc=$(_uc -o /dev/null -w '%{http_code}' -X POST -H "Origin: $UI" --data-urlencode "csrf=$csrf" \

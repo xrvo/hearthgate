@@ -11,7 +11,8 @@
 
 echo "== Step 3: an agent over SSH (up, down, missing), drift and its repair"
 # agent_row: the Agents page's row for the agent, as text.
-agent_row() { ui_get /agents | sed 's#</tr>#\n#g' | grep 'e2e-agent:80' | sed 's/<[^>]*>/ /g' | tr -s ' ' || true; }
+# CY6: awk, not sed, splits the rows: BSD sed writes "\n" in a replacement as "n".
+agent_row() { ui_get /agents | awk '{gsub(/<\/tr>/, "\n"); print}' | grep 'e2e-agent:80' | sed 's/<[^>]*>/ /g' | tr -s ' ' || true; }
 # agent_wait <seconds> <ERE>: until the row matches.
 agent_wait() {
 	local _
@@ -36,7 +37,7 @@ else
 	rc=$(ui_post /agents/new /agents/add --data-urlencode name=whoami --data-urlencode target=e2e-agent:80 --data-urlencode port=)
 	if [ "$rc" = 303 ]; then pass "the Agents page adds whoami -> e2e-agent:80"; else fail "the Agents page adds whoami -> e2e-agent:80 ($rc)"; fi
 	review=$(ui_get /review)
-	if grep -q 'nginx.conf' <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "Review changes edge nginx.conf and no wg0.conf"; else fail "Review changes edge nginx.conf and no wg0.conf"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5; fi
+	if grep -q 'nginx.conf' <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "Review changes edge nginx.conf and no wg0.conf"; else fail "Review changes edge nginx.conf and no wg0.conf"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5 || true; fi
 	rc=$(ui_post /review /apply --data-urlencode "hash=$(ui_field "$review" hash)")
 	if [ "$rc" = 303 ]; then pass "Apply starts"; else fail "Apply starts ($rc)"; fi
 	if agent_wait 120 'Answering'; then pass "the agent shows up: Answering"; else fail "the agent shows up: Answering ($(agent_row))"; fi
@@ -53,9 +54,9 @@ else
 	if agent_wait 120 'Answering'; then pass "started again: Answering"; else fail "started again: Answering ($(agent_row))"; fi
 
 	# The hand edit on the VPS: the agent's server goes from nginx.conf, and nginx reloads.
-	conf_sum=$(sha256sum <"$EDGE_DIR/nginx/nginx.conf")
+	conf_sum=$(sha256 <"$EDGE_DIR/nginx/nginx.conf")
 	vps_sh 'cd hearthgate && awk '\''/# Agent whoami\./ {skip=1} skip && /^\t}$/ {skip=0; next} !skip'\'' nginx/nginx.conf >nginx/.edit && cat nginx/.edit >nginx/nginx.conf && rm nginx/.edit && docker compose exec -T nginx nginx -s reload' >/dev/null 2>&1 || true
-	if ! grep -q '# Agent whoami' "$EDGE_DIR/nginx/nginx.conf" && [ "$(sha256sum <"$EDGE_DIR/nginx/nginx.conf")" != "$conf_sum" ]; then pass "a hand edit on the VPS takes the agent's server out of nginx.conf"; else fail "a hand edit on the VPS takes the agent's server out of nginx.conf"; fi
+	if ! grep -q '# Agent whoami' "$EDGE_DIR/nginx/nginx.conf" && [ "$(sha256 <"$EDGE_DIR/nginx/nginx.conf")" != "$conf_sum" ]; then pass "a hand edit on the VPS takes the agent's server out of nginx.conf"; else fail "a hand edit on the VPS takes the agent's server out of nginx.conf"; fi
 	if agent_wait 120 'Not on the edge'; then pass "the edge lacks its server: Not on the edge"; else fail "the edge lacks its server: Not on the edge ($(agent_row))"; fi
 
 	# The edge poll sees the edit: "Ask the edge" runs over SSH and asks for a poll after it.
@@ -66,7 +67,7 @@ else
 	if [ "$rc" = 303 ]; then pass "Update the edge to match starts"; else fail "Update the edge to match starts ($rc)"; fi
 	ok=0
 	for _ in $(seq 1 30); do
-		[ "$(sha256sum <"$EDGE_DIR/nginx/nginx.conf")" = "$conf_sum" ] && { ok=1; break; }
+		[ "$(sha256 <"$EDGE_DIR/nginx/nginx.conf")" = "$conf_sum" ] && { ok=1; break; }
 		sleep 2
 	done
 	if [ "$ok" = 1 ]; then pass "the edge's nginx.conf is Hearthgate's again, byte for byte"; else fail "the edge's nginx.conf is Hearthgate's again"; fi
