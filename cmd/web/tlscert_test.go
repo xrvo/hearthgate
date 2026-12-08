@@ -8,6 +8,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +170,77 @@ func TestFingerprintAndPinFormat(t *testing.T) {
 	}
 	if pin := publicKeyPin(cert.Leaf); !strings.HasPrefix(pin, "sha256//") || len(pin) != len("sha256//")+44 {
 		t.Errorf("pin %q", pin)
+	}
+}
+
+// TestCertRefusesSymlinksAndOversized verifies SEC-34: symlinked or directory
+// tls.crt/tls.key and files exceeding maxCertFileBytes are refused cleanly.
+func TestCertRefusesSymlinksAndOversized(t *testing.T) {
+	// Generate a valid cert+key pair in a separate directory.
+	src := testState(t)
+	if _, _, err := loadOrCreateCert(src, t0); err != nil {
+		t.Fatal(err)
+	}
+	srcCrt := filepath.Join(src.Name(), fileTLSCert)
+	srcKey := filepath.Join(src.Name(), fileTLSKey)
+	crtBytes, err := src.ReadFile(fileTLSCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := src.ReadFile(fileTLSKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked tls.crt with regular tls.key.
+	s1 := testState(t)
+	if err := os.Symlink(srcCrt, filepath.Join(s1.Name(), fileTLSCert)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.WriteFile(fileTLSKey, keyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, made, err := loadOrCreateCert(s1, t0); err == nil || made || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("symlinked tls.crt: made=%v err=%v, want not a regular file", made, err)
+	}
+	if _, err := loadCert(s1); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("loadCert symlinked tls.crt: err=%v, want not a regular file", err)
+	}
+
+	// Symlinked tls.key with regular tls.crt.
+	s2 := testState(t)
+	if err := s2.WriteFile(fileTLSCert, crtBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(srcKey, filepath.Join(s2.Name(), fileTLSKey)); err != nil {
+		t.Fatal(err)
+	}
+	if _, made, err := loadOrCreateCert(s2, t0); err == nil || made || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("symlinked tls.key: made=%v err=%v, want not a regular file", made, err)
+	}
+	if _, err := loadCert(s2); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("loadCert symlinked tls.key: err=%v, want not a regular file", err)
+	}
+
+	// Directory at tls.crt.
+	s3 := testState(t)
+	if err := s3.Mkdir(fileTLSCert, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, made, err := loadOrCreateCert(s3, t0); err == nil || made || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("directory tls.crt: made=%v err=%v, want not a regular file", made, err)
+	}
+
+	// Oversized tls.crt (> maxCertFileBytes) is refused rather than truncated.
+	s4 := testState(t)
+	bigCrt := append(append([]byte(nil), crtBytes...), []byte(strings.Repeat("\n", maxCertFileBytes))...)
+	if err := s4.WriteFile(fileTLSCert, bigCrt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s4.WriteFile(fileTLSKey, keyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, made, err := loadOrCreateCert(s4, t0); err == nil || made || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized tls.crt: made=%v err=%v, want larger than", made, err)
 	}
 }

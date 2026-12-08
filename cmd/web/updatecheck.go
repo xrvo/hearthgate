@@ -16,20 +16,26 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/xrvo/hearthgate/internal/config"
 )
 
 func init() {
@@ -40,6 +46,7 @@ func init() {
 
 const (
 	updateFile       = "update-check.json"
+	updateFileMax    = 4096
 	updateFeedURL    = "https://api.github.com/repos/xrvo/hearthgate/releases/latest"
 	updateReleaseURL = "https://github.com/xrvo/hearthgate/releases/tag/"
 	updateEvery      = 24 * time.Hour
@@ -74,6 +81,20 @@ type updateCheck struct {
 	problem string    // why the last check failed, in the UI's words; "" after a success
 }
 
+// checkUpdateEndpoint refuses disallowed resolved IPs (loopback, link-local,
+// internal subnets, etc.) before the update-check client dials.
+func checkUpdateEndpoint(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid endpoint address %q", address)
+	}
+	ip := ap.Addr().Unmap()
+	if !config.ValidEndpointIP(ip) {
+		return fmt.Errorf("endpoint address %s is not allowed", ip)
+	}
+	return nil
+}
+
 func newUpdateCheck(state *os.Root, version string, now func() time.Time, logf func(string, ...any)) *updateCheck {
 	if version == "" {
 		version = "dev"
@@ -81,14 +102,31 @@ func newUpdateCheck(state *os.Root, version string, now func() time.Time, logf f
 	u := &updateCheck{
 		state: state, version: version, feed: updateFeedURL, now: now, logf: logf,
 		wake: make(chan struct{}, 1),
-		client: &http.Client{Timeout: updateTimeout, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if r.URL.Scheme != "https" || len(via) >= 3 {
+	}
+	strictDialer := &net.Dialer{Timeout: 10 * time.Second, Control: checkUpdateEndpoint}
+	plainDialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if u.feed == updateFeedURL {
+				return strictDialer.DialContext(ctx, network, addr)
+			}
+			return plainDialer.DialContext(ctx, network, addr)
+		},
+	}
+	u.client = &http.Client{
+		Timeout:   updateTimeout,
+		Transport: tr,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if r.URL.Scheme != "https" || len(via) == 0 || len(via) >= 3 || !strings.EqualFold(r.URL.Host, via[0].URL.Host) {
 				return errors.New("redirect refused")
 			}
 			return nil
-		}},
+		},
 	}
-	b, err := fs.ReadFile(state.FS(), updateFile)
+	b, err := readRegularLimit(state, updateFile, updateFileMax)
 	var set updateSetting
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

@@ -566,3 +566,48 @@ func TestConfigRefusesNetworks(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigLastWriteSymlinkRefusedAndReplaced verifies SEC-34: a symlinked
+// last-write.sha256 is not followed on read (leaving hearthgate.yml as
+// outside-managed) and is atomically replaced on write without touching the
+// symlink target.
+func TestConfigLastWriteSymlinkRefusedAndReplaced(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	e := c.s.configEdit()
+
+	outside := filepath.Join(t.TempDir(), "outside-hash")
+	initialHash := hashOf([]byte(configTestDoc)) + "\n"
+	if err := os.WriteFile(outside, []byte(initialHash), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(c.s.state.Name(), lastWriteName)
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read must not follow the symlink: file remains outside-managed.
+	f, err := e.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.Outside() {
+		t.Fatalf("status = %v, want configOutside when %s is a symlink", f.Status, lastWriteName)
+	}
+
+	// Adopt writes last-write.sha256 atomically: replaces the symlink and leaves outside untouched.
+	c.adopt()
+	info, err := c.s.state.Lstat(lastWriteName)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("%s after adopt: info=%v err=%v, want regular file", lastWriteName, info, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("%s perm = %o, want 0600", lastWriteName, info.Mode().Perm())
+	}
+	gotOutside, err := os.ReadFile(outside)
+	if err != nil || string(gotOutside) != initialHash {
+		t.Errorf("outside target modified through symlink: %q, err=%v", gotOutside, err)
+	}
+	if f2, err := e.load(); err != nil || !f2.Managed() {
+		t.Errorf("after adopt: status=%v err=%v, want configManaged", f2, err)
+	}
+}

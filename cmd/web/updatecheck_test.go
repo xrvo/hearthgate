@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -258,4 +262,157 @@ func TestUpdateCheckDevBuildShowsNoNotice(t *testing.T) {
 		t.Error("a dev build was told to update")
 	}
 	wantAll(t, "settings", h.get("/settings", token).Body.String(), "v0.2.0", "this build has no version to compare")
+}
+
+// TestUpdateCheckRedirectPinning verifies SEC-32: CheckRedirect refuses
+// cross-host HTTPS redirects, HTTP downgrades, and chains of 3+ redirects,
+// while allowing bounded same-host HTTPS redirects.
+func TestUpdateCheckRedirectPinning(t *testing.T) {
+	var otherHits atomic.Int64
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		io.WriteString(w, `{"tag_name":"v9.9.9"}`)
+	}))
+	t.Cleanup(other.Close)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cross-host":
+			http.Redirect(w, r, other.URL+"/latest", http.StatusFound)
+		case "/downgrade":
+			http.Redirect(w, r, "http://"+r.Host+"/final", http.StatusFound)
+		case "/hop1":
+			http.Redirect(w, r, "/hop2", http.StatusFound)
+		case "/hop2":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/too-many":
+			http.Redirect(w, r, "/hop1", http.StatusFound)
+		case "/final":
+			io.WriteString(w, `{"tag_name":"v0.2.0"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	newClient := func(path string) *updateCheck {
+		u := newUpdateCheck(testState(t), "v0.1.0", time.Now, t.Logf)
+		u.feed = srv.URL + path
+		// Trust the test server's cert while keeping MinVersion, DialContext, and CheckRedirect.
+		tr := u.client.Transport.(*http.Transport)
+		tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		tr.TLSClientConfig.MinVersion = tls.VersionTLS12
+		return u
+	}
+
+	// Same-host HTTPS redirect chain (2 hops < 3) succeeds.
+	tag, _, err := newClient("/hop1").fetch(context.Background())
+	if err != nil || tag != "v0.2.0" {
+		t.Fatalf("same-host HTTPS redirect: tag=%q err=%v, want v0.2.0", tag, err)
+	}
+
+	// 3rd redirect on same host is refused.
+	if _, _, err := newClient("/too-many").fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "redirect refused") {
+		t.Errorf("3 redirects: got %v, want redirect refused", err)
+	}
+
+	// Cross-host HTTPS redirect is refused and never hits the other server.
+	if _, _, err := newClient("/cross-host").fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "redirect refused") {
+		t.Errorf("cross-host redirect: got %v, want redirect refused", err)
+	}
+	if n := otherHits.Load(); n != 0 {
+		t.Errorf("other host received %d hits, want 0", n)
+	}
+
+	// HTTP downgrade redirect is refused.
+	if _, _, err := newClient("/downgrade").fetch(context.Background()); err == nil || !strings.Contains(err.Error(), "redirect refused") {
+		t.Errorf("HTTP downgrade redirect: got %v, want redirect refused", err)
+	}
+}
+
+// TestUpdateCheckDefaultTransportBlocksDisallowedIPs verifies SEC-32: the
+// default update-check transport enforces TLS 1.2+ and config.ValidEndpointIP
+// when targeting updateFeedURL, blocking loopback, link-local, and internal
+// subnets before any TCP connection is opened.
+func TestUpdateCheckDefaultTransportBlocksDisallowedIPs(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			c.Close()
+		}
+	}()
+	port := fmt.Sprintf("%d", ln.Addr().(*net.TCPAddr).Port)
+
+	u := newUpdateCheck(testState(t), "v0.1.0", time.Now, t.Logf)
+	tr, ok := u.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("client Transport is %T, want *http.Transport", u.client.Transport)
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Errorf("TLSClientConfig.MinVersion = %v, want TLS 1.2", tr.TLSClientConfig)
+	}
+	for _, addr := range []string{"127.0.0.1", "169.254.169.254", "10.210.1.3"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		conn, err := tr.DialContext(ctx, "tcp", net.JoinHostPort(addr, port))
+		cancel()
+		if conn != nil {
+			conn.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Errorf("DialContext(%s): got %v, want not allowed", addr, err)
+		}
+	}
+	if n := accepted.Load(); n != 0 {
+		t.Errorf("loopback listener accepted %d connections, want 0", n)
+	}
+}
+
+// TestUpdateCheckRefusesSymlinkAndOversizedSetting verifies SEC-34: a symlinked
+// or oversized update-check.json is never followed and keeps the check off.
+func TestUpdateCheckRefusesSymlinkAndOversizedSetting(t *testing.T) {
+	state := testState(t)
+	outside := filepath.Join(t.TempDir(), "enabled.json")
+	if err := os.WriteFile(outside, []byte(`{"enabled":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(state.Name(), updateFile)); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	u := newUpdateCheck(state, "v0.1.0", time.Now, func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	})
+	if u.enabled {
+		t.Fatal("symlinked update-check.json enabled the update check")
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "not a regular file") {
+		t.Errorf("log = %v, want regular-file refusal", logged)
+	}
+
+	// Oversized regular file also stays off.
+	state2 := testState(t)
+	big := `{"enabled":true}` + strings.Repeat(" ", updateFileMax)
+	if err := state2.WriteFile(updateFile, []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logged = nil
+	u2 := newUpdateCheck(state2, "v0.1.0", time.Now, func(format string, args ...any) {
+		logged = append(logged, fmt.Sprintf(format, args...))
+	})
+	if u2.enabled {
+		t.Fatal("oversized update-check.json enabled the update check")
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "larger than") {
+		t.Errorf("log = %v, want size refusal", logged)
+	}
 }

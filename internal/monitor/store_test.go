@@ -777,3 +777,96 @@ func TestStoreAddEventBoundsForReload(t *testing.T) {
 		t.Errorf("zero-time event = %+v", ev[2])
 	}
 }
+
+// TestStoreConfinesSymlinks verifies SEC-34: a symlinked metrics directory is
+// refused on load and save (never reading or writing outside), and a symlinked
+// history.json.gz is refused on load and atomically replaced on save without
+// touching its target.
+func TestStoreConfinesSymlinks(t *testing.T) {
+	clk := fake.NewClock(t0.Add(time.Minute))
+
+	// Prepare a real snapshot outside the store's directory.
+	outsideDir := t.TempDir()
+	seed, _ := newStore(t, outsideDir, clk)
+	seed.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelUp, Message: "outside-seed"})
+	if err := seed.Save(); err != nil {
+		t.Fatal(err)
+	}
+	outsideSnap := filepath.Join(outsideDir, monitor.SnapshotName)
+	outsideBytes, err := os.ReadFile(outsideSnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlinked metrics directory (with and without trailing slash) is refused.
+	parent := t.TempDir()
+	linkDir := filepath.Join(parent, "metrics")
+	if err := os.Symlink(outsideDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{linkDir, linkDir + string(os.PathSeparator)} {
+		s, l := newStore(t, dir, clk)
+		if s.LoadError() == nil {
+			t.Errorf("%q: LoadError = nil, want symlink refusal", dir)
+		}
+		if ev := s.Events(time.Time{}, t0.Add(time.Hour)); len(ev) != 0 {
+			t.Errorf("%q: loaded %d events through symlinked dir", dir, len(ev))
+		}
+		if !strings.Contains(l.String(), "not a directory") {
+			t.Errorf("%q: log = %q, want not a directory", dir, l)
+		}
+		s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelDown})
+		if err := s.Save(); err == nil {
+			t.Errorf("%q: Save succeeded through symlinked dir", dir)
+		}
+	}
+	// Outside snapshot must remain completely untouched (not renamed or overwritten).
+	if got, err := os.ReadFile(outsideSnap); err != nil || !bytes.Equal(got, outsideBytes) {
+		t.Fatalf("outside snapshot modified via symlinked dir: err=%v equal=%v", err, bytes.Equal(got, outsideBytes))
+	}
+
+	// Dangling symlink at metrics directory is also refused on Save.
+	dangling := filepath.Join(parent, "dangling")
+	if err := os.Symlink(filepath.Join(parent, "nonexistent"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	ds, _ := newStore(t, dangling, clk)
+	ds.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelDown})
+	if err := ds.Save(); err == nil {
+		t.Error("Save succeeded through dangling symlink dir")
+	}
+
+	// 2. Symlinked history.json.gz inside a real metrics directory.
+	realDir := t.TempDir()
+	snapLink := filepath.Join(realDir, monitor.SnapshotName)
+	if err := os.Symlink(outsideSnap, snapLink); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newStore(t, realDir, clk)
+	if s.LoadError() == nil {
+		t.Fatal("symlinked history.json.gz loaded without error")
+	}
+	if ev := s.Events(time.Time{}, t0.Add(time.Hour)); len(ev) != 0 {
+		t.Errorf("loaded %d events through symlinked snapshot", len(ev))
+	}
+	if got, err := os.ReadFile(outsideSnap); err != nil || !bytes.Equal(got, outsideBytes) {
+		t.Fatalf("outside snapshot modified on load: err=%v equal=%v", err, bytes.Equal(got, outsideBytes))
+	}
+
+	// Place a fresh symlink at history.json.gz and call Save: must replace the
+	// symlink atomically, never write through it to outsideSnap.
+	if err := os.Symlink(outsideSnap, snapLink); err != nil {
+		t.Fatal(err)
+	}
+	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelDown, Message: "replacement"})
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save over symlinked snapshot: %v", err)
+	}
+	info, err := os.Lstat(snapLink)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("snapshot after Save: mode=%v err=%v, want regular file", info, err)
+	}
+	if got, err := os.ReadFile(outsideSnap); err != nil || !bytes.Equal(got, outsideBytes) {
+		t.Fatalf("outside snapshot overwritten through symlink: err=%v equal=%v", err, bytes.Equal(got, outsideBytes))
+	}
+}

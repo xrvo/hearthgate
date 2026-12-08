@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // The snapshot (B6): the history as gzip JSON in web-data/metrics, written
@@ -29,7 +31,7 @@ const (
 	// maxSnapshotFile bounds the compressed file, and maxSnapshotJSON what
 	// it may expand to, so a crafted file can't exhaust memory.
 	maxSnapshotFile = 64 << 20
-	maxSnapshotJSON = 512 << 20
+	maxSnapshotJSON = 64 << 20
 
 	// Limits on persisted events' fields. Producers stay far below them.
 	maxEventKind    = 64
@@ -124,37 +126,51 @@ func (s *HistoryStore) snapshotLocked() *snapshot {
 	}
 }
 
-// writeSnapshot compresses raw into a temp file next to the snapshot and
-// renames it into place. The gzip header carries no name or time, so the
-// same history gives the same bytes.
+// openMetricsDir opens dir as an os.Root without following a symlink at dir
+// (or its immediate parent when creating dir).
+func openMetricsDir(dir string, create bool) (*os.Root, error) {
+	dir = filepath.Clean(dir)
+	if create {
+		info, err := os.Lstat(dir)
+		switch {
+		case err == nil:
+			if !info.IsDir() {
+				return nil, fmt.Errorf("%s is not a directory: Hearthgate writes only into a real directory", dir)
+			}
+		case errors.Is(err, fs.ErrNotExist):
+			if parent := filepath.Dir(dir); parent != "" && parent != dir {
+				if pinfo, perr := os.Lstat(parent); perr == nil && !pinfo.IsDir() {
+					return nil, fmt.Errorf("%s is not a directory: Hearthgate writes only into a real directory", parent)
+				}
+			}
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, err
+		}
+	}
+	return project.OpenDir(dir)
+}
+
+// writeSnapshot compresses raw and writes it atomically inside the confined
+// metrics directory. The gzip header carries no name or time, so the same
+// history gives the same bytes.
 func (s *HistoryStore) writeSnapshot(raw []byte) error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(s.dir, SnapshotName+".*.tmp")
+	root, err := openMetricsDir(s.dir, true)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp) // a no-op after the rename
-	zw := gzip.NewWriter(f)
-	_, err = zw.Write(raw)
-	if e := zw.Close(); err == nil {
-		err = e
+	defer root.Close()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(raw); err != nil {
+		return fmt.Errorf("compressing %s: %w", SnapshotName, err)
 	}
-	if e := f.Chmod(0o600); err == nil {
-		err = e
+	if err := zw.Close(); err != nil {
+		return fmt.Errorf("compressing %s: %w", SnapshotName, err)
 	}
-	if e := f.Sync(); err == nil {
-		err = e
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return fmt.Errorf("writing %s: %w", tmp, err)
-	}
-	return os.Rename(tmp, s.snapshotPath())
+	return project.WriteAtomic(root, SnapshotName, buf.Bytes(), 0o600)
 }
 
 // removeSnapshots deletes the snapshot (Reset). Call with fileMu held.
@@ -162,7 +178,16 @@ func (s *HistoryStore) removeSnapshots() {
 	if s.dir == "" {
 		return
 	}
-	if err := os.Remove(s.snapshotPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	root, err := openMetricsDir(s.dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		s.logf("monitor: removing the history snapshot: %v", err)
+		return
+	}
+	defer root.Close()
+	if err := root.Remove(SnapshotName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.logf("monitor: removing the history snapshot: %v", err)
 	}
 }
@@ -174,8 +199,17 @@ func (s *HistoryStore) loadSnapshot() {
 	if s.dir == "" {
 		return
 	}
-	path := s.snapshotPath()
-	snap, err := readSnapshot(path)
+	root, err := openMetricsDir(s.dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		s.loadErr = err
+		s.logf("monitor: starting an empty history: the snapshot directory %s can't be used: %v", s.dir, err)
+		return
+	}
+	defer root.Close()
+	snap, err := readSnapshot(root, SnapshotName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
@@ -185,15 +219,25 @@ func (s *HistoryStore) loadSnapshot() {
 	if err != nil {
 		s.reset()
 		s.loadErr = err
-		s.logf("monitor: starting an empty history: the snapshot %s can't be used: %v", path, err)
-		if e := os.Rename(path, path+".corrupt"); e != nil {
+		s.logf("monitor: starting an empty history: the snapshot %s can't be used: %v", s.snapshotPath(), err)
+		if e := root.Rename(SnapshotName, SnapshotName+".corrupt"); e != nil {
 			s.logf("monitor: moving the history snapshot aside: %v", e)
 		}
 	}
 }
 
-func readSnapshot(path string) (*snapshot, error) {
-	f, err := os.Open(path)
+func readSnapshot(root *os.Root, name string) (*snapshot, error) {
+	linfo, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if linfo.Size() > maxSnapshotFile {
+		return nil, fmt.Errorf("%d bytes, over the limit of %d", linfo.Size(), maxSnapshotFile)
+	}
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +246,7 @@ func readSnapshot(path string) (*snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() || !os.SameFile(linfo, fi) {
 		return nil, errors.New("not a regular file")
 	}
 	if fi.Size() > maxSnapshotFile {
