@@ -168,7 +168,11 @@ func TestAddressChangeRewritesWG0(t *testing.T) {
 		t.Fatalf("rewrite while up: %v", err)
 	}
 
-	// Down: rewritten with the new IP, and the Dashboard says so.
+	// Down: requires 2 consecutive TunnelDown rounds before rewriting, then the Dashboard says so.
+	step(monitor.TunnelDown)
+	if wg0() != before {
+		t.Fatal("wg0.conf rewritten on a single TunnelDown")
+	}
 	step(monitor.TunnelDown)
 	if !strings.Contains(wg0(), "Endpoint = 203.0.113.9:51820") {
 		t.Fatalf("wg0.conf after the move:\n%s", wg0())
@@ -237,5 +241,67 @@ func TestAddressChangeWithSSHUpdatesTheEdge(t *testing.T) {
 	}
 	if !strings.Contains(th.readOut("wireguard/wg0.conf"), "Endpoint = 203.0.113.9:") {
 		t.Error("wg0.conf not rewritten")
+	}
+}
+
+// TestAddressChangeSkipsWhileOpRuns verifies SEC-29: rewriteAddress refuses
+// while another exclusive operation (beginExclusive) or background operation
+// (ops.start) holds ops, then succeeds once it finishes.
+func TestAddressChangeSkipsWhileOpRuns(t *testing.T) {
+	th := newTunnelHarness(t, tunnelTestConfig, fixedLookup(netip.MustParseAddr("198.51.100.7")))
+	wgBefore := th.readOut("wireguard/wg0.conf")
+	th.probe(monitor.TunnelDown)
+
+	// 1. Exclusive op (e.g. restore) holds ops.
+	release, err := th.s.ops.beginExclusive(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := th.s.rewriteAddress(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")); !errors.Is(err, errBusy) {
+		release()
+		t.Fatalf("during beginExclusive: err = %v, want errBusy", err)
+	}
+	if th.readOut("wireguard/wg0.conf") != wgBefore {
+		release()
+		t.Fatal("wg0.conf modified during beginExclusive")
+	}
+	release()
+
+	// 2. Background op (e.g. Apply) holds ops.
+	started := make(chan struct{})
+	hold := make(chan struct{})
+	if _, err := th.s.ops.start(opSpec{
+		Kind: "apply", Title: "Applying", Done: "Applied",
+		Run: func(ctx context.Context, _ project.Progress) (opResult, error) {
+			close(started)
+			select {
+			case <-hold:
+			case <-ctx.Done():
+			}
+			return opResult{}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := th.s.rewriteAddress(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")); !errors.Is(err, errBusy) {
+		close(hold)
+		th.s.ops.wg.Wait()
+		t.Fatalf("during running op: err = %v, want errBusy", err)
+	}
+	if th.readOut("wireguard/wg0.conf") != wgBefore {
+		close(hold)
+		th.s.ops.wg.Wait()
+		t.Fatal("wg0.conf modified during running op")
+	}
+	close(hold)
+	th.s.ops.wg.Wait()
+
+	// 3. Once idle, rewriteAddress succeeds.
+	if err := th.s.rewriteAddress(context.Background(), netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")); err != nil {
+		t.Fatalf("after op finished: %v", err)
+	}
+	if !strings.Contains(th.readOut("wireguard/wg0.conf"), "Endpoint = 203.0.113.9:51820") {
+		t.Fatal("wg0.conf not rewritten after ops became idle")
 	}
 }

@@ -22,9 +22,11 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
@@ -114,7 +116,7 @@ func NewPublicProbe(o ProbeOptions) (*PublicProbe, error) {
 		jitter:  o.Jitter,
 		timeout: ProbeTimeout,
 		randN:   rand.Int64N,
-		dial:    new(net.Dialer).DialContext,
+		dial:    (&net.Dialer{Control: checkProbeEndpoint}).DialContext,
 		dns:     map[dnsKey]dnsEntry{},
 	}
 	if p.clock == nil {
@@ -124,6 +126,20 @@ func NewPublicProbe(o ProbeOptions) (*PublicProbe, error) {
 		p.jitter = Scaled(DefaultProbeJitter)
 	}
 	return p, nil
+}
+
+// checkProbeEndpoint refuses disallowed resolved IPs (loopback, link-local,
+// internal subnets, etc.) before PublicProbe opens a TCP connection.
+func checkProbeEndpoint(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid endpoint address %q", address)
+	}
+	ip := ap.Addr().Unmap()
+	if !config.ValidEndpointIP(ip) {
+		return fmt.Errorf("endpoint address %s is not allowed", ip)
+	}
+	return nil
 }
 
 // UserAgent is the User-Agent the probe sends.

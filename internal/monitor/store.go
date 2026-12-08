@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // Limits that keep a hostile or buggy source from growing the store.
@@ -284,11 +286,72 @@ func usedRatio(total, avail uint64) (float32, bool) {
 	return float32(1 - float64(avail)/float64(total)), true
 }
 
-// AddEvent keeps e, in time order, until the history length passes.
+// truncateUTF8 returns s truncated to at most maxBytes UTF-8 bytes on a rune
+// boundary.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		n = i
+	}
+	return s[:n]
+}
+
+// truncateEventText caps s to maxBytes bytes, appending "…" when truncated.
+func truncateEventText(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		return truncateUTF8(s, maxBytes)
+	}
+	return truncateUTF8(s, maxBytes-len(ellipsis)) + ellipsis
+}
+
+// capEventStrings clones and caps a persisted event string slice to match
+// validEvents' limits.
+func capEventStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) > maxEventStrings {
+		in = in[:maxEventStrings]
+	}
+	out := make([]string, len(in))
+	for i, v := range in {
+		out[i] = truncateEventText(v, maxEventText)
+	}
+	return out
+}
+
+// AddEvent keeps e, in time order, until the history length passes. Fields
+// are bounded to validEvents' snapshot limits so a persisted event can never
+// cause history.json.gz to be discarded on reload.
 func (s *HistoryStore) AddEvent(e Event) {
 	now := s.clock.Now()
-	e.Addrs = slices.Clone(e.Addrs)
-	e.Files = slices.Clone(e.Files)
+	if e.At.IsZero() {
+		e.At = now
+	}
+	e.Kind = EventKind(truncateUTF8(string(e.Kind), maxEventKind))
+	if e.Kind == "" {
+		return
+	}
+	e.Hostname = truncateUTF8(e.Hostname, maxHostnameLen)
+	e.Hop = project.Hop(truncateUTF8(string(e.Hop), maxEventKind))
+	e.Message = truncateEventText(e.Message, maxEventText)
+	e.By = truncateUTF8(e.By, maxEventKind)
+	e.Operation = truncateUTF8(e.Operation, maxEventKind)
+	e.Addrs = capEventStrings(e.Addrs)
+	e.Files = capEventStrings(e.Files)
 	s.mu.Lock()
 	s.pruneLocked(now, false)
 	i, _ := slices.BinarySearchFunc(s.events, e.At, func(x Event, t time.Time) int {

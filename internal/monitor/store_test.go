@@ -715,3 +715,65 @@ func TestStoreConcurrentUse(t *testing.T) {
 		t.Errorf("probes counted: %+v", got)
 	}
 }
+
+// TestStoreAddEventBoundsForReload verifies SEC-28: AddEvent truncates
+// oversized fields (including >8 KiB messages and oversized slices) to
+// validEvents' limits so Save + reload never wipes history.json.gz.
+func TestStoreAddEventBoundsForReload(t *testing.T) {
+	dir := t.TempDir()
+	clk := fake.NewClock(t0.Add(time.Minute))
+	s, _ := newStore(t, dir, clk)
+
+	manyAddrs := make([]string, 1500)
+	for i := range manyAddrs {
+		manyAddrs[i] = strings.Repeat("a", 5000)
+	}
+	manyFiles := make([]string, 1500)
+	for i := range manyFiles {
+		manyFiles[i] = strings.Repeat("f", 5000)
+	}
+
+	// Normal event plus an event exceeding every field limit (including multi-byte UTF-8).
+	s.AddEvent(monitor.Event{At: t0.Add(-time.Minute), Kind: monitor.EventTunnelUp, Message: "normal"})
+	s.AddEvent(monitor.Event{
+		At:        t0,
+		Kind:      monitor.EventKind(strings.Repeat("k", 200)),
+		Hostname:  strings.Repeat("h", 400),
+		Hop:       project.Hop(strings.Repeat("p", 200)),
+		Message:   strings.Repeat("é", 5000), // 10,000 bytes (> 8 KiB)
+		By:        strings.Repeat("b", 200),
+		Operation: strings.Repeat("o", 200),
+		Addrs:     manyAddrs,
+		Files:     manyFiles,
+	})
+	// Empty-kind event must be ignored, and zero-time event gets clock.Now().
+	s.AddEvent(monitor.Event{At: t0, Kind: ""})
+	s.AddEvent(monitor.Event{Kind: monitor.EventTunnelDown, Message: "zero-time"})
+
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	back, l := newStore(t, dir, clk)
+	if err := back.LoadError(); err != nil {
+		t.Fatalf("reload wiped snapshot: %v (log: %s)", err, l)
+	}
+	if _, err := os.Stat(filepath.Join(dir, monitor.SnapshotName+".corrupt")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected .corrupt snapshot created: %v", err)
+	}
+	ev := back.Events(time.Time{}, t0.Add(time.Hour))
+	if len(ev) != 3 {
+		t.Fatalf("got %d events after reload, want 3: %+v", len(ev), ev)
+	}
+	if ev[0].Message != "normal" {
+		t.Errorf("ev[0] = %+v", ev[0])
+	}
+	if len(ev[1].Message) > 4096 || !strings.HasSuffix(ev[1].Message, "…") {
+		t.Errorf("ev[1].Message len=%d suffix ok=%v", len(ev[1].Message), strings.HasSuffix(ev[1].Message, "…"))
+	}
+	if len(ev[1].Addrs) != 1024 || len(ev[1].Files) != 1024 {
+		t.Errorf("slices not capped: addrs=%d files=%d", len(ev[1].Addrs), len(ev[1].Files))
+	}
+	if ev[2].At.IsZero() || ev[2].Message != "zero-time" {
+		t.Errorf("zero-time event = %+v", ev[2])
+	}
+}

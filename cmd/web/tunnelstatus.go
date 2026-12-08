@@ -271,53 +271,74 @@ func (s *server) rewriteAddress(ctx context.Context, from, to netip.Addr) error 
 	if g, ok := s.reader().LatestGateway(); ok && g.TunnelUp() {
 		return errors.New("the tunnel is up again: nothing was rewritten")
 	}
-	cfg, err := s.ops.pending.Config()
+	// Reserve the operation runner + OpLock exclusively while reading,
+	// comparing and applying the plan so a concurrent Apply/Generate/Restore
+	// cannot race with us or get overwritten by a stale plan.
+	lockCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	release, err := s.ops.beginExclusive(lockCtx)
+	cancel()
 	if err != nil {
 		return err
 	}
-	settings, err := settingsOf(cfg)
+	pushSSH, err := func() (bool, error) {
+		defer release()
+		if g, ok := s.reader().LatestGateway(); ok && g.TunnelUp() {
+			return false, errors.New("the tunnel is up again: nothing was rewritten")
+		}
+		cfg, err := s.ops.pending.Config()
+		if err != nil {
+			return false, err
+		}
+		settings, err := settingsOf(cfg)
+		if err != nil {
+			return false, err
+		}
+		applied, err := s.loadResolvedEdge()
+		if err != nil {
+			return false, err
+		}
+		if applied.Address != settings.Edge.Address {
+			return false, errAddressPending // the VPS address itself was edited
+		}
+		p := s.ops.project()
+		if !p.HasState() {
+			return false, errNotSetUp
+		}
+		st, err := p.LoadState()
+		if err != nil {
+			return false, err
+		}
+		before := *p
+		before.Resolve = fixedLookup(applied.IP)
+		old, err := before.Prepare(ctx, settings, st)
+		if err != nil {
+			return false, err
+		}
+		if pend, err := before.Compare(old.Files, nil); err != nil {
+			return false, err
+		} else if len(pend) > 0 {
+			return false, errAddressPending
+		}
+		after := *p
+		after.Resolve = fixedLookup(to)
+		plan, err := after.Prepare(ctx, settings, st)
+		if err != nil {
+			return false, err
+		}
+		if g, ok := s.reader().LatestGateway(); ok && g.TunnelUp() {
+			return false, errors.New("the tunnel is up again: nothing was rewritten")
+		}
+		if _, err := after.ApplyPlan(plan, nil, false, nil); err != nil {
+			return false, err
+		}
+		return cfg.SSH != "", nil
+	}()
 	if err != nil {
 		return err
 	}
-	applied, err := s.loadResolvedEdge()
-	if err != nil {
-		return err
-	}
-	if applied.Address != settings.Edge.Address {
-		return errAddressPending // the VPS address itself was edited
-	}
-	p := s.ops.project()
-	if !p.HasState() {
-		return errNotSetUp
-	}
-	st, err := p.LoadState()
-	if err != nil {
-		return err
-	}
-	before := *p
-	before.Resolve = fixedLookup(applied.IP)
-	old, err := before.Prepare(ctx, settings, st)
-	if err != nil {
-		return err
-	}
-	if pend, err := before.Compare(old.Files, nil); err != nil {
-		return err
-	} else if len(pend) > 0 {
-		return errAddressPending
-	}
-	after := *p
-	after.Resolve = fixedLookup(to)
-	plan, err := after.Prepare(ctx, settings, st)
-	if err != nil {
-		return err
-	}
-	if g, ok := s.reader().LatestGateway(); ok && g.TunnelUp() {
-		return errors.New("the tunnel is up again: nothing was rewritten")
-	}
-	if _, err := after.ApplyPlan(plan, nil, false, nil); err != nil {
-		return err
-	}
-	if cfg.SSH != "" {
+	// Release happened before starting the background push because ops.start
+	// refuses while busy is held.
+	if pushSSH {
 		if _, err := s.ops.start(s.pushSpec(false)); err != nil {
 			s.log.Printf("the VPS address changed; sending the edge its files waits: %v", err)
 		}

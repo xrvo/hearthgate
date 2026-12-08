@@ -24,8 +24,12 @@ const (
 	// AddressKeep is how long an address resolved while the tunnel is up
 	// stands before the watch looks the name up again.
 	AddressKeep = time.Minute
-	// AddressRetry is how soon a rewrite that failed is tried again.
+	// AddressRetry is the watch-wide cooldown between rewrite attempts
+	// (whether the previous attempt failed or DNS moved to another IP).
 	AddressRetry = time.Minute
+	// addressDownConfirm is how many consecutive TunnelDown rounds resolving
+	// the same new IP are required before triggering a rewrite.
+	addressDownConfirm = 2
 )
 
 // AddressChange is a VPS address change the watch saw while the tunnel was
@@ -63,12 +67,15 @@ type AddressWatchOptions struct {
 type AddressWatch struct {
 	o AddressWatchOptions
 
-	mu         sync.Mutex
-	seen       time.Time  // At of the last round acted on
-	name       string     // the name known and change belong to
-	known      netip.Addr // resolved while the tunnel was up
-	resolvedAt time.Time
-	change     *AddressChange
+	mu          sync.Mutex
+	seen        time.Time  // At of the last round acted on
+	name        string     // the name known and change belong to
+	known       netip.Addr // resolved while the tunnel was up
+	resolvedAt  time.Time
+	downCount   int        // consecutive TunnelDown rounds resolving pendingTo
+	pendingTo   netip.Addr // candidate new IP being confirmed across down rounds
+	lastRewrite time.Time  // At of the last Rewrite attempt (watch-wide cooldown)
+	change      *AddressChange
 }
 
 // NewAddressWatch builds a watch with o.
@@ -140,6 +147,7 @@ func (w *AddressWatch) Step(ctx context.Context) {
 	w.mu.Lock()
 	if name != w.name { // another VPS name: nothing known about it
 		w.name, w.known, w.resolvedAt, w.change = name, netip.Addr{}, time.Time{}, nil
+		w.downCount, w.pendingTo, w.lastRewrite = 0, netip.Addr{}, time.Time{}
 	}
 	known, resolvedAt := w.known, w.resolvedAt
 	w.mu.Unlock()
@@ -148,6 +156,7 @@ func (w *AddressWatch) Step(ctx context.Context) {
 	case g.TunnelUp():
 		w.mu.Lock()
 		w.change = nil // the tunnel is back: the message goes
+		w.downCount, w.pendingTo = 0, netip.Addr{}
 		w.mu.Unlock()
 		if known.IsValid() && now.Sub(resolvedAt) < AddressKeep {
 			return
@@ -164,13 +173,24 @@ func (w *AddressWatch) Step(ctx context.Context) {
 
 	case g.Status == TunnelDown:
 		w.down(ctx, name, known, now)
+
+	default:
+		w.mu.Lock()
+		w.downCount, w.pendingTo = 0, netip.Addr{}
+		w.mu.Unlock()
 	}
 }
 
 // down handles a round in which 45899 timed out.
 func (w *AddressWatch) down(ctx context.Context, name string, known netip.Addr, now time.Time) {
+	resetDebounce := func() {
+		w.mu.Lock()
+		w.downCount, w.pendingTo = 0, netip.Addr{}
+		w.mu.Unlock()
+	}
 	r, err := project.ResolveEndpoint(ctx, w.o.Lookup, name)
 	if err != nil {
+		resetDebounce()
 		return
 	}
 	to, from := r.IP, known
@@ -178,13 +198,31 @@ func (w *AddressWatch) down(ctx context.Context, name string, known netip.Addr, 
 		from, _ = w.o.Applied()
 	}
 	if !from.IsValid() || to == from {
+		resetDebounce()
 		return
 	}
 	w.mu.Lock()
+	if w.name != name {
+		w.mu.Unlock()
+		return
+	}
+	if w.pendingTo == to {
+		w.downCount++
+	} else {
+		w.pendingTo = to
+		w.downCount = 1
+	}
+	confirmed := w.downCount >= addressDownConfirm
 	prev := w.change
+	lastRewrite := w.lastRewrite
 	w.mu.Unlock()
-	if prev != nil && prev.To == to && prev.From == from &&
-		(prev.Rewritten || now.Sub(prev.At) < AddressRetry) {
+	if !confirmed {
+		return
+	}
+	if prev != nil && prev.To == to && prev.From == from && prev.Rewritten {
+		return
+	}
+	if !lastRewrite.IsZero() && !now.Before(lastRewrite) && now.Sub(lastRewrite) < AddressRetry {
 		return
 	}
 	if w.o.Rewrite == nil {
@@ -202,6 +240,7 @@ func (w *AddressWatch) down(ctx context.Context, name string, known netip.Addr, 
 	}
 	w.mu.Lock()
 	if w.name == name {
+		w.lastRewrite = now
 		w.change = c
 	}
 	w.mu.Unlock()
