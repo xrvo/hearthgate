@@ -19,9 +19,12 @@ else
 	ip_now=$(docker inspect -f '{{(index .NetworkSettings.Networks "hearthgate-mgmt").IPAddress}}' "$VPS" 2>/dev/null || true)
 	if [ "$ip_now" = "$VPS_IP_B" ]; then pass "the VPS moved to $VPS_IP_B under $VPS_NAME"; else fail "the VPS moved to $VPS_IP_B (it is at '$ip_now')"; fi
 
-	if ui_wait 180 / "$moved"; then pass "the Dashboard says the VPS's $moved"; else fail "the Dashboard says the VPS's $moved"; ui_text / | grep -o 'Tunnel.\{0,300\}' | head -2; fi
-	says "it names docker compose restart wireguard" "docker compose restart wireguard" "$(ui_text / | grep -o "$moved.\{0,400\}")"
-	if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_B:51820"; then pass "home's wg0.conf now has Endpoint $VPS_IP_B:51820"; else fail "home's wg0.conf now has the new Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint; fi
+	if ui_wait 180 / "$moved"; then pass "the Dashboard says the VPS's $moved"; else fail "the Dashboard says the VPS's $moved"; ui_text / | grep -o 'Tunnel.\{0,250\}' | head -2 || true; fi
+	# CY6: the 400 characters after the message, cut in bash: BSD grep caps \{n,m\} at 255.
+	dash=$(ui_text /)
+	case $dash in *"$moved"*) dash=${dash#*"$moved"}; dash=${dash:0:400} ;; *) dash="" ;; esac
+	says "it names docker compose restart wireguard" "docker compose restart wireguard" "$dash"
+	if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_B:51820"; then pass "home's wg0.conf now has Endpoint $VPS_IP_B:51820"; else fail "home's wg0.conf now has the new Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint || true; fi
 
 	hs_before=$(edge_hs)
 	home restart wireguard >/dev/null 2>&1 || true

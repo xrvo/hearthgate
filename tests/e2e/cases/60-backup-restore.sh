@@ -10,7 +10,8 @@
 echo "== Backup through the UI, restore onto a fresh install"
 
 # edge_sums: every file in the edge directory with its SHA-256.
-edge_sums() { (cd "$EDGE_DIR" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+# CY6: sha256 (lib.sh) per file, as macOS may lack sha256sum.
+edge_sums() { (cd "$EDGE_DIR" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$(sha256 <"$f")  $f"; done); }
 # edge_started: when each edge container started, and its restart count.
 edge_started() { edge ps -q | xargs docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.RestartCount}}' | sort; }
 # edge_handshake: the edge's latest handshake time with home (0 if none).
@@ -71,7 +72,7 @@ else
 	if [ "$rc" = 422 ]; then pass "a wrong passphrase is refused ($rc)"; else fail "a wrong passphrase is refused ($rc)"; fi
 	says "the refusal says the passphrase is wrong" "passphrase is not the one" "$text"
 	says "the refusal says nothing was written" "Nothing was written." "$text"
-	if [ "$(vol_sum "$HOME_VOL_WG" wg0.conf)" = "$(printf '' | sha256sum | cut -d' ' -f1)" ]; then pass "after the refusal home has no wg0.conf"; else fail "after the refusal home has no wg0.conf"; fi
+	if [ "$(vol_sum "$HOME_VOL_WG" wg0.conf)" = "$(printf '' | sha256)" ]; then pass "after the refusal home has no wg0.conf"; else fail "after the refusal home has no wg0.conf"; fi
 
 	# The right passphrase.
 	rc=$(restore_post "$BK" "$BK_PASS" "$RUN/restore.html")

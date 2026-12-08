@@ -9,6 +9,13 @@
 # hearthgate-dmz, hearthgate-mgmt, hearthgate-lan and hearthgate-edge, so do
 # not run it on a machine that hosts a real Hearthgate deployment.
 #
+# On macOS (Docker Desktop): bash 4.4 or later is needed (macOS ships 3.2):
+# `brew install bash`, then run it with that bash first on PATH, e.g.
+# `PATH="$(brew --prefix)/bin:$PATH" tests/e2e/run.sh`. The rest works with
+# the system's tools (BSD grep, sed and stat; shasum for SHA-256); GNU
+# coreutils and grep are not needed. Desktop's VM hides the engine's /proc,
+# so case 20's capability check skips there.
+#
 #   tests/e2e/run.sh              run every case and clean up
 #   KEEP=1 tests/e2e/run.sh       leave everything running for inspection
 #   CASES='10-*' tests/e2e/run.sh run only the cases matching the glob
@@ -16,6 +23,21 @@
 # The cases are tests/e2e/cases/*.sh, sourced in name order into this shell,
 # so each one sees what the earlier ones set up (lib.sh lists the helpers).
 set -euo pipefail
+
+# CY6: the tools the suite needs, checked before anything starts. The cases use
+# empty arrays under `set -u`, which bash before 4.4 rejects.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" = 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+	echo "the e2e needs bash 4.4 or later (this is $BASH_VERSION); on macOS: brew install bash," >&2
+	echo "then PATH=\"\$(brew --prefix)/bin:\$PATH\" $0" >&2
+	exit 2
+fi
+for tool in docker curl tar awk sed grep; do
+	command -v "$tool" >/dev/null 2>&1 || { echo "the e2e needs $tool on PATH" >&2; exit 2; }
+done
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+	echo "the e2e needs sha256sum or shasum on PATH" >&2
+	exit 2
+fi
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 E2E="$ROOT/tests/e2e"

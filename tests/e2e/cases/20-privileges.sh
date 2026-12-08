@@ -47,8 +47,10 @@ hg_id=$(home ps -q hearthgate)
 hg=$(docker inspect -f '{{.Config.User}}|{{join .HostConfig.CapAdd ","}}|{{join .HostConfig.CapDrop ","}}' "$hg_id")
 if [ "$hg" = "65532:0||ALL" ]; then pass "Hearthgate runs as 65532 with every capability dropped and none added"; else fail "Hearthgate runs as 65532 with every capability dropped and none added (user|add|drop: $hg)"; fi
 # The process itself: no effective or permitted capabilities, as seen by the host.
+# CY6: where the engine runs in a VM (Docker Desktop, macOS: no /proc) the read
+# fails; `|| true` keeps pipefail from ending the run, and the check skips.
 pid=$(docker inspect -f '{{.State.Pid}}' "$hg_id")
-eff=$(awk '/^Cap(Eff|Prm):/ {print $2}' "/proc/$pid/status" 2>/dev/null | sort -u | tr '\n' ' ')
+eff=$(awk '/^Cap(Eff|Prm):/ {print $2}' "/proc/$pid/status" 2>/dev/null | sort -u | tr '\n' ' ' || true)
 if [ "$eff" = "0000000000000000 " ]; then pass "Hearthgate's process has no effective or permitted capabilities"; elif [ -z "$eff" ]; then skip "Hearthgate's capabilities from /proc (the engine's processes are not visible here)"; else fail "Hearthgate's process has no effective or permitted capabilities ($eff)"; fi
 refuse "docker compose exec hearthgate sh fails (no shell in the image)" home exec -T hearthgate sh -c true
 refuse "the image has no ctl either" home exec -T hearthgate ctl

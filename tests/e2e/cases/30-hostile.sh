@@ -13,9 +13,9 @@ sums() {
 	tar -xzf "$dl" -C "$x" 2>/dev/null || true
 	echo "home wg0.conf $(vol_sum "$HOME_VOL_WG" wg0.conf)"
 	echo "home rules $(vol_sum "$HOME_VOL_WG" home-noflush.rules)"
-	echo "edge nginx.conf $(sha256sum <"$EDGE_DIR/nginx/nginx.conf" | cut -d' ' -f1)"
-	echo "download nginx.conf $(sha256sum <"$x/nginx/nginx.conf" 2>/dev/null | cut -d' ' -f1)"
-	echo "download wg0.conf $(sha256sum <"$x/wireguard/wg0.conf" 2>/dev/null | cut -d' ' -f1)"
+	echo "edge nginx.conf $(sha256 <"$EDGE_DIR/nginx/nginx.conf")"
+	echo "download nginx.conf $(sha256 2>/dev/null <"$x/nginx/nginx.conf")"
+	echo "download wg0.conf $(sha256 2>/dev/null <"$x/wireguard/wg0.conf")"
 }
 before=$(sums)
 

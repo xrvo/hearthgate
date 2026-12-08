@@ -99,10 +99,14 @@ if ui_claim "$hg_id"; then pass "a fresh install is claimed and signed in"; else
 docker run -d --name e2e-app --network hearthgate-dmz "$WHOAMI" >/dev/null
 
 mkdir -p "$VPS_HOME" && chmod 755 "$VPS_HOME"
+# CY6: the socket's group as the engine's host sees it, read in a container:
+# on Docker Desktop the socket is in the VM (host `stat` sees another file, and
+# macOS stat has no -c); on Linux it is the same gid as host `stat`.
+DOCKER_GID=$(docker run --rm -v /var/run/docker.sock:/s "$ALPINE" stat -c %g /s 2>/dev/null || true)
 if docker run -d --name "$VPS" --restart unless-stopped --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
 	--network hearthgate-mgmt --ip "$VPS_IP_A" --network-alias "$VPS_NAME" \
 	-v /var/run/docker.sock:/var/run/docker.sock -v "$VPS_HOME:$VPS_HOME" \
-	-e DOCKER_GID="$(stat -c %g /var/run/docker.sock)" -e VPS_UID="$(id -u)" -e VPS_HOME="$VPS_HOME" -e EDGE_PUBLIC="$HOST_IP" \
+	-e DOCKER_GID="$DOCKER_GID" -e VPS_UID="$(id -u)" -e VPS_HOME="$VPS_HOME" -e EDGE_PUBLIC="$HOST_IP" \
 	"$VPS_IMAGE" sh -c "$VPS_INIT" >/dev/null && sleep 2 && vps_sh 'docker compose version' >/dev/null 2>&1; then
 	pass "the stand-in VPS runs sshd, and its hearthgate user runs docker compose"
 else
@@ -117,7 +121,7 @@ rc2=$(wiz hostname --data-urlencode host=app.e2e.test --data-urlencode target=e2
 rc3=$(wiz certificates --data-urlencode ca=internal --data-urlencode email=)
 rc4=$(ui_post "/setup?step=review" /setup/generate --data-urlencode step=review)
 if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS name $VPS_NAME, a hostname and certificates, then Generate"; else fail "the wizard takes the VPS name, a hostname and certificates, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
-if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_A:51820"; then pass "home's wg0.conf has the name's resolved address ($VPS_IP_A) as its Endpoint"; else fail "home's wg0.conf has the name's resolved address as its Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint; fi
+if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_A:51820"; then pass "home's wg0.conf has the name's resolved address ($VPS_IP_A) as its Endpoint"; else fail "home's wg0.conf has the name's resolved address as its Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint || true; fi
 
 SETUP_SSH="/setup?step=install&how=ssh"
 if ui_wait 60 "$SETUP_SSH" 'action="/setup/ssh/key"|action="/setup/ssh/test"'; then pass "Generate finishes and the install step offers SSH"; else fail "Generate finishes and the install step offers SSH"; ui_text "$SETUP_SSH" | cut -c1-400; fi
@@ -160,8 +164,9 @@ else
 	fail "the edge's files are on the VPS and both containers run ('$running')"
 	ui_text /ops | cut -c1-600
 fi
-modes="$(stat -c %a "$VPS_EDGE") $(stat -c %a "$VPS_EDGE/wireguard/wg0.conf")"
-if [ "$modes" = "700 644" ]; then pass "the edge directory is 0700 and its wg0.conf 0644 (formats.md)"; else fail "the edge directory is 0700 and its wg0.conf 0644 (got $modes)"; fi
+# CY6: the modes as the VPS sees them, read with its stat (macOS stat has no -c).
+modes=$(docker exec "$VPS" stat -c %a "$VPS_EDGE" "$VPS_EDGE/wireguard/wg0.conf" 2>/dev/null | tr '\n' ' ' || true)
+if [ "$modes" = "700 644 " ]; then pass "the edge directory is 0700 and its wg0.conf 0644 (formats.md)"; else fail "the edge directory is 0700 and its wg0.conf 0644 (got $modes)"; fi
 
 if home restart wireguard >/dev/null 2>&1 && wait_handshake 60; then
 	SSH_OK=1

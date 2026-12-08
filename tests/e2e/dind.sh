@@ -43,12 +43,12 @@ esac
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=hg-dind-$BACKEND
 DIND_IMAGE=${DIND_IMAGE:-docker:dind}
-UID_E2E=$(stat -c %u "$ROOT")
+UID_E2E=$(stat -c %u "$ROOT" 2>/dev/null || stat -f %u "$ROOT")   # CY6: GNU stat, else BSD (macOS)
 UI_PORT=8484
 ALPINE=alpine:3.24
 # The images the suite runs, copied in when this host has them.
 PRELOAD="$ALPINE traefik/whoami:v1.11.0 golang:1.27-alpine
-	$(sed -n 's/^ *\(image\|HEARTHGATE_[A-Z]*_IMAGE\): *\([^ ]*\).*/\2/p' "$ROOT/docker-compose.yml" | grep -v '^ghcr.io/' | sort -u)"
+	$(sed -En 's/^ *(image|HEARTHGATE_[A-Z]*_IMAGE): *([^ ]*).*/\2/p' "$ROOT/docker-compose.yml" | grep -v '^ghcr.io/' | sort -u)"
 
 sb() { docker exec "$NAME" "$@"; }
 
