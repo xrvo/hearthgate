@@ -35,7 +35,8 @@ restore_post() {
 		-F "backup=@$(hostpath "$1");type=application/octet-stream" --form-string "passphrase=$2" \
 		--form-string replace=yes "$UI/setup/restore" || true
 }
-page_text() { tr '\r\n' '  ' <"$1" | sed 's/<[^>]*>/ /g' | tr -s ' '; }
+# A page never written (the UI didn't answer) reads as empty, so its check fails and the run goes on.
+page_text() { [ -f "$1" ] || return 0; tr '\r\n' '  ' <"$1" | sed 's/<[^>]*>/ /g' | tr -s ' '; }
 
 if [ "${STEP1_OK:-0}" != 1 ]; then
 	skip "backup and restore (needs case 10's working tunnel)"
@@ -47,7 +48,7 @@ else
 	if [ "$rc" = 422 ] && [ ! -s "$BK" ]; then pass "Settings -> Backup refuses a short passphrase ($rc)"; else fail "Settings -> Backup refuses a short passphrase ($rc)"; fi
 	rc=$(backup_post "$BK_PASS" "$BK_PASS" "$BK")
 	if [ "$rc" = 200 ] && [ "$(head -c 8 "$BK" 2>/dev/null)" = HGBACKUP ]; then
-		pass "Settings -> Backup downloads an HGBACKUP file ($(wc -c <"$BK") bytes)"
+		pass "Settings -> Backup downloads an HGBACKUP file ($(( $(wc -c <"$BK") )) bytes)"
 	else
 		fail "Settings -> Backup downloads an HGBACKUP file ($rc)"
 	fi
