@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/cmd/web/view"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // Topics only these tests notify, well clear of the store's and the pages'.
@@ -441,17 +443,30 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	o.pending.set(doc + opsTestAgent)
 	o.apply()
 
+	st, err := (&project.Project{Dir: o.dir}).LoadState()
+	if err != nil || st == nil {
+		t.Fatalf("load state.json: %v", err)
+	}
+	stateKeys := []string{st.HomePrivate, st.EdgePrivate, st.Preshared}
 	secrets := o.s.liveSecrets()
-	if len(secrets) != 3 {
-		t.Fatalf("%d keys in the test state.json", len(secrets))
+	if len(secrets) < 3 {
+		t.Fatalf("%d secret needles, want at least the 3 keys in state.json", len(secrets))
+	}
+	for _, k := range stateKeys {
+		if k == "" || !holdsSecret(k, secrets) {
+			t.Fatalf("liveSecrets missed state.json key %q", k)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(o.dir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
 	leaks := func(where, frag string) {
 		t.Helper()
-		for _, k := range secrets {
-			if strings.Contains(frag, k) || strings.Contains(frag, htmlText(k)) || holdsSecret(frag, secrets) {
+		if holdsSecret(frag, secrets) {
+			t.Errorf("%s holds a secret", where)
+		}
+		for _, k := range stateKeys {
+			if strings.Contains(frag, k) || strings.Contains(frag, htmlText(k)) {
 				t.Errorf("%s holds a key", where)
 			}
 		}
@@ -470,7 +485,7 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 		}
 	}
 
-	key := secrets[0]
+	key := st.HomePrivate
 	o.s.views.Register(view.View[*server]{Name: "l1-leak", Regions: []view.Region[*server]{
 		{ID: "leak", On: liveTestA, Render: func(context.Context, *server, view.Input) (template.HTML, error) {
 			return template.HTML("<code>" + template.HTMLEscapeString(key) + "</code>"), nil
@@ -547,4 +562,192 @@ func TestLiveParamsAreTheViewsOwn(t *testing.T) {
 	if bad["host-status"] == good["host-status"] || strings.Contains(bad["host-status"]+bad["host-body"], "<script>") {
 		t.Errorf("unpublished name: %q", bad["host-status"])
 	}
+}
+
+// SR8 / SEC-30: after an out-of-process reset-password, a queued topic push or
+// heartbeat tick on an open /live stream closes the stream immediately without
+// waiting for sweepLoop and without sending further fragments.
+func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
+	t.Run("topic push", func(t *testing.T) {
+		h, n := newLiveHarness(t)
+		h.s.hub.minGap = 10 * time.Millisecond
+		h.s.hub.heartbeat = time.Hour
+		ts := liveServer(t, h, true, time.Second)
+		st := openStream(t, ts, "/live?view=l1-test", h.claim())
+		st.initial(t, 4)
+
+		if _, err := h.s.code.reset(); err != nil {
+			t.Fatal(err)
+		}
+		n.Store(99)
+		topics.Notify(liveTestA)
+
+		st.wantEnd(t, time.Second, "topic push after reset-password")
+		for {
+			select {
+			case f := <-st.frames:
+				if f.comment == "" {
+					t.Errorf("sent frame after reset-password: %+v", f)
+				}
+			default:
+				waitStreams(t, h.s, 0)
+				return
+			}
+		}
+	})
+
+	t.Run("heartbeat", func(t *testing.T) {
+		h, _ := newLiveHarness(t)
+		h.s.hub.heartbeat = 50 * time.Millisecond
+		ts := liveServer(t, h, true, time.Second)
+		st := openStream(t, ts, "/live?view=l1-test", h.claim())
+		st.initial(t, 4)
+
+		if _, err := h.s.code.reset(); err != nil {
+			t.Fatal(err)
+		}
+		st.wantEnd(t, time.Second, "heartbeat after reset-password")
+		waitStreams(t, h.s, 0)
+	})
+}
+
+// SR8 / SEC-31: the SSE secret guard drops fragments leaking SSH/TLS PEM keys
+// (full, truncated, or 76-col lines), password hashes, corrupt state.json keys,
+// URL-escaped keys, or PrivateKey= lines, while still delivering normal
+// fragments carrying the session's CSRF token.
+func TestLiveSecretGuard(t *testing.T) {
+	h := newHarness(t)
+	token := h.claim()
+	csrf := h.csrf(token)
+
+	// Build realistic multi-line PEM blocks for id_ed25519 and tls.key (76-col wrapped).
+	sshRaw := make([]byte, 120)
+	tlsRaw := make([]byte, 180)
+	for i := range sshRaw {
+		sshRaw[i] = byte((i*37 + 11) % 251)
+	}
+	for i := range tlsRaw {
+		tlsRaw[i] = byte((i*53 + 29) % 251)
+	}
+	wrap := func(s string, width int) []string {
+		var lines []string
+		for i := 0; i < len(s); i += width {
+			lines = append(lines, s[i:min(i+width, len(s))])
+		}
+		return lines
+	}
+	sshLines := wrap(base64.StdEncoding.EncodeToString(sshRaw), 70)
+	sshPEM := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + strings.Join(sshLines, "\n") + "\n-----END OPENSSH PRIVATE KEY-----\n"
+	sshTruncated := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + sshLines[0]
+
+	tlsLines := wrap(base64.StdEncoding.EncodeToString(tlsRaw), 76)
+	tlsPEM := "-----BEGIN PRIVATE KEY-----\n" + strings.Join(tlsLines, "\n") + "\n-----END PRIVATE KEY-----\n"
+	tlsLine76 := tlsLines[0]
+
+	if err := h.s.state.WriteFile(project.SSHKeyFile, []byte(sshPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.state.WriteFile(fileTLSKey, []byte(tlsPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a corrupt state.json in s.dir to verify corrupt-file regex fallback.
+	corruptKey := "Corrupt+State/KeyValue1234567890abcdef1234="
+	corruptState := `{"home_private_key": "` + corruptKey + `", truncated`
+	if err := os.WriteFile(filepath.Join(h.s.dir, project.StateFile), []byte(corruptState), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write edge-applied.json with a distinct WireGuard key to verify edge-file extraction.
+	edgeKey := "EdgeAppliedKeyValue+1234567890abcdef123456="
+	edgeRec := edgeAppliedRecord{
+		EdgeHash: strings.Repeat("a", 64),
+		Files:    map[string]string{},
+	}
+	for _, ef := range edgeFiles {
+		edgeRec.Files[ef.Path] = "ok\n"
+	}
+	edgeRec.Files["wireguard/wg0.conf"] = "[Interface]\nPrivateKey = " + edgeKey + "\n"
+	edgeJSON, err := json.Marshal(edgeRec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.state.WriteFile(fileEdgeApplied, edgeJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pwHashBytes, err := h.s.state.ReadFile(filePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pwHash := strings.TrimSpace(string(pwHashBytes))
+
+	// Register a view with one safe CSRF-bearing region plus one region per leak vector.
+	leaks := []struct {
+		id   string
+		html string
+	}{
+		{"leak-ssh-pem", "<pre>" + template.HTMLEscapeString(sshPEM) + "</pre>"},
+		{"leak-trunc-pem", "<pre>" + template.HTMLEscapeString(sshTruncated) + "</pre>"},
+		{"leak-tls-76", "<code>" + template.HTMLEscapeString(tlsLine76) + "</code>"},
+		{"leak-pw-hash", "<code>" + template.HTMLEscapeString(pwHash) + "</code>"},
+		{"leak-corrupt-key", "<code>" + template.HTMLEscapeString(corruptKey) + "</code>"},
+		{"leak-edge-key", "<code>" + template.HTMLEscapeString(edgeKey) + "</code>"},
+		{"leak-url-key", `<a href="/x?k=` + url.QueryEscape(corruptKey) + `">x</a>`},
+		{"leak-wg-line", "<pre>PrivateKey = ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ=</pre>"},
+		{"leak-json-field", `<pre>{"preshared_key": "arbitrary-secret-value-12345678"}</pre>`},
+	}
+
+	regions := []view.Region[*server]{
+		{ID: "safe-form", On: liveTestA, Render: func(_ context.Context, _ *server, in view.Input) (template.HTML, error) {
+			return template.HTML(`<form><input type="hidden" name="csrf" value="` + template.HTMLEscapeString(in.CSRF) + `"></form>`), nil
+		}},
+	}
+	for _, lk := range leaks {
+		body := lk.html
+		regions = append(regions, view.Region[*server]{
+			ID: lk.id, On: liveTestA, Render: func(context.Context, *server, view.Input) (template.HTML, error) {
+				return template.HTML(body), nil
+			},
+		})
+	}
+	h.s.views.Register(view.View[*server]{Name: "sr8-guard", Regions: regions})
+
+	// Direct unit check on holdsSecret: every leak is caught; CSRF form passes.
+	secrets := h.s.liveSecrets()
+	for _, lk := range leaks {
+		if !holdsSecret(lk.html, secrets) {
+			t.Errorf("holdsSecret missed %s", lk.id)
+		}
+	}
+	safeHTML := `<form><input type="hidden" name="csrf" value="` + template.HTMLEscapeString(csrf) + `"></form>`
+	if holdsSecret(safeHTML, secrets) {
+		t.Errorf("holdsSecret falsely rejected safe CSRF fragment")
+	}
+	// Pattern checks work even with no file needles.
+	if !holdsSecret("<pre>PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pre>", nil) {
+		t.Error("holdsSecret missed PrivateKey= line with empty secrets")
+	}
+	if !holdsSecret("<p>"+pwHash+"</p>", nil) {
+		t.Error("holdsSecret missed password hash pattern with empty secrets")
+	}
+
+	// End-to-end over /live: only safe-form + ops strip/tray (3 regions) arrive;
+	// every leaking region is dropped.
+	ts := liveServer(t, h, true, time.Second)
+	st := openStream(t, ts, "/live?view=sr8-guard", token)
+	if st.resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", st.resp.StatusCode)
+	}
+	got := st.initial(t, 3)
+	if !strings.Contains(got["safe-form"], csrf) {
+		t.Errorf("safe-form missing CSRF token: %q", got["safe-form"])
+	}
+	for _, lk := range leaks {
+		if _, ok := got[lk.id]; ok {
+			t.Errorf("leaking region %s was sent on /live", lk.id)
+		}
+	}
+	st.cancel()
+	waitStreams(t, h.s, 0)
 }
