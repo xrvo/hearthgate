@@ -328,8 +328,8 @@ const (
 )
 
 func (s *server) wizardMarked() bool {
-	_, err := s.state.Stat(fileWizardRun)
-	return err == nil
+	info, err := s.state.Lstat(fileWizardRun)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // wizardPhase says which part of the wizard may run now.
@@ -687,7 +687,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 			wz.mu.Unlock()
 		}()
 
-		if err := s.state.WriteFile(fileWizardRun, []byte("1\n"), 0o600); err != nil {
+		if err := writeFileAtomic(s.state, fileWizardRun, []byte("1\n"), 0o600); err != nil {
 			s.log.Printf("setup: %v", err)
 			s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("Hearthgate couldn't write to the web-data volume: "+err.Error()))
 			return

@@ -23,8 +23,9 @@ import (
 // made on first start in web-data. The user may put their own tls.crt (with
 // its chain) and tls.key there instead; web never replaces or rewrites those.
 const (
-	fileTLSCert = "tls.crt"
-	fileTLSKey  = "tls.key"
+	fileTLSCert      = "tls.crt"
+	fileTLSKey       = "tls.key"
+	maxCertFileBytes = 256 << 10
 )
 
 // What marks a certificate as one web made, so it may be replaced when it
@@ -41,8 +42,8 @@ const (
 // none, or when the one web made expires within 30 days. made reports a new
 // certificate, which has a new fingerprint.
 func loadOrCreateCert(state *os.Root, now time.Time) (cert tls.Certificate, made bool, err error) {
-	_, crtErr := state.Lstat(fileTLSCert)
-	_, keyErr := state.Lstat(fileTLSKey)
+	crtInfo, crtErr := state.Lstat(fileTLSCert)
+	keyInfo, keyErr := state.Lstat(fileTLSKey)
 	switch {
 	case errors.Is(crtErr, fs.ErrNotExist) && errors.Is(keyErr, fs.ErrNotExist):
 		cert, err = createCert(state, now)
@@ -51,6 +52,10 @@ func loadOrCreateCert(state *os.Root, now time.Time) (cert tls.Certificate, made
 		return cert, false, crtErr
 	case keyErr != nil && !errors.Is(keyErr, fs.ErrNotExist):
 		return cert, false, keyErr
+	case crtErr == nil && !crtInfo.Mode().IsRegular():
+		return cert, false, fmt.Errorf("%s in web-data is not a regular file", fileTLSCert)
+	case keyErr == nil && !keyInfo.Mode().IsRegular():
+		return cert, false, fmt.Errorf("%s in web-data is not a regular file", fileTLSKey)
 	case crtErr != nil || keyErr != nil:
 		have, missing := fileTLSCert, fileTLSKey
 		if crtErr != nil {
@@ -70,11 +75,11 @@ func loadOrCreateCert(state *os.Root, now time.Time) (cert tls.Certificate, made
 }
 
 func loadCert(state *os.Root) (tls.Certificate, error) {
-	crt, err := state.ReadFile(fileTLSCert)
+	crt, err := readRegularLimit(state, fileTLSCert, maxCertFileBytes)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	key, err := state.ReadFile(fileTLSKey)
+	key, err := readRegularLimit(state, fileTLSKey, maxCertFileBytes)
 	if err != nil {
 		return tls.Certificate{}, err
 	}

@@ -33,6 +33,8 @@ func init() {
 const (
 	// lastWriteName, in web-data, holds the hash of the UI's last write.
 	lastWriteName = "last-write.sha256"
+	// lastWriteMax caps what is read of last-write.sha256.
+	lastWriteMax = 4096
 	// configMax caps what is read of hearthgate.yml.
 	configMax = 1 << 20
 )
@@ -132,7 +134,7 @@ func (e *configEditor) read() (*configFile, error) {
 	}
 	f.Raw, f.Hash = raw, hashOf(raw)
 	f.Status = configOutside
-	if last, err := e.s.state.ReadFile(lastWriteName); err == nil && strings.TrimSpace(string(last)) == f.Hash {
+	if last, err := readRegularLimit(e.s.state, lastWriteName, lastWriteMax); err == nil && strings.TrimSpace(string(last)) == f.Hash {
 		f.Status = configManaged
 	}
 	f.Cfg, f.Err = config.Parse(raw)
@@ -156,9 +158,9 @@ func (e *configEditor) readConfigFile() ([]byte, error) {
 	return readRegular(root, project.ConfigName)
 }
 
-// readRegular reads name in root, which must be a regular file of at most
-// configMax bytes, and the file opened must be the one looked at.
-func readRegular(root *os.Root, name string) ([]byte, error) {
+// readRegularLimit reads name in root, which must be a regular file of at most
+// maxBytes bytes, and the file opened must be the one Lstat inspected.
+func readRegularLimit(root *os.Root, name string, maxBytes int64) ([]byte, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -171,17 +173,23 @@ func readRegular(root *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !os.SameFile(info, fi) {
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(info, fi) {
 		return nil, fmt.Errorf("%s changed while it was read", name)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, configMax+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > configMax {
-		return nil, fmt.Errorf("%s is larger than %d bytes", name, configMax)
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", name, maxBytes)
 	}
 	return data, nil
+}
+
+// readRegular reads name in root, which must be a regular file of at most
+// configMax bytes, and the file opened must be the one looked at.
+func readRegular(root *os.Root, name string) ([]byte, error) {
+	return readRegularLimit(root, name, configMax)
 }
 
 // write writes out as hearthgate.yml in the data directory, atomically at
@@ -208,7 +216,7 @@ func (e *configEditor) write(out []byte, create bool) error {
 
 // record notes out as the UI's own write.
 func (e *configEditor) record(out []byte) error {
-	return e.s.state.WriteFile(lastWriteName, []byte(hashOf(out)+"\n"), 0o600)
+	return writeFileAtomic(e.s.state, lastWriteName, []byte(hashOf(out)+"\n"), 0o600)
 }
 
 // put writes out and records it.

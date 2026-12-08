@@ -686,3 +686,29 @@ func TestWizardColourPairs(t *testing.T) {
 		}
 	}
 }
+
+// TestWizardRunMarkerSymlinkRefusedAndReplaced verifies SEC-34: a symlinked
+// wizard-run is not treated as marked by wizardMarked and is atomically
+// replaced (never followed) when setupGenerate writes it.
+func TestWizardRunMarkerSymlinkRefusedAndReplaced(t *testing.T) {
+	w := newWizHarness(t)
+	outside := filepath.Join(t.TempDir(), "outside-marker")
+	if err := os.WriteFile(outside, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(w.s.state.Name(), fileWizardRun)); err != nil {
+		t.Fatal(err)
+	}
+	if w.s.wizardMarked() {
+		t.Fatal("symlinked wizard-run treated as marked")
+	}
+	w.fillTo("review")
+	w.generate()
+	info, err := w.s.state.Lstat(fileWizardRun)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("wizard-run after generate: info=%v err=%v, want regular 0600", info, err)
+	}
+	if got, err := os.ReadFile(outside); err != nil || string(got) != "keep\n" {
+		t.Errorf("outside target modified through wizard-run symlink: %q, err=%v", got, err)
+	}
+}
