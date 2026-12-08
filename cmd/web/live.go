@@ -29,17 +29,22 @@
 // at once; another gets 429.
 //
 // Fragments are pages in pieces (plan B § Security model changes): Render
-// holds the rules, and as a last check a fragment that contains any key from
-// generated/state.json, as written or HTML-escaped, is dropped and logged.
+// holds the rules, and as a last check a fragment that matches any secret
+// pattern or contains a secret from state.json, edge-applied.json, password or
+// setup-code hashes, or the SSH/TLS private keys (raw or escaped) is dropped
+// and logged.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +52,7 @@ import (
 	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/state"
 )
 
 const (
@@ -235,6 +241,9 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, lr liveRequ
 	// push renders and sends the regions due now and returns when the next
 	// dirty one is due (zero: none).
 	push := func(force bool) (time.Time, error) {
+		if !s.sessionAlive(lr.Session) {
+			return time.Time{}, errLiveSession
+		}
 		now := time.Now()
 		var next time.Time
 		var secrets []string
@@ -314,6 +323,9 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, lr liveRequ
 			}
 			schedule(next)
 		case <-hb.C:
+			if !s.sessionAlive(lr.Session) {
+				return
+			}
 			if write(": hb\n\n") != nil {
 				return
 			}
@@ -321,34 +333,87 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, lr liveRequ
 	}
 }
 
-// liveSecrets returns the keys in generated/state.json, none when there are
-// none or the file can't be read.
+var (
+	errLiveSession     = errors.New("live: session ended")
+	liveSecretPatterns = []*regexp.Regexp{
+		supportPEM,
+		supportPEMTruncated,
+		supportKeyValue,
+		supportKeyField,
+		supportKeyFieldEscaped,
+		supportHash,
+	}
+)
+
+// liveSecrets returns expanded secret needles from every support root: the
+// WireGuard keys in state.json (with regex fallback when corrupt) and
+// edge-applied.json, the password and setup-code hashes, and the SSH and TLS
+// private keys' PEM needles. Session CSRF tokens are excluded because SSE HTML
+// fragments legitimately carry them in forms.
 func (s *server) liveSecrets() []string {
-	if s.dir == "" {
-		return nil
-	}
-	st, err := (&project.Project{Dir: s.dir}).LoadState()
-	if err != nil || st == nil {
-		return nil
-	}
-	var out []string
-	for _, k := range []string{st.HomePrivate, st.EdgePrivate, st.Preshared} {
-		if k != "" {
-			out = append(out, k)
+	var roots []*os.Root
+	if s.state != nil {
+		roots = s.supportRoots()
+	} else if s.dir != "" {
+		if rt, err := os.OpenRoot(s.dir); err == nil {
+			roots = []*os.Root{rt}
 		}
 	}
-	return out
+	defer func() {
+		for _, rt := range roots {
+			if rt != s.state {
+				rt.Close()
+			}
+		}
+	}()
+	if len(roots) == 0 {
+		return nil
+	}
+	var raw, pemNeedles []string
+	for _, b := range readAllSupportFiles(roots, project.StateFile) {
+		if st, err := state.Parse(b, project.StateFile); err == nil {
+			raw = append(raw, st.HomePrivate, st.EdgePrivate, st.Preshared)
+		} else {
+			for _, m := range supportCorruptStateKey.FindAllSubmatch(b, -1) {
+				raw = append(raw, string(m[1]))
+			}
+		}
+	}
+	if s.state != nil {
+		if edge, err := s.readEdgeFiles(); err == nil {
+			for _, f := range edge {
+				for _, m := range supportKeyValueExtract.FindAllSubmatch(f.Content, -1) {
+					raw = append(raw, string(m[1]))
+				}
+			}
+		}
+	}
+	for _, name := range []string{filePassword, fileSetupCode} {
+		for _, b := range readAllSupportFiles(roots, name) {
+			raw = append(raw, strings.TrimSpace(string(b)))
+		}
+	}
+	for _, name := range []string{project.SSHKeyFile, fileTLSKey} {
+		for _, b := range readAllSupportFiles(roots, name) {
+			pemNeedles = appendPEMNeedles(pemNeedles, b)
+		}
+	}
+	return expandSupportNeedles(raw, pemNeedles)
 }
 
-// holdsSecret reports whether frag contains one of secrets, as written or
+// holdsSecret reports whether frag holds a secret, either matching a secret
+// pattern (PEM private key block or truncated header, WireGuard key line,
+// JSON key field, password hash) or containing one of secrets, as written or
 // behind HTML escapes (html/template writes '+' as &#43;).
 func holdsSecret(frag string, secrets []string) bool {
-	if len(secrets) == 0 {
-		return false
-	}
 	plain := html.UnescapeString(frag)
+	for _, re := range liveSecretPatterns {
+		if re.MatchString(frag) || (plain != frag && re.MatchString(plain)) {
+			return true
+		}
+	}
 	for _, k := range secrets {
-		if strings.Contains(frag, k) || strings.Contains(plain, k) {
+		if k != "" && (strings.Contains(frag, k) || (plain != frag && strings.Contains(plain, k))) {
 			return true
 		}
 	}

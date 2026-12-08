@@ -417,9 +417,10 @@ func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
 	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge")
+	other := e.newSession()
 	cur := e.s.follow().cur
 	cur.mu.Lock()
-	cur.owner = "someone-else"
+	cur.owner = other
 	cur.mu.Unlock()
 	wantRedirect(t, e.post("/edge/follow/stop", nil), "/edge?msg=follow-other")
 	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"wireguard"}}), "/edge?msg=follow-other")
@@ -430,4 +431,41 @@ func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	}
 	cur.cancel(errFollowStopped)
 	e.s.follow().wg.Wait()
+}
+
+// SR8 / SEC-30: an out-of-process reset-password stops an active Follow loop
+// before the next SSH round, without waiting for sweepLoop.
+func TestEdgeFollowStopsOnResetPassword(t *testing.T) {
+	fastFollow(t)
+	e, _ := newMonHarness(t, true)
+	e.logLines = []string{"one"}
+	sess := e.newSession()
+	if !e.s.follow().start(e.s, "wireguard", sess) {
+		t.Fatal("start refused")
+	}
+	waitFor(t, "first read", func() bool { l, _ := e.followLines(); return len(l) == 1 })
+
+	if _, err := e.s.code.reset(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		e.s.follow().wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		e.s.follow().cur.cancel(errFollowStopped)
+		t.Fatal("followLoop did not stop after reset-password")
+	}
+	if _, active := e.followLines(); active {
+		t.Error("still following after reset-password")
+	}
+	wantAll(t, "why", e.region("edge-follow"), "stopped when you signed out")
+	n := len(e.callList())
+	time.Sleep(60 * time.Millisecond)
+	if len(e.callList()) != n {
+		t.Error("SSH kept running after reset-password")
+	}
 }

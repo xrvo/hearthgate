@@ -749,27 +749,42 @@ func (s *server) appJS(w http.ResponseWriter, r *http.Request) {
 	w.Write(s.js)
 }
 
-// CM2: the UI sits on hearthgate-mgmt to probe the tunnel, so apps there
-// could reach its port directly. refuseMgmt closes, with a reset and before
-// TLS or HTTP, every connection that arrives on an address in
-// config.MgmtSubnet; LAN clients (hearthgate-lan, the published port) pass.
+// CM2 / SR8: the UI sits on hearthgate-mgmt to probe the tunnel, so apps there
+// could reach its port directly (including over IPv6 link-local or via Linux's
+// weak host model targeting the UI's LAN IP). refuseMgmt closes, with a reset
+// and before TLS or HTTP, every connection whose local or remote address
+// cannot be parsed or belongs to mgmt, DMZ (remote), link-local, or any
+// address/zone on an interface carrying a config.MgmtSubnet address; LAN and
+// loopback clients pass.
 func refuseMgmt(ln net.Listener) net.Listener {
-	return mgmtRefusingListener{ln, netip.MustParsePrefix(config.MgmtSubnet)}
+	mgmt := netip.MustParsePrefix(config.MgmtSubnet)
+	dmz := netip.MustParsePrefix(config.DMZSubnet)
+	addrs, zones := discoverMgmtInterfaces(mgmt)
+	return mgmtRefusingListener{
+		Listener:  ln,
+		mgmt:      mgmt,
+		dmz:       dmz,
+		mgmtAddrs: addrs,
+		mgmtZones: zones,
+	}
 }
 
 type mgmtRefusingListener struct {
 	net.Listener
-	mgmt netip.Prefix
+	mgmt      netip.Prefix
+	dmz       netip.Prefix
+	mgmtAddrs map[netip.Addr]struct{}
+	mgmtZones map[string]struct{}
 }
 
-// Accept returns the next connection that didn't arrive on mgmt.
+// Accept returns the next connection that didn't arrive on or from a refused network.
 func (l mgmtRefusingListener) Accept() (net.Conn, error) {
 	for {
 		c, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
 		}
-		if !l.onMgmt(c.LocalAddr()) {
+		if !l.refuse(c) {
 			return c, nil
 		}
 		if tc, ok := c.(*net.TCPConn); ok {
@@ -779,18 +794,117 @@ func (l mgmtRefusingListener) Accept() (net.Conn, error) {
 	}
 }
 
-// onMgmt reports whether a, a connection's local address, is in mgmt.
-func (l mgmtRefusingListener) onMgmt(a net.Addr) bool {
-	var ip netip.Addr
+// refuse reports whether c must be rejected based on its local or remote
+// address. Unparseable addresses fail closed.
+func (l mgmtRefusingListener) refuse(c net.Conn) bool {
+	return l.refuseLocal(c.LocalAddr()) || l.refuseRemote(c.RemoteAddr())
+}
+
+func (l mgmtRefusingListener) refuseLocal(a net.Addr) bool {
+	ip, zone, ok := parseConnAddr(a)
+	if !ok {
+		return true
+	}
+	if l.mgmt.Contains(ip) || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if _, ok := l.mgmtAddrs[ip]; ok {
+		return true
+	}
+	if zone != "" {
+		if _, ok := l.mgmtZones[zone]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (l mgmtRefusingListener) refuseRemote(a net.Addr) bool {
+	ip, zone, ok := parseConnAddr(a)
+	if !ok {
+		return true
+	}
+	if l.mgmt.Contains(ip) || l.dmz.Contains(ip) || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if zone != "" {
+		if _, ok := l.mgmtZones[zone]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func parseConnAddr(a net.Addr) (netip.Addr, string, bool) {
+	if a == nil {
+		return netip.Addr{}, "", false
+	}
 	switch a := a.(type) {
 	case *net.TCPAddr:
-		ip, _ = netip.AddrFromSlice(a.IP)
+		if a == nil {
+			return netip.Addr{}, "", false
+		}
+		ip, ok := netip.AddrFromSlice(a.IP)
+		if !ok {
+			return netip.Addr{}, "", false
+		}
+		return ip.Unmap(), a.Zone, true
 	default:
 		ap, err := netip.ParseAddrPort(a.String())
 		if err != nil {
-			return false
+			return netip.Addr{}, "", false
 		}
-		ip = ap.Addr()
+		addr := ap.Addr()
+		return addr.WithZone("").Unmap(), addr.Zone(), true
 	}
-	return l.mgmt.Contains(ip.Unmap())
+}
+
+func discoverMgmtInterfaces(mgmt netip.Prefix) (map[netip.Addr]struct{}, map[string]struct{}) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, nil
+	}
+	var addrs map[netip.Addr]struct{}
+	var zones map[string]struct{}
+	for _, ifc := range ifaces {
+		rawAddrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		var parsed []netip.Addr
+		hasMgmt := false
+		for _, ra := range rawAddrs {
+			var ip net.IP
+			switch v := ra.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if addr, ok := netip.AddrFromSlice(ip); ok {
+				addr = addr.Unmap()
+				parsed = append(parsed, addr)
+				if mgmt.Contains(addr) {
+					hasMgmt = true
+				}
+			}
+		}
+		if !hasMgmt {
+			continue
+		}
+		if addrs == nil {
+			addrs = map[netip.Addr]struct{}{}
+			zones = map[string]struct{}{}
+		}
+		if ifc.Name != "" {
+			zones[ifc.Name] = struct{}{}
+		}
+		if ifc.Index > 0 {
+			zones[strconv.Itoa(ifc.Index)] = struct{}{}
+		}
+		for _, addr := range parsed {
+			addrs[addr] = struct{}{}
+		}
+	}
+	return addrs, zones
 }

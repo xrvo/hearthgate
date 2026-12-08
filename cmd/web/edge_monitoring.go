@@ -524,6 +524,13 @@ loop:
 			break loop
 		case <-t.C:
 		}
+		run.mu.Lock()
+		owner := run.owner
+		run.mu.Unlock()
+		if !s.sessionAlive(owner) {
+			run.cancel(errFollowSession)
+			break loop
+		}
 		logs, err := s.followRead(ctx, run.service)
 		if ctx.Err() != nil {
 			// Cut short: the lines are partial, so they aren't stored.
