@@ -26,7 +26,7 @@ Hearthgate turns that around. The VPS is a dumb pipe that forwards encrypted tra
 | Can it change what's exposed? | Yes | No, the settings live at home |
 | What can it reach at home? | Whatever it's configured to | Two ports: Caddy's 443 and 80 |
 
-![Visitors connect to the low-trust VPS on ports 443 and 80. Edge nginx passes the TCP stream, still encrypted, to edge WireGuard, which forwards it through the tunnel that home dialled. Home WireGuard forwards it to Caddy, which terminates TLS and routes to your apps on hearthgate-dmz. Monitoring hubs on hearthgate-mgmt reach agents on the VPS through the gateway. Hearthgate, the web UI on hearthgate-lan, writes the WireGuard and Caddy configs, probes the path and, if SSH is on, installs and updates the edge.](docs/architecture.svg)
+![Visitors connect to the low-trust VPS on ports 443 and 80. Edge nginx passes the TCP stream, still encrypted, to edge WireGuard, which forwards it through the tunnel that home dialled. Home WireGuard forwards it to Caddy, which terminates TLS and routes to your apps on hearthgate-dmz. Monitoring hubs on hearthgate-mgmt reach agents on the VPS through the gateway. Hearthgate, the web UI on hearthgate-lan and hearthgate-mgmt, writes the WireGuard and Caddy configs, probes the path and, if SSH is on, installs and updates the edge.](docs/architecture.svg)
 
 ## What you get
 
@@ -118,7 +118,7 @@ With SSH on, the Edge page also starts, stops and restarts the edge, shows its c
 Choose **I'll copy the files over myself** in the wizard. Hearthgate then never connects to the VPS. Download `hearthgate-edge.tar.gz` from the wizard or the Edge page, copy it to the VPS and run, as a user that can run `docker`:
 
 ```sh
-mkdir -p -m 700 ~/hearthgate && tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate
+mkdir -p ~/hearthgate && chmod 700 ~/hearthgate && tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate
 cd ~/hearthgate
 docker compose up -d --remove-orphans
 ```
@@ -208,7 +208,7 @@ What the tunnel probe's result means, as the Dashboard and Edge page say it:
 | Home WireGuard has no tunnel interface | The probe was refused at once, usually after a bad `wg0.conf` | `docker compose logs --tail 50 wireguard`, then `docker compose restart wireguard` |
 | The VPS's address changed from A to B | The VPS's hostname now resolves elsewhere | Hearthgate has rewritten `wg0.conf`; run `docker compose restart wireguard` |
 
-An agent reads **up** when it answers, **down** when edge nginx can't reach it (with SSH on, the Edge page's checks say why), and **not on the edge** when the edge has no relay for its port yet.
+An agent reads **Answering** when it answers, **Down** when edge nginx can't reach it (with SSH on, the **Agents** page runs an edge check and shows why, along with any host firewall rule it needs), and **Not on the edge yet: apply it** when the edge has no relay for its port yet.
 
 **When to run `docker compose restart wireguard` at home:** once after the wizard, after a restore, when the VPS's address changes, and whenever Review or Apply says a change needs it. Hearthgate can't run it itself: it has no Docker socket.
 
@@ -267,7 +267,7 @@ The WireGuard, Caddy and nginx images are pinned at the level where upstream shi
 
 ### Configuration
 
-The UI saves its settings as `hearthgate.yml` in the `hearthgate` volume. The Hostnames, Agents, Edge and Settings pages edit it; **Settings → See hearthgate.yml** shows it and lets you edit it directly, with the same checks and the same Review. Ports 443 and 80 on the VPS are fixed, and so are the networks and addresses above.
+The UI saves its settings as `hearthgate.yml` in the `hearthgate` volume. The Hostnames, Agents, Edge and Settings pages edit it; **Settings → See hearthgate.yml** shows the file read-only, along with Certificates, Undo/Discard for pending edits, and Adopt if the file was edited outside the UI. Ports 443 and 80 on the VPS are fixed, and so are the networks and addresses above.
 
 | Key | Default | Description |
 |---|---|---|
@@ -307,7 +307,7 @@ To keep that boundary small, every value from the settings is checked against a 
 | Container | Runs as | Capabilities | Writes |
 |---|---|---|---|
 | home `wireguard` | root | `NET_ADMIN` only | nothing; its volume is read-only |
-| `caddy` | root | none | its certificates (`caddy-data`); its config volume is read-only |
+| `caddy` | root | none | its certificates (`caddy-data`) and `caddy-config`; Hearthgate's config volume (`caddy`) is read-only |
 | `hearthgate` | 65532 | none | its own volume and the two config volumes; no Docker socket, no shell in the image |
 | edge `wireguard` | root | `NET_ADMIN` only | nothing; its directory is read-only |
 | edge `nginx` | root, workers as `nginx` | `CHOWN`, `SETUID`, `SETGID` | nothing; its directory is read-only |

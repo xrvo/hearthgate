@@ -1,4 +1,4 @@
-# Privileges (plan C § Verification), read from `docker inspect` of every
+# Privileges, read from `docker inspect` of every
 # container in both stacks: NET_ADMIN only on the WireGuard containers;
 # Hearthgate as 65532 with no capabilities and no shell; every service
 # read-only with no-new-privileges; every consumer's Hearthgate-written
@@ -47,7 +47,7 @@ hg_id=$(home ps -q hearthgate)
 hg=$(docker inspect -f '{{.Config.User}}|{{join .HostConfig.CapAdd ","}}|{{join .HostConfig.CapDrop ","}}' "$hg_id")
 if [ "$hg" = "65532:0||ALL" ]; then pass "Hearthgate runs as 65532 with every capability dropped and none added"; else fail "Hearthgate runs as 65532 with every capability dropped and none added (user|add|drop: $hg)"; fi
 # The process itself: no effective or permitted capabilities, as seen by the host.
-# CY6: where the engine runs in a VM (Docker Desktop, macOS: no /proc) the read
+# Where the engine runs in a VM (Docker Desktop, macOS: no /proc) the read
 # fails; `|| true` keeps pipefail from ending the run, and the check skips.
 pid=$(docker inspect -f '{{.State.Pid}}' "$hg_id")
 eff=$(awk '/^Cap(Eff|Prm):/ {print $2}' "/proc/$pid/status" 2>/dev/null | sort -u | tr '\n' ' ' || true)

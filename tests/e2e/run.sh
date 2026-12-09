@@ -24,7 +24,7 @@
 # so each one sees what the earlier ones set up (lib.sh lists the helpers).
 set -euo pipefail
 
-# CY6: the tools the suite needs, checked before anything starts. The cases use
+# The tools the suite needs, checked before anything starts. The cases use
 # empty arrays under `set -u`, which bash before 4.4 rejects.
 if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" = 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
 	echo "the e2e needs bash 4.4 or later (this is $BASH_VERSION); on macOS: brew install bash," >&2
@@ -61,7 +61,7 @@ HOME_VOL_CADDY="${HOME_PROJECT}_caddy"
 # container name, so it also clears what an interrupted or KEEP=1 run left.
 teardown() {
 	docker rm -f e2e-app >/dev/null 2>&1 || true
-	# CE2: the SSH cases' stand-in VPS, agent and the edge they install (project hearthgate-edge).
+	# The SSH cases' stand-in VPS, agent and the edge they install (project hearthgate-edge).
 	docker rm -f e2e-vps e2e-agent >/dev/null 2>&1 || true
 	docker compose -p hearthgate-edge down -v --remove-orphans >/dev/null 2>&1 || true
 	docker compose -p "$EDGE_PROJECT" down -v --remove-orphans >/dev/null 2>&1 || true

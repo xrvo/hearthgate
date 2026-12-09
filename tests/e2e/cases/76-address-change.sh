@@ -1,4 +1,4 @@
-# Step 4 (plan C § Step 4, Done when): a changed VPS address. The VPS moves
+# Changed VPS address: the VPS moves
 # from $VPS_IP_A to $VPS_IP_B under the same name: e2e-vps is reconnected to
 # hearthgate-mgmt with the new IP and the alias $VPS_NAME, so the old address
 # is gone and the name Hearthgate was given resolves to the new one, as when
@@ -20,7 +20,7 @@ else
 	if [ "$ip_now" = "$VPS_IP_B" ]; then pass "the VPS moved to $VPS_IP_B under $VPS_NAME"; else fail "the VPS moved to $VPS_IP_B (it is at '$ip_now')"; fi
 
 	if ui_wait 180 / "$moved"; then pass "the Dashboard says the VPS's $moved"; else fail "the Dashboard says the VPS's $moved"; ui_text / | grep -o 'Tunnel.\{0,250\}' | head -2 || true; fi
-	# CY6: the 400 characters after the message, cut in bash: BSD grep caps \{n,m\} at 255.
+	# The 400 characters after the message, cut in bash: BSD grep caps \{n,m\} at 255.
 	dash=$(ui_text /)
 	case $dash in *"$moved"*) dash=${dash#*"$moved"}; dash=${dash:0:400} ;; *) dash="" ;; esac
 	says "it names docker compose restart wireguard" "docker compose restart wireguard" "$dash"

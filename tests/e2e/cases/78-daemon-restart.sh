@@ -1,4 +1,4 @@
-# Step 4 (plan C § Verification): after a Docker daemon restart the web path
+# Docker daemon restart: after a Docker daemon restart the web path
 # and the tunnel come back by themselves (restart: unless-stopped; Compose's
 # depends_on isn't applied then, so the containers start in any order).
 #
@@ -14,7 +14,7 @@ if [ "${E2E_DAEMON_RESTART:-0}" != 1 ]; then
 elif [ "${SSH_OK:-0}" != 1 ]; then
 	skip "a Docker daemon restart (needs case 70's SSH-installed edge)"
 else
-	# CY3: the restart counts only if it really stopped the containers: Hearthgate's start time changes.
+	# The restart counts only if it really stopped the containers: Hearthgate's start time changes.
 	hg_started() { docker inspect -f '{{.State.StartedAt}}' "$(home ps -q hearthgate 2>/dev/null)" 2>/dev/null || true; }
 	before=$(hg_started)
 	# The stand-ins for the user's own apps (cases 10/70 and 72) run with no

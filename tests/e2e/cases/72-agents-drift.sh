@@ -1,4 +1,4 @@
-# Step 3 (plan C § Step 3) and drift (CH2), over SSH: an agent added on the
+# Agents and drift over SSH: an agent added on the
 # Agents page and applied reaches the edge as an nginx reload, with no
 # restart at home or on the edge and the tunnel up throughout; a hub on
 # hearthgate-mgmt reaches it at gateway:<port>; the page reads it Answering,
@@ -11,7 +11,7 @@
 
 echo "== Step 3: an agent over SSH (up, down, missing), drift and its repair"
 # agent_row: the Agents page's row for the agent, as text.
-# CY6: awk, not sed, splits the rows: BSD sed writes "\n" in a replacement as "n".
+# awk, not sed, splits the rows: BSD sed writes "\n" in a replacement as "n".
 agent_row() { ui_get /agents | awk '{gsub(/<\/tr>/, "\n"); print}' | grep 'e2e-agent:80' | sed 's/<[^>]*>/ /g' | tr -s ' ' || true; }
 # agent_wait <seconds> <ERE>: until the row matches.
 agent_wait() {

@@ -24,8 +24,8 @@ ARG TARGETOS TARGETARCH
 RUN mkdir -p /rootfs/usr/local/bin && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags "timetzdata $GO_TAGS" -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /rootfs/usr/local/bin/hearthgate ./cmd/web
 # The directories Hearthgate writes, owned by the user it runs as. Docker seeds
 # an empty named volume from the image's directory, owner and mode included,
-# whichever container mounts it first (plan C decision 4). /tmp is for a run
-# without the compose file's tmpfs.
+# whichever container mounts it first. /tmp is for a run without the compose
+# file's tmpfs.
 RUN mkdir -p /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy /rootfs/tmp /rootfs/etc/ssl/certs \
  && chown 65532:0 /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy \
  && chmod 0750 /rootfs/data /rootfs/out/wireguard /rootfs/out/caddy \
