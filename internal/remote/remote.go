@@ -65,8 +65,7 @@ func validDir(d string) bool {
 }
 
 // quotedDir is a valid Dir for a shell command line. The grammar admits no
-// quote, $, ` or \, so double quotes keep it one word, and the whole command
-// can still go inside a pair of single quotes (InstallScript).
+// quote, $, ` or \, so double quotes keep it one word.
 func quotedDir(d string) string { return `"` + d + `"` }
 
 // QuoteDir is quotedDir for a script built outside this package that runs

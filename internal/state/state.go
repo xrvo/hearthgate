@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/xrvo/hearthgate/internal/keys"
 )
@@ -37,12 +36,6 @@ func New() (*State, error) {
 		return nil, err
 	}
 	return &State{Version: 1, HomePrivate: home, EdgePrivate: edge, Preshared: psk}, nil
-}
-
-// Exists reports whether a state file is present.
-func Exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // Load reads and sanity-checks a state file.
@@ -105,19 +98,4 @@ func (s *State) Encode() ([]byte, error) {
 		return nil, err
 	}
 	return append(data, '\n'), nil
-}
-
-// Save writes the state file readable by its owner only.
-func (s *State) Save(path string) error {
-	data, err := s.Encode()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, data, Mode); err != nil {
-		return err
-	}
-	return os.Chmod(path, Mode)
 }

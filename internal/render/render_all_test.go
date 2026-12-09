@@ -193,7 +193,7 @@ func TestRenderAllNoEnvNoOwner(t *testing.T) {
 }
 
 // The S3 edge services drop every capability but what they need, run
-// read-only and can't gain privileges (the compose sketch; CB9 finishes it).
+// read-only and can't gain privileges.
 func TestEdgeComposeIsHardened(t *testing.T) {
 	files, err := RenderEdgeCompose(allTestInput(t))
 	if err != nil {

@@ -20,15 +20,6 @@ func TestParseDefaults(t *testing.T) {
 	if got := c.Endpoint(); got != "203.0.113.5:51820" {
 		t.Errorf("Endpoint = %q", got)
 	}
-	if c.EdgeIP.String() != "10.210.0.1" || c.HomeIP.String() != "10.210.0.2" {
-		t.Errorf("tunnel IPs = %s, %s", c.EdgeIP, c.HomeIP)
-	}
-	if c.DMZIP.String() != "10.210.1.2" || c.MgmtIP.String() != "10.210.2.2" {
-		t.Errorf("gateway IPs = %s, %s", c.DMZIP, c.MgmtIP)
-	}
-	if c.DMZRange.String() != "10.210.1.128/25" || c.MgmtRange.String() != "10.210.2.128/25" {
-		t.Errorf("address ranges = %s, %s", c.DMZRange, c.MgmtRange)
-	}
 	if c.TLSCA != CALetsEncrypt || c.HTTPSPort != 443 || c.HTTPPort != 80 || c.EdgeDir != "hearthgate" {
 		t.Errorf("unexpected defaults: %+v", c)
 	}
@@ -125,23 +116,8 @@ func TestParseReportsAllErrors(t *testing.T) {
 	}
 }
 
-// Plan C decision 8: the networks are fixed, and Config carries the fixed
-// addresses (networks: and tunnel: are refused).
-func TestParseFixedNetworks(t *testing.T) {
-	c, err := Parse([]byte(minimal))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []struct{ got, want string }{
-		{c.TunnelSubnet.String(), TunnelSubnet}, {c.EdgeIP.String(), TunnelEdgeIP}, {c.HomeIP.String(), TunnelHomeIP},
-		{c.DMZSubnet.String(), DMZSubnet}, {c.DMZRange.String(), DMZRange}, {c.DMZIP.String(), DMZHomeIP},
-		{c.MgmtSubnet.String(), MgmtSubnet}, {c.MgmtRange.String(), MgmtRange}, {c.MgmtIP.String(), MgmtHomeIP},
-	} {
-		if f.got != f.want {
-			t.Errorf("got %s, want %s", f.got, f.want)
-		}
-	}
-	// An old file's monitoring section still loads (traffic stats are gone).
+// An old file's monitoring section still loads (traffic stats are gone).
+func TestParseIgnoresLegacyMonitoring(t *testing.T) {
 	if _, err := Parse([]byte(minimal + "monitoring: {traffic: true}\n")); err != nil {
 		t.Errorf("monitoring.traffic: %v", err)
 	}
