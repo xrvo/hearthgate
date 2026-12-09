@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
 )
 
 func TestHostnamePageScenarios(t *testing.T) {
@@ -25,7 +25,7 @@ func TestHostnamePageScenarios(t *testing.T) {
 		"cert-expiring": {"vault.example.com", []string{"hop s-warn status-warning"}, nil},
 		"edge-stopped":  {"photos.example.com", []string{"not checked", "hop s-bad status-critical"}, nil},
 	}
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		for _, rg := range rangeSpecs {
 			t.Run(sc.Name+"/"+rg.Key, func(t *testing.T) {
 				c := cases[sc.Name]

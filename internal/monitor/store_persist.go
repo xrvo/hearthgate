@@ -17,7 +17,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-// The snapshot (B6): the history as gzip JSON in web-data/metrics, written
+// The snapshot: the history as gzip JSON in the metrics directory, written
 // every SaveInterval and on shutdown through a temp file and a rename. It is
 // read back as untrusted input: anything outside the limits below, or not
 // well formed, discards the whole file and starts an empty history.
@@ -46,18 +46,12 @@ type snapshot struct {
 	Probes  map[string]*tier[probeSlot] `json:"probes,omitempty"`
 	Gateway tier[gatewaySlot]           `json:"gateway"`
 	Edge    tier[edgeSlot]              `json:"edge"`
-	// The request counts snapshots held before traffic stats were removed
-	// (CB1): accepted so the rest of an older history still loads, never
-	// read and never written.
+	// Legacy request-count fields accepted so older history snapshots still
+	// load; never read and never written.
 	OldTraffic  json.RawMessage `json:"traffic,omitempty"`
 	OldCoverage json.RawMessage `json:"coverage,omitempty"`
 	OldReadTo   json.RawMessage `json:"read_to,omitempty"`
-	// Rx and Tx are the last tunnel counters seen, so the first reading
-	// after a restart still gives a delta.
-	Rx       uint64  `json:"rx,omitempty"`
-	Tx       uint64  `json:"tx,omitempty"`
-	HaveCtrs bool    `json:"have_ctrs,omitempty"`
-	Events   []Event `json:"events,omitempty"`
+	Events      []Event         `json:"events,omitempty"`
 }
 
 func (s *HistoryStore) snapshotPath() string { return filepath.Join(s.dir, SnapshotName) }
@@ -115,14 +109,11 @@ func (s *HistoryStore) Save() error {
 
 func (s *HistoryStore) snapshotLocked() *snapshot {
 	return &snapshot{
-		Version:  snapshotVersion,
-		Probes:   s.probes,
-		Gateway:  s.gateway,
-		Edge:     s.edge,
-		Rx:       s.lastRx,
-		Tx:       s.lastTx,
-		HaveCtrs: s.haveCtrs,
-		Events:   s.events,
+		Version: snapshotVersion,
+		Probes:  s.probes,
+		Gateway: s.gateway,
+		Edge:    s.edge,
+		Events:  s.events,
 	}
 }
 
@@ -311,7 +302,6 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 		s.probes = snap.Probes
 	}
 	s.gateway, s.edge = snap.Gateway, snap.Edge
-	s.lastRx, s.lastTx, s.haveCtrs = snap.Rx, snap.Tx, snap.HaveCtrs
 	s.events = snap.Events
 	s.dropFutureLocked(now)
 	s.pruneLocked(now, true)
@@ -390,7 +380,7 @@ func (sl probeSlot) ok() bool {
 }
 
 func (sl gatewaySlot) ok() bool {
-	return sl.Up <= sl.N && sl.AgeN <= sl.N && sl.DN <= sl.N && nonNeg(float64(sl.MaxAge))
+	return sl.Up <= sl.N
 }
 
 func (sl edgeSlot) ok() bool {

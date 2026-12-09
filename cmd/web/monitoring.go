@@ -47,7 +47,6 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 	}
 	edge := monitor.NewEdgePoller(monitor.EdgePollConfig{
 		Project: s.ops.project(), Keys: s.ops.keys(), Lock: s.opLock,
-		Logf: s.log.Printf,
 	})
 	var smp *monitor.Sampler
 	gateway := monitor.NewPathProber(monitor.PathProberOptions{ // CM2: probes gateway:45899 and the agents from mgmt

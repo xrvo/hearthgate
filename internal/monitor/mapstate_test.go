@@ -15,7 +15,7 @@ var mapNow = time.Date(2026, 11, 25, 14, 30, 20, 0, time.UTC)
 
 func scenarioMap(t *testing.T, name string, at time.Time) monitor.MapState {
 	t.Helper()
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		if sc.Name == name {
 			st := &fake.Store{}
 			sc.Fill(st, mapNow)
@@ -42,7 +42,7 @@ func app(t *testing.T, m monitor.MapState, host string) monitor.MapApp {
 
 func TestMapScenarioNames(t *testing.T) {
 	var names []string
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		names = append(names, sc.Name)
 	}
 	if got := strings.Join(names, " "); got != "healthy tunnel-down app-down dns-elsewhere cert-expiring edge-stopped" {
@@ -85,6 +85,9 @@ func TestMapHealthy(t *testing.T) {
 	if got := m.Home.Chips; len(got) != 1 || got[0].State != monitor.MapOK || got[0].Label != "3 certificates" {
 		t.Errorf("home chips %+v", got)
 	}
+	if m.Caption != "Live · from home’s probes" {
+		t.Errorf("caption %q", m.Caption)
+	}
 	if len(m.Agents) != 1 || m.Agents[0].State != monitor.MapOK || m.Agents[0].Port != 45876 {
 		t.Errorf("agents %+v", m.Agents)
 	}
@@ -92,7 +95,7 @@ func TestMapHealthy(t *testing.T) {
 
 func TestMapScenarios(t *testing.T) {
 	skipTestTiming(t)
-	cfg := monitor.MapScenarioConfig()
+	cfg := fake.MapScenarioConfig()
 	for _, tc := range []struct {
 		name      string
 		broken    project.Hop
@@ -287,7 +290,7 @@ func TestMapEmptyAndNoSSH(t *testing.T) {
 
 	// Without SSH the edge node follows the public port.
 	st := &fake.Store{}
-	sc := monitor.MapScenarios()[5] // edge-stopped
+	sc := fake.MapScenarios()[5] // edge-stopped
 	sc.Fill(st, mapNow)
 	cfg := *sc.Config
 	cfg.SSH = ""
@@ -309,7 +312,7 @@ func TestMapValueAttrs(t *testing.T) {
 	}
 }
 
-// CX6: the notice follows "<hop> is the first broken hop." so its message
+// The notice follows "<hop> is the first broken hop." so its message
 // reads as a sentence of its own; names keep their case.
 func TestNoticeSentence(t *testing.T) {
 	for in, want := range map[string]string{

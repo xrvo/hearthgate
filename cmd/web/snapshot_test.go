@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
 )
 
 // TestWriteSnapshots renders every page, signed in, into HG_SNAPSHOT_DIR (with
@@ -36,7 +36,7 @@ func TestWriteSnapshots(t *testing.T) {
 	}
 
 	var healthy *dashHarness
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		d := newDashHarness(t, sc, true)
 		if healthy == nil {
 			healthy = d

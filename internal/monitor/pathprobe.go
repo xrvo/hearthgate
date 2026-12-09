@@ -1,7 +1,5 @@
-// CC1: what Hearthgate's probes on hearthgate-mgmt return (plan C steps 3
-// and 4), and the status values the UI shows from them. The prose spec is
-// spikes/formats.md ("Probe results") in the plan folder. CM2 builds the
-// probe loop; nothing uses these yet.
+// What Hearthgate's probes on hearthgate-mgmt return, and the status values
+// the UI shows from them.
 
 package monitor
 

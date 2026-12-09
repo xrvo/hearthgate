@@ -20,7 +20,7 @@ type EventSink interface {
 // renewal (Let's Encrypt renews about 30 days before a 90-day expiry).
 const renewalJump = 24 * time.Hour
 
-// EventDetector turns samples into the transition events of B7, debounced:
+// EventDetector turns samples into transition events, debounced:
 // a state changes only after DebounceSamples samples in a row agree, so one
 // failed probe makes no incident and a flapping hostname makes no storm.
 //
@@ -43,7 +43,7 @@ const renewalJump = 24 * time.Hour
 // sample of the run that confirmed it. Samples older than the previous one
 // for the same hostname (or the tunnel) are ignored.
 //
-// For M7: NewEventDetector(store), then Resume(store.Events(...)) once,
+// Usage: NewEventDetector(store), then Resume(store.Events(...)) once,
 // then Probe(cfg, s) after each recorded ProbeSample and Gateway(g) after
 // each recorded GatewaySample; Retain(published) when the config changes.
 // It is safe for concurrent use.

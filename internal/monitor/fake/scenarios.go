@@ -1,4 +1,4 @@
-package monitor
+package fake
 
 import (
 	"errors"
@@ -7,19 +7,19 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-// MapScenario is one of the prototype's scenarios (Main.dc.html's
-// "scenario" property) as store contents: the map's tests, the partial's
-// template test and any page preview build from these, so all of them show
-// the same six setups.
+// MapScenario is one test scenario as store contents: the map's tests, the
+// partial's template test and page previews build from these, so all of them
+// show the same six setups.
 type MapScenario struct {
 	Name   string // healthy, tunnel-down, app-down, dns-elsewhere, cert-expiring, edge-stopped
 	Config *config.Config
 	// Fill records the scenario's latest samples into r, each taken a few
 	// seconds before now, as a running sampler would have.
-	Fill func(r Recorder, now time.Time)
+	Fill func(r monitor.Recorder, now time.Time)
 }
 
 // The scenarios' setup: three hostnames, one agent, SSH on.
@@ -50,39 +50,39 @@ func MapScenarioConfig() *config.Config {
 	}
 }
 
-// MapScenarios returns the six prototype scenarios, healthy first.
+// MapScenarios returns the six test scenarios, healthy first.
 func MapScenarios() []MapScenario {
 	cfg := MapScenarioConfig()
 	addr := net.JoinHostPort(cfg.EdgeAddress, "443")
 
 	// Each scenario starts from the healthy one and changes what it breaks.
 	type world struct {
-		probes  map[string]ProbeSample
-		gateway GatewaySample
-		edge    EdgeSample
+		probes  map[string]monitor.ProbeSample
+		gateway monitor.GatewaySample
+		edge    monitor.EdgeSample
 	}
 	healthy := func(now time.Time) *world {
-		w := &world{probes: map[string]ProbeSample{}}
+		w := &world{probes: map[string]monitor.ProbeSample{}}
 		for i, p := range cfg.Publish {
-			w.probes[p.Hostname] = ProbeSample{
+			w.probes[p.Hostname] = monitor.ProbeSample{
 				Hostname: p.Hostname, At: now.Add(-time.Duration(10+i*7) * time.Second), Up: true,
-				DNS: DNSEdge, DNSAddrs: []string{scenarioEdge},
+				DNS: monitor.DNSEdge, DNSAddrs: []string{scenarioEdge},
 				Connect: 18 * time.Millisecond, TLS: time.Duration(38+i*3) * time.Millisecond, Request: 9 * time.Millisecond,
 				HTTPStatus: 200, CertExpiry: now.Add(61 * 24 * time.Hour),
 			}
 		}
 		agentAt := now.Add(-12 * time.Second)
-		w.gateway = GatewaySample{
+		w.gateway = monitor.GatewaySample{
 			At:       now.Add(-3 * time.Second),
-			Tunnel:   PathProbe{Port: 45899, Result: PathData, At: now.Add(-3 * time.Second), Took: time.Millisecond},
-			Status:   TunnelUp,
+			Tunnel:   monitor.PathProbe{Port: 45899, Result: monitor.PathData, At: now.Add(-3 * time.Second), Took: time.Millisecond},
+			Status:   monitor.TunnelUp,
 			AgentsAt: agentAt,
-			Agents:   []AgentPort{{PathProbe: PathProbe{Port: 45876, Result: PathOpen, At: agentAt, Took: PathWait}, Status: AgentUp}},
+			Agents:   []monitor.AgentPort{{PathProbe: monitor.PathProbe{Port: 45876, Result: monitor.PathOpen, At: agentAt, Took: monitor.PathWait}, Status: monitor.AgentUp}},
 		}
 		started := now.Add(-(6*24*time.Hour + 4*time.Hour + 10*time.Minute))
-		w.edge = EdgeSample{
+		w.edge = monitor.EdgeSample{
 			At: now.Add(-90 * time.Second), Installed: true,
-			Containers: []EdgeContainer{
+			Containers: []monitor.EdgeContainer{
 				{Service: "nginx", Running: true, Started: started, Image: "nginx:1.27-alpine"},
 				{Service: "wireguard", Running: true, Started: started, Image: "lscr.io/linuxserver/wireguard:latest"},
 			},
@@ -103,8 +103,8 @@ func MapScenarios() []MapScenario {
 		}
 		w.probes[host] = p
 	}
-	record := func(change func(w *world, now time.Time)) func(Recorder, time.Time) {
-		return func(r Recorder, now time.Time) {
+	record := func(change func(w *world, now time.Time)) func(monitor.Recorder, time.Time) {
+		return func(r monitor.Recorder, now time.Time) {
 			w := healthy(now)
 			if change != nil {
 				change(w, now)
@@ -118,9 +118,9 @@ func MapScenarios() []MapScenario {
 	}
 	// noTunnel is the gateway sample once probes through the tunnel time out.
 	noTunnel := func(w *world) {
-		w.gateway.Tunnel.Result, w.gateway.Tunnel.Took, w.gateway.Status = PathTimeout, PathConnectTimeout, TunnelDown
+		w.gateway.Tunnel.Result, w.gateway.Tunnel.Took, w.gateway.Status = monitor.PathTimeout, monitor.PathConnectTimeout, monitor.TunnelDown
 		for i := range w.gateway.Agents {
-			w.gateway.Agents[i].Result, w.gateway.Agents[i].Took, w.gateway.Agents[i].Status = PathTimeout, PathConnectTimeout, AgentNoTunnel
+			w.gateway.Agents[i].Result, w.gateway.Agents[i].Took, w.gateway.Agents[i].Status = monitor.PathTimeout, monitor.PathConnectTimeout, monitor.AgentNoTunnel
 		}
 	}
 	tunnelDown := func(w *world, now time.Time) {
@@ -129,7 +129,7 @@ func MapScenarios() []MapScenario {
 		for _, p := range cfg.Publish {
 			down(w, p.Hostname, project.Finding{
 				Hop: project.HopTunnel, Status: project.StatusFail, Hostname: p.Hostname,
-				Message: p.Hostname + ": no TLS answer came back through the edge, and the tunnel to home is down: " + TunnelWhy(TunnelDown),
+				Message: p.Hostname + ": no TLS answer came back through the edge, and the tunnel to home is down: " + monitor.TunnelWhy(monitor.TunnelDown),
 				Hints:   project.TunnelHints(cfg),
 			}, 0)
 		}
@@ -140,7 +140,7 @@ func MapScenarios() []MapScenario {
 	dnsElsewhere := func(w *world, now time.Time) {
 		p := w.probes[scenarioVault]
 		f := project.DNSAnswer{Hostname: scenarioVault, Addrs: []string{"198.51.100.24"}, Edge: []string{scenarioEdge}, Stray: []string{"198.51.100.24"}}.Finding(cfg.TLSCA)
-		p.Finding, p.DNS, p.DNSAddrs = &f, DNSElsewhere, []string{"198.51.100.24"}
+		p.Finding, p.DNS, p.DNSAddrs = &f, monitor.DNSElsewhere, []string{"198.51.100.24"}
 		w.probes[scenarioVault] = p
 	}
 	certExpiring := func(w *world, now time.Time) {

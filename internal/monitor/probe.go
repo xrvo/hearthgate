@@ -1,15 +1,15 @@
 package monitor
 
-// The public probe (B2, ticket M5): one hostname checked from home the way a
-// visitor reaches it. The classification and the hints are R2's
+// The public probe: one hostname checked from home the way a visitor reaches
+// it. The classification and hints come from internal/project
 // (project.CheckHostnameDNS, TLSFailure, CertificateFinding, AppFailure,
 // TunnelHints); this file only runs the steps and picks the first failing
 // hop.
 //
 // Everything that comes back from the network is hostile: only the DNS
-// addresses (canonicalised by R2), the leaf certificate's expiry and the
-// HTTP status code are kept, the answer's head is read through a size cap,
-// and nothing from the answer is echoed as text.
+// addresses (canonicalised by internal/project), the leaf certificate's expiry
+// and the HTTP status code are kept, the answer's head is read through a size
+// cap, and nothing from the answer is echoed as text.
 
 import (
 	"bufio"
@@ -69,8 +69,8 @@ type ProbeOptions struct {
 	Jitter time.Duration
 }
 
-// PublicProbe is the Probe of B2. Make one with NewPublicProbe; it is safe
-// for concurrent use.
+// PublicProbe is the production Probe implementation. Make one with
+// NewPublicProbe; it is safe for concurrent use.
 type PublicProbe struct {
 	clock  Clock
 	ua     string
@@ -325,7 +325,7 @@ func (p *PublicProbe) blameTunnel(cfg *config.Config, gateway project.Finding) p
 	}
 }
 
-// checkDNS returns hostname's DNS answer and R2's finding for it, from the
+// checkDNS returns hostname's DNS answer and finding for it, from the
 // cache when a good answer for the same edge is under DNSCacheTTL old.
 // Failed lookups aren't cached, so a new record shows on the next probe.
 func (p *PublicProbe) checkDNS(ctx context.Context, cfg *config.Config, hostname string) (project.DNSAnswer, project.Finding) {

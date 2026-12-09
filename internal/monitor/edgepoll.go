@@ -1,9 +1,7 @@
 package monitor
 
-// The edge poll (plan B, Decision B5; ticket M6): one SSH command, over a
-// connection shared between polls, that returns everything the edge pages
-// show about the VPS. spikes/S4.md in the plan folder is the evidence for
-// the connection handling below.
+// The edge poll: one SSH command, over a connection shared between polls, that
+// returns everything the edge pages show about the VPS.
 
 import (
 	"context"
@@ -19,8 +17,7 @@ import (
 )
 
 // EdgePollTimeout bounds the SSH part of one poll, from when it holds the
-// OpLock. A silent drop fails in about 30 s with the keep-alives (the worst
-// case in spikes/S4.md was 29.5 s).
+// OpLock. A silent drop fails in about 30 s with the keep-alives.
 const EdgePollTimeout = 40 * time.Second
 
 // EdgePollMaxOutput is the most the edge may print to one poll, on each of
@@ -42,9 +39,6 @@ type EdgePollConfig struct {
 	Lock *OpLock
 	// Clock stamps each sample; nil means the system clock.
 	Clock Clock
-	// Logf, when set, receives the poll's own notices (never the edge's
-	// text).
-	Logf func(format string, args ...any)
 }
 
 // EdgePoller is the EdgePoll over SSH. Make one with NewEdgePoller and Close
@@ -55,8 +49,8 @@ type EdgePoller struct {
 	timeout time.Duration
 
 	// last is the client of the last poll, which Close disconnects; used
-	// only while holding cfg.Lock. CH1: the connection is remote's shared
-	// one, which already ends itself when the key or known_hosts changes.
+	// only while holding cfg.Lock. The connection is remote's shared one,
+	// which already ends itself when the key or known_hosts changes.
 	last *remote.Client
 }
 

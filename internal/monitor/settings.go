@@ -15,11 +15,11 @@ import (
 	"time"
 )
 
-// The monitoring settings file (Settings → Monitoring, P6): JSON in the
-// web-data volume, written through a temp file and a rename and read back as
+// The monitoring settings file (Settings → Monitoring): JSON in the data
+// directory, written through a temp file and a rename and read back as
 // untrusted input.
 const (
-	// SettingsName is the settings file's name in the web-data volume.
+	// SettingsName is the settings file's name in the data directory.
 	SettingsName = "monitoring.json"
 
 	settingsVersion = 1
@@ -140,7 +140,7 @@ func ParseSettings(data []byte) (Settings, error) {
 	return s, nil
 }
 
-// LoadSettings reads SettingsName from root (the web-data volume). A
+// LoadSettings reads SettingsName from root (the data directory). A
 // missing file is DefaultSettings and no error. A file that can't be used
 // (not a regular file, too large, invalid) is DefaultSettings with an error
 // that says why; the next save replaces it.
@@ -216,7 +216,7 @@ func SaveSettings(root *os.Root, s Settings) error {
 }
 
 // ---------------------------------------------------------------------------
-// Freshness (B11): every number turns grey once it is older than StaleAfter
+// Freshness: every number turns grey once it is older than StaleAfter
 // of its source's cadence.
 
 // EdgeAskedCadence is the cadence staleness assumes for the edge poll when

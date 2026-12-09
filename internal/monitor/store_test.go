@@ -138,7 +138,7 @@ func TestStoreRollup(t *testing.T) {
 	checkPoints(t, "load", whole(monitor.MetricEdgeLoad), []float64{2}, []int{2})
 	checkPoints(t, "mem", whole(monitor.MetricEdgeMemUsed), []float64{0.6}, []int{2})
 	checkPoints(t, "disk", whole(monitor.MetricEdgeDiskUsed), []float64{0.1}, []int{2})
-	if got := s2.Range(monitor.Series{Metric: monitor.MetricRx, Hostname: "app.example.com"}, t0.Add(-time.Hour), t0, time.Hour); got[0].N != 0 {
+	if got := s2.Range(monitor.Series{Metric: monitor.MetricTunnelUp, Hostname: "app.example.com"}, t0.Add(-time.Hour), t0, time.Hour); got[0].N != 0 {
 		t.Errorf("a tunnel series with a hostname has data: %+v", got)
 	}
 }

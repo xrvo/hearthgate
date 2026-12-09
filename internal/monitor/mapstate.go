@@ -10,10 +10,9 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-// The map (plan B Decision B11, ticket V2): what the dashboard's centrepiece
-// shows, built from the store's latest samples only. cmd/web's "map"
-// partial renders a MapState; it does no arithmetic of its own, so the page
-// and the live layer render the same thing.
+// The path map: what the dashboard's centrepiece shows, built from the store's
+// latest samples only. cmd/web's "map" partial renders a MapState; it does no
+// arithmetic of its own, so the page and the live layer render the same thing.
 //
 // Every number carries its age (MapValue) and counts as stale, and turns
 // grey, when it is older than StaleAfter of its source's cadence. A node or
@@ -32,7 +31,7 @@ const (
 	MapUnknown MapStatus = "unknown" // no sample yet, or the latest one is stale
 )
 
-// Word is the status in words, shown beside its icon (B10: status is never
+// Word is the status in words, shown beside its icon (status is never
 // colour alone).
 func (s MapStatus) Word() string {
 	switch s {
@@ -48,7 +47,7 @@ func (s MapStatus) Word() string {
 	return "no recent data"
 }
 
-// Class is the status class V1's charts use too (internal/web/chart's
+// Class is the status class the charts use too (internal/web/chart's
 // ClassGood ... ClassNone): status-good, status-warning, status-critical,
 // or status-none for off and unknown. The partial adds s-<status> beside it
 // to tell off from unknown.
@@ -135,7 +134,7 @@ type MapLink struct {
 	State MapStatus
 	First bool     // this is where Broken is: the partial draws a cross on it
 	Label string   // above the arrow: "443/tcp", "WireGuard"
-	Value MapValue // below it: "41 ms round trip", "handshake 9 s ago"
+	Value MapValue // below it: "41 ms round trip", "up"
 }
 
 // MapChip is a small labelled status inside a node.
@@ -214,7 +213,7 @@ func NewMapState(r Reader, in MapInput) MapState {
 	if b.cfg == nil {
 		b.cfg = &config.Config{}
 	}
-	// M7's cadences: an edge poll that runs only when asked counts as
+	// Sampler cadences: an edge poll that runs only when asked counts as
 	// EdgeAskedCadence, so it is still greyed eventually.
 	b.probeEvery = in.Settings.Cadence(SourceProbe)
 	b.edgeEvery = in.Settings.Cadence(SourceEdge)
@@ -292,7 +291,7 @@ func (b *mapBuilder) build() MapState {
 	case m.Broken != nil:
 		m.Caption = "Live · the first broken hop is marked"
 	default:
-		m.Caption = "Live · from home’s probes and the gateway’s own status"
+		m.Caption = "Live · from home’s probes"
 	}
 	return m
 }
@@ -306,8 +305,7 @@ func (b *mapBuilder) value(text string, at time.Time, cadence time.Duration) Map
 	return b.valueSince(text, at, at.Add(StaleAfter*cadence))
 }
 
-// valueSince is a value whose age counts from since but which goes stale
-// at staleAt (a handshake's age, read from a file written later).
+// valueSince is a value whose age counts from since and goes stale at staleAt.
 func (b *mapBuilder) valueSince(text string, since, staleAt time.Time) MapValue {
 	if since.IsZero() {
 		return MapValue{Text: text}
@@ -484,7 +482,7 @@ func (b *mapBuilder) edgeNode(link MapLink) MapNode {
 }
 
 // tunnel is WireGuard between the edge and home, from Hearthgate's probe of
-// gateway:45899 (CM2). CR1 words the messages.
+// gateway:45899.
 func (b *mapBuilder) tunnel() MapLink {
 	l := MapLink{Label: "WireGuard"}
 	if !b.gwOK {
@@ -534,8 +532,7 @@ func (b *mapBuilder) tunnel() MapLink {
 	return l
 }
 
-// home is the gateway: the certificates Caddy serves. CM2: nothing at home
-// reports its firewall any more.
+// home is the gateway: the certificates Caddy serves.
 func (b *mapBuilder) home() MapNode {
 	n := MapNode{Title: "Home gateway"}
 	if b.gwOK {
@@ -652,8 +649,7 @@ func (b *mapBuilder) appLink() MapLink {
 	return MapLink{State: MapUnknown}
 }
 
-// agents matches the probes of the agents' ports to the configured agents
-// (CM2).
+// agents matches the probes of the agents' ports to the configured agents.
 func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 	l := MapLink{Label: "home pulls"}
 	if len(b.cfg.Agents) == 0 {
@@ -784,7 +780,7 @@ func (b *mapBuilder) markFirst(m *MapState) {
 }
 
 // noticeSentence makes a check's message a sentence of its own, since the
-// notice puts it after "The tunnel is the first broken hop." (CX6): a
+// notice puts it after "The tunnel is the first broken hop.": a
 // leading lower-case word is capitalised, unless it is a name such as a
 // hostname or "ssh", and a full stop ends it.
 func noticeSentence(msg string) string {

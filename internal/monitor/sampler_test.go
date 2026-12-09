@@ -242,9 +242,9 @@ func TestSamplerDay(t *testing.T) {
 			t.Errorf("%s probed handshake-only %d times; want %d", h, ho, want)
 		}
 	}
-	// The status file: every 10 s, operation or not.
+	// The gateway probe: every 10 s, operation or not.
 	if n := r.gw.reads.Load(); n != 8641 {
-		t.Errorf("status file read %d times; want 8641", n)
+		t.Errorf("gateway read %d times; want 8641", n)
 	}
 	// The edge: every 5 min; the 03:05 poll ran once the operation ended.
 	ats := r.edge.times()
@@ -255,7 +255,7 @@ func TestSamplerDay(t *testing.T) {
 		t.Errorf("the poll due during the operation didn't wait for it: %v", ats)
 	}
 	if r.edge.closes.Load() != 1 {
-		t.Errorf("the SSH master was closed %d times; want once, at the end", r.edge.closes.Load())
+		t.Errorf("the shared SSH connection was closed %d times; want once, at the end", r.edge.closes.Load())
 	}
 
 	// Events: b down from 12:05 to 12:25, the tunnel down 18:00:10–18:01:10.
@@ -286,7 +286,7 @@ func TestSamplerDay(t *testing.T) {
 	if _, ok := r.store.LatestEdge(); !ok {
 		t.Error("no edge sample in the store")
 	}
-	// The settings were saved to web-data.
+	// The settings were saved to the data directory.
 	if s := r.smp.Settings(); s.ProbeInterval != 5*time.Minute || !slices.Equal(s.HandshakeOnly, []string{"a.example.com"}) {
 		t.Errorf("settings %+v", s)
 	}
