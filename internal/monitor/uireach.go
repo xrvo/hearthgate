@@ -1,13 +1,12 @@
-// CX1: the UI-reachable-from-apps check (plan C step 5, S3-step5 decided 3).
-// Hairpin traffic from hearthgate-dmz and hearthgate-mgmt to the host's
-// published UI port reaches the UI as the lan gateway, so the UI can't refuse
-// it by source (spike CS1). Instead Hearthgate, which sits on mgmt, dials the
-// host's published port from its own mgmt address every UIReachInterval: if
-// that connects, apps on mgmt (and, by the same Docker behaviour, on dmz) can
-// reach the UI, and the Dashboard shows the host rules that stop them: the
-// DOCKER-USER rule for Docker's iptables backend and an nftables table for its
-// nftables backend (CY5). Hearthgate has no Docker socket, so it can't tell
-// which backend the host uses and gives both.
+// The UI-reachable-from-apps check. Hairpin traffic from hearthgate-dmz and
+// hearthgate-mgmt to the host's published UI port reaches the UI as the lan
+// gateway, so the UI can't refuse it by source. Instead Hearthgate, which sits
+// on mgmt, dials the host's published port from its own mgmt address every
+// UIReachInterval: if that connects, apps on mgmt (and, by the same Docker
+// behaviour, on dmz) can reach the UI, and the Dashboard shows the host rules
+// that stop them: the DOCKER-USER rule for Docker's iptables backend and an
+// nftables table for its nftables backend. Hearthgate has no Docker socket, so
+// it can't tell which backend the host uses and gives both.
 //
 // The check is a bare TCP connect, closed at once: it sends no request, so it
 // never reaches sign-in and can't count against the login backoff.
@@ -38,8 +37,8 @@ const (
 var UIReachRule = "iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +
 	" -p tcp -m conntrack --ctorigdstport " + strconv.Itoa(config.UIPort) + " --ctdir ORIGINAL -j DROP"
 
-// UIReachNftRules (CY5) are the same rule for Docker's nftables firewall
-// backend, which has no DOCKER-USER chain: a table of Hearthgate's own on the
+// UIReachNftRules are the same rule for Docker's nftables firewall backend,
+// which has no DOCKER-USER chain: a table of Hearthgate's own on the
 // forward hook, whose drop holds whatever Docker's tables accept. Shell
 // commands, one per line, as README gives them (tested on Docker 29.10.1 by
 // tests/e2e/dind.sh nftables).
@@ -192,7 +191,7 @@ func (w *UIReachWatch) Check(ctx context.Context) UIReachResult {
 	w.mu.Unlock()
 	switch {
 	case res.Reachable && !prev.Reachable:
-		// CY5: tests/e2e/dind.sh reads the commands back from this line.
+		// tests/e2e/dind.sh reads the commands back from this line.
 		w.logf("WARNING: the UI's published port answers at %s from Hearthgate's mgmt address %s, so apps on %s and %s can reach it. Block them on the Docker host: %s; with Docker's nftables firewall backend, instead: %s",
 			res.Addr, res.From, config.DMZNetwork, config.MgmtNetwork, UIReachRule, uiReachNftLine)
 	case !res.Reachable && prev.Reachable:

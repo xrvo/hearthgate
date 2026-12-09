@@ -18,8 +18,8 @@ import (
 // (Control.Kick): a kick sooner after the previous run waits until then.
 const KickMinGap = 5 * time.Second
 
-// edgeCloseTimeout bounds ending the SSH master (EdgePoller.Close), which
-// waits for the OpLock.
+// edgeCloseTimeout bounds closing the shared SSH connection (EdgePoller.Close),
+// which waits for the OpLock.
 const edgeCloseTimeout = 30 * time.Second
 
 // SamplerOptions configure NewSampler.
@@ -42,7 +42,7 @@ type SamplerOptions struct {
 	// EdgePaths returns the edge bundle's paths to checksum (EdgePoll.Poll).
 	EdgePaths func() []string
 
-	// SettingsRoot is the web-data volume, where the settings live
+	// SettingsRoot is the data directory, where the settings live
 	// (SettingsName). Nil keeps them in memory only.
 	SettingsRoot *os.Root
 
@@ -52,7 +52,7 @@ type SamplerOptions struct {
 	Logf func(format string, args ...any)
 }
 
-// Sampler runs every source at its cadence (B1) and feeds the store and the
+// Sampler runs every source at its cadence and feeds the store and the
 // event detector, from Run until its context ends, whether or not anyone is
 // signed in. Only the edge poll takes the OpLock (inside EdgePoll), so
 // the probes keep running during operations. It is the
@@ -77,7 +77,7 @@ type Sampler struct {
 	cfg       *config.Config    // the config last read
 	errs      map[string]string // the last error logged per source, so a streak logs once
 
-	wg sync.WaitGroup // background work started outside the loops (closing the SSH master)
+	wg sync.WaitGroup // background work started outside the loops (closing the shared SSH connection)
 }
 
 var _ Control = (*Sampler)(nil)
@@ -119,10 +119,6 @@ func NewSampler(o SamplerOptions) (*Sampler, error) {
 	return s, nil
 }
 
-// Events is the sampler's event detector, for producers that feed it
-// samples of their own (none yet).
-func (s *Sampler) Events() *EventDetector { return s.events }
-
 // SettingsError is why the settings file was not used at start, or nil.
 func (s *Sampler) SettingsError() error {
 	s.mu.Lock()
@@ -139,9 +135,9 @@ func (s *Sampler) Settings() Settings {
 	return st
 }
 
-// SetSettings implements Control: it normalizes st, saves it to web-data,
-// then applies it at once: the cadences re-arm from each source's last run,
-// and the store keeps the new history length.
+// SetSettings implements Control: it normalizes st, saves it to the data
+// directory, then applies it at once: the cadences re-arm from each source's
+// last run, and the store keeps the new history length.
 func (s *Sampler) SetSettings(st Settings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -222,8 +218,8 @@ func (s *Sampler) AgentPorts() []int {
 	return ports
 }
 
-// Run samples until ctx ends, then ends the SSH master and returns once
-// every source has stopped. Call it once.
+// Run samples until ctx ends, then closes the shared SSH connection and
+// returns once every source has stopped. Call it once.
 func (s *Sampler) Run(ctx context.Context) {
 	now := s.clock.Now()
 	s.events.Resume(s.o.Store.Events(time.Time{}, now.Add(maxFutureSkew)))
@@ -330,8 +326,9 @@ func (s *Sampler) interval(src Source) time.Duration {
 
 // config reads the current config, and acts on what changed since the last
 // read: hostnames no longer published are forgotten by the detector, and a
-// change of edge.ssh ends the SSH master (M6: switching SSH off leaves Poll
-// running nothing, and a different login must not reuse the old master).
+// change of edge.ssh closes the shared SSH connection (switching SSH off
+// leaves Poll running nothing, and a different login must not reuse the old
+// connection).
 func (s *Sampler) config(ctx context.Context) *config.Config {
 	cfg, err := s.o.Config()
 	if err != nil || cfg == nil {
@@ -363,7 +360,7 @@ func (s *Sampler) config(ctx context.Context) *config.Config {
 	return cfg
 }
 
-// closeEdge ends the edge poll's SSH master, if it has one.
+// closeEdge closes the edge poll's shared SSH connection, if it has one.
 func (s *Sampler) closeEdge(ctx context.Context) {
 	c, ok := s.o.Edge.(interface{ Close(context.Context) error })
 	if !ok {

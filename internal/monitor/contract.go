@@ -1,18 +1,17 @@
-// Package monitor watches a running Hearthgate setup and keeps its history
-// (plan B step 3, tickets M1–M7).
+// Package monitor watches a running Hearthgate setup and keeps its history.
 //
-// This file is the contract the M tickets build against, and what the rest of
-// the UI reads (ticket C0). It defines:
+// This file is the package's core contract, read by the rest of the UI. It
+// defines:
 //
 //   - the sources (Probe, GatewayStatus, EdgePoll), the samples
 //     they return, and the Clock they run on;
 //   - the Store: Recorder for writes (the sampler), Reader for everything
 //     else (MapState, the pages, the SSE hub), with a Change notification;
-//   - Events (B7), Settings and Control (the sampler, as the UI sees it);
+//   - Events, Settings and Control (the sampler, as the UI sees it);
 //   - OpLock, the one operation lock shared by the UI's operations and the
 //     edge poll;
-//   - the probes of the path through home WireGuard (CM2, pathprobe.go and
-//     pathloop.go). The prose spec is spikes/formats.md in the plan folder.
+//   - the probes of the path through home WireGuard (pathprobe.go and
+//     pathloop.go).
 //
 // Every source has a fake in internal/monitor/fake for tests.
 //
@@ -32,27 +31,25 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-// Cadences and limits shared by the sampler (M7), the home-stack writers (H1,
-// H2) and whatever shows freshness (V2, the pages).
+// Cadences and limits shared by the sampler, probes, store and UI pages.
 const (
 	// GatewayStatusInterval is how often the sampler probes gateway:45899
-	// (CM2): the tunnel status.
+	// for the tunnel status.
 	GatewayStatusInterval = PathTunnelInterval
-	// AgentProbeInterval is how often each agent's port is probed (CM2).
+	// AgentProbeInterval is how often each agent's port is probed.
 	AgentProbeInterval = PathAgentInterval
-	// DNSCacheTTL is how long the probe reuses a DNS answer (M5).
+	// DNSCacheTTL is how long the probe reuses a DNS answer.
 	DNSCacheTTL = 5 * time.Minute
-	// ProbeTimeout bounds each step of one probe (M5).
+	// ProbeTimeout bounds each step of one probe.
 	ProbeTimeout = 10 * time.Second
 	// StaleAfter is how many cadences may pass before a number counts as
-	// stale and turns grey (B11). See Stale.
+	// stale and turns grey. See Stale.
 	StaleAfter = 3
 	// DetailRetention is how long 1-minute slots are kept; older history
-	// exists only as hourly slots (B6).
+	// exists only as hourly slots.
 	DetailRetention = 48 * time.Hour
 	// ProbeUserAgentPrefix starts the probe's User-Agent, followed by the
-	// version: "Hearthgate-probe/0.2.0". Caddy's log_skip matches on
-	// "Hearthgate-probe/*" (H1), so probes never reach the request counts.
+	// version: "Hearthgate-probe/0.2.0".
 	ProbeUserAgentPrefix = "Hearthgate-probe/"
 )
 
@@ -66,7 +63,7 @@ func Stale(at, now time.Time, cadence time.Duration) bool {
 // ---------------------------------------------------------------------------
 // Clock
 
-// Clock is where everything in this package gets the time and waits. M7's
+// Clock is where everything in this package gets the time and waits. The
 // sampler and the sources take one; production code passes SystemClock and
 // tests pass fake.Clock, which only moves when told to.
 // Implementations are safe for concurrent use.
@@ -104,7 +101,7 @@ func (t systemTimer) Stop() bool                 { return t.t.Stop() }
 func (t systemTimer) Reset(d time.Duration) bool { return t.t.Reset(d) }
 
 // ---------------------------------------------------------------------------
-// Probe (B2): implemented by M5, called by M7 for each published hostname.
+// Probe: implemented by PublicProbe, called by the sampler for each published hostname.
 
 // Probe checks one published hostname from home the way a visitor reaches
 // it: DNS (cached for DNSCacheTTL), TCP to cfg.EdgeAddress:cfg.HTTPSPort, TLS
@@ -136,9 +133,9 @@ const (
 	DNSMissing   DNSResult = "missing"   // no record, or the lookup failed
 )
 
-// ProbeSample is one probe of one hostname. Produced by M5; recorded by M7
-// into the Store; read back through Reader.LatestProbe (V2's map, P2's
-// install step, P5, P7).
+// ProbeSample is one probe of one hostname. Produced by PublicProbe; recorded
+// by the sampler into the Store; read back through Reader.LatestProbe (the map,
+// the setup install step, the dashboard, hostname and edge pages).
 type ProbeSample struct {
 	Hostname string
 	At       time.Time // when the probe started, from the Clock
@@ -148,8 +145,8 @@ type ProbeSample struct {
 	// edge.address directly; DNS problems show in DNS and Finding.
 	Up bool
 	// Finding is the first hop that failed or warned, with the check's
-	// message and hints (from R2's classification), or nil when every hop
-	// passed. Up can be true with a StatusWarn finding (DNS elsewhere).
+	// message and hints, or nil when every hop passed. Up can be true with
+	// a StatusWarn finding (DNS elsewhere).
 	Finding *project.Finding
 
 	DNS      DNSResult
@@ -166,7 +163,7 @@ type ProbeSample struct {
 }
 
 // ---------------------------------------------------------------------------
-// GatewayStatus (CM2): implemented by PathProber, read by M7 every
+// GatewayStatus: implemented by PathProber, read by the sampler every
 // GatewayStatusInterval.
 
 // GatewayStatus probes the path through home WireGuard from Hearthgate's
@@ -181,8 +178,8 @@ type GatewayStatus interface {
 }
 
 // GatewaySample is one round of probes through home WireGuard. Produced by
-// PathProber; recorded by M7; read through Reader.LatestGateway (the map's
-// tunnel hop and agents, the Edge page's tiles).
+// PathProber; recorded by the sampler; read through Reader.LatestGateway (the
+// map's tunnel hop and agents, the Edge page's tiles).
 type GatewaySample struct {
 	At     time.Time    // when the probe of gateway:45899 started, from the Clock
 	Tunnel PathProbe    // the probe of config.EdgeHashPort
@@ -203,8 +200,8 @@ type AgentPort struct {
 }
 
 // LatencyBuckets is the number of buckets in a latency histogram: powers of
-// two from 1 ms to 16.384 s, plus one for anything slower. M1 fills them with
-// probe TLS times and derives the P50 and P95 metrics from them.
+// two from 1 ms to 16.384 s, plus one for anything slower. HistoryStore fills
+// them with probe TLS times and derives the P50 and P95 metrics from them.
 const LatencyBuckets = 16
 
 // LatencyBucket returns the histogram bucket for d: 0 for d < 1 ms, i for
@@ -229,7 +226,7 @@ func LatencyBucketUpper(i int) time.Duration {
 }
 
 // ---------------------------------------------------------------------------
-// EdgePoll (B5, SSH only): implemented by M6, called by M7.
+// EdgePoll (SSH only): implemented by EdgePoller, called by the sampler.
 
 // EdgePoll asks the VPS, over one SSH command, for the state of the edge.
 // The edge is untrusted: implementations parse its output into the numbers
@@ -238,22 +235,19 @@ func LatencyBucketUpper(i int) time.Duration {
 // Implementations are safe for concurrent use.
 type EdgePoll interface {
 	// Poll returns an error when edge.ssh is unset (without running
-	// anything), when ssh fails, or when ctx ends while waiting for the
+	// anything), when SSH fails, or when ctx ends while waiting for the
 	// lock. paths are the edge bundle's files to checksum, relative to
-	// edge.dir, as render.Files.WithPrefix(render.EdgeDir).Paths() gives
-	// them.
+	// edge.dir.
 	//
-	// A failed poll (ssh exits 255 when the VPS drops the connection, see
-	// spikes/S4.md) is not retried in a loop: the sampler records nothing,
+	// A failed poll is not retried in a loop: the sampler records nothing,
 	// LatestEdge keeps the previous sample until it goes stale, and the next
-	// tick or Kick reconnects. Retrying once without multiplexing is M6's
-	// own business.
+	// tick or Kick reconnects.
 	Poll(ctx context.Context, cfg *config.Config, paths []string) (EdgeSample, error)
 }
 
-// EdgeSample is one poll of the edge. Produced by M6 (extending R3's
-// edge-state result); recorded by M7; read through Reader.LatestEdge (P7's
-// container rows and meters, P8's file marks).
+// EdgeSample is one poll of the edge. Produced by EdgePoller; recorded by the
+// sampler; read through Reader.LatestEdge (the Edge page's container rows,
+// meters, and file marks).
 type EdgeSample struct {
 	At        time.Time // when the poll started, from the Clock
 	Installed bool      // edge.dir holds a compose.yml; when false, nothing below is set
@@ -288,7 +282,7 @@ type EdgeContainer struct {
 }
 
 // ---------------------------------------------------------------------------
-// The store (B6): implemented by M1. M7 writes; everything else reads.
+// The store: implemented by HistoryStore. The sampler writes; everything else reads.
 
 // Metric names a numeric series in the store. Each one states its unit, what
 // Hostname means for it, and how slots combine into one Point.
@@ -307,11 +301,6 @@ const (
 	// The tunnel, read at home. Series.Hostname must be "".
 
 	MetricTunnelUp Metric = "tunnel_up" // ratio 0–1: gateway samples with the tunnel up (GatewaySample.TunnelUp), over the step
-	// CM2: nothing at home reports these any more; only history from before
-	// plan C has them.
-	MetricHandshakeAge Metric = "handshake_age" // seconds, the largest age seen in the step
-	MetricRx           Metric = "rx"            // bytes received through the tunnel in the step (resets handled)
-	MetricTx           Metric = "tx"            // bytes sent through the tunnel in the step
 
 	// The edge VPS, from the SSH poll. Series.Hostname must be "".
 
@@ -338,8 +327,8 @@ type Point struct {
 // MaxRangePoints caps how many points one Reader.Range call returns.
 const MaxRangePoints = 5000
 
-// Reader is the store's read side. Consumed by V2 (MapState), L1 (Watch),
-// P2, P5, P6, P7 and P8. Implementations are safe for concurrent use, and
+// Reader is the store's read side, consumed by MapState, live updates, and
+// the UI pages. Implementations are safe for concurrent use, and
 // everything returned is a copy the caller may keep and change.
 type Reader interface {
 	// LatestProbe returns the newest sample for hostname, false when there
@@ -374,9 +363,9 @@ type Reader interface {
 	Watch(ctx context.Context) <-chan Change
 }
 
-// Recorder is the store's write side. Called by M7's sampler for samples, by
-// M2's detector for transitions, and by P1 (operations, applied changes) and
-// P8 (edge files marked) for events. Each method notifies watchers with its
+// Recorder is the store's write side. Called by the sampler for samples, by
+// EventDetector for transitions, and by the UI for operations, applied
+// changes, and edge-file marks. Each method notifies watchers with its
 // Change bit before it returns. Implementations are safe for concurrent use.
 type Recorder interface {
 	AddProbe(ProbeSample)
@@ -386,11 +375,11 @@ type Recorder interface {
 	// snapshot and dropped with it after the history length.
 	AddEvent(e Event)
 	// Reset drops all history and events (Settings → Monitoring → Reset
-	// history), keeping nothing in memory or in web-data/metrics/.
+	// history), keeping nothing in memory or in the metrics directory.
 	Reset()
 }
 
-// Store is the whole store: M1 implements it, M7 creates it.
+// Store is the whole store: HistoryStore implements it.
 type Store interface {
 	Reader
 	Recorder
@@ -415,7 +404,7 @@ func (c Change) Has(other Change) bool { return c&other != 0 }
 
 // Notifier fans Changes out to watchers, coalescing: Notify never blocks,
 // and a watcher that is slow to receive gets one value holding every change
-// since it last received. M1 embeds one to implement Reader.Watch; cmd/web
+// since it last received. HistoryStore embeds one to implement Reader.Watch; cmd/web
 // uses another for page topics. The zero value is ready to use, and all
 // methods are safe for concurrent use. A Notifier must not be copied after
 // first use.
@@ -489,15 +478,15 @@ func (n *Notifier) Watch(ctx context.Context) <-chan Change {
 }
 
 // ---------------------------------------------------------------------------
-// Events (B7)
+// Events
 
 // EventKind is what happened. The string is stored in snapshots: never
 // rename one.
 type EventKind string
 
 // The kinds, with the Event fields each one sets besides At and Kind.
-// Transitions are produced by M2 (debounced: DebounceSamples in a row);
-// the others by the ticket named.
+// Transitions are produced by EventDetector (debounced: DebounceSamples in a
+// row); the others are recorded by the UI.
 const (
 	EventHostnameDown     EventKind = "hostname.down"            // Hostname, Hop (the failing hop), Message (the check's)
 	EventHostnameUp       EventKind = "hostname.up"              // Hostname
@@ -506,18 +495,18 @@ const (
 	EventCertRenewed      EventKind = "certificate.renewed"      // Hostname, Expiry (the new one): the expiry jumped forward
 	EventCertNotRenewing  EventKind = "certificate.not_renewing" // Hostname, Expiry: within project.CertificateRenewalWarning
 	EventDNSChanged       EventKind = "dns.changed"              // Hostname, Addrs (the new answer; nil when it no longer resolves)
-	EventEdgeFilesChanged EventKind = "edge.files_changed"       // Files: generated/edge files changed at home, waiting to be copied (P4)
-	EventEdgeFilesCopied  EventKind = "edge.files_copied"        // Files, By: marked copied by the user, an SSH push or the poll (P4, P1)
-	EventEdgeFilesSeen    EventKind = "edge.files_seen"          // Files, By: marked copied because home observed their effect (B9, P8)
-	EventOperation        EventKind = "operation"                // Operation, OK, Message: an operation finished (P1)
-	EventApplied          EventKind = "config.applied"           // Message: a change to hearthgate.yml was applied (P1)
+	EventEdgeFilesChanged EventKind = "edge.files_changed"       // Files: edge bundle files changed at home, waiting to be copied
+	EventEdgeFilesCopied  EventKind = "edge.files_copied"        // Files, By: marked copied by the user, an SSH push or the poll
+	EventEdgeFilesSeen    EventKind = "edge.files_seen"          // Files, By: marked copied because home observed their effect
+	EventOperation        EventKind = "operation"                // Operation, OK, Message: an operation finished
+	EventApplied          EventKind = "config.applied"           // Message: a change to hearthgate.yml was applied
 )
 
 // DebounceSamples is how many samples in a row it takes to change a state:
-// two failed probes before "down", two good ones before "up" (B7).
+// two failed probes before "down", two good ones before "up".
 const DebounceSamples = 2
 
-// Category groups event kinds for Activity's filters (P6).
+// Category groups event kinds for Activity's filters.
 type Category string
 
 const (
@@ -545,9 +534,8 @@ func (k EventKind) Category() Category {
 // Event is one entry in the activity log. Fields a kind doesn't use are zero.
 // The JSON form is what the store persists; keep the tags stable.
 //
-// Message is written by the producer from trusted values (config, ctl's own
-// wording), never from edge output or the status file; pages
-// still escape it.
+// Message is written by the producer from trusted values (config, check
+// wording), never from edge output; pages still escape it.
 type Event struct {
 	At        time.Time   `json:"at"`
 	Kind      EventKind   `json:"kind"`
@@ -556,24 +544,24 @@ type Event struct {
 	Message   string      `json:"message,omitempty"`
 	Expiry    time.Time   `json:"expiry,omitzero"`
 	Addrs     []string    `json:"addrs,omitempty"`
-	Files     []string    `json:"files,omitempty"` // paths relative to generated/edge/, sorted
-	By        string      `json:"by,omitempty"`    // who or what marked files: "user", "push", "poll", or for B9 "handshake", "port", "agent"
+	Files     []string    `json:"files,omitempty"` // paths relative to edge.dir, sorted
+	By        string      `json:"by,omitempty"`    // who or what marked files: "user", "push", "poll", or observed "handshake", "port", "agent"
 	Operation string      `json:"operation,omitempty"`
 	OK        bool        `json:"ok,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
-// Settings and Control: the sampler (M7) as the UI sees it.
+// Settings and Control: the sampler as the UI sees it.
 
-// The choices Settings → Monitoring offers (P6), and the defaults.
+// The choices Settings → Monitoring offers, and the defaults.
 const (
 	DefaultProbeInterval    = time.Minute     // 30 s, 1 min or 5 min
 	DefaultEdgePollInterval = 5 * time.Minute // 1, 5 or 15 min, or 0: only when asked
 	DefaultHistoryDays      = 90              // 30 or 90
 )
 
-// Settings are the monitoring settings kept in web-data (not hearthgate.yml)
-// and applied without a restart.
+// Settings are the monitoring settings kept in the data directory (not
+// hearthgate.yml) and applied without a restart.
 type Settings struct {
 	ProbeInterval    time.Duration // 30 s, 1 min or 5 min
 	EdgePollInterval time.Duration // 1, 5 or 15 min; 0 polls only when asked (Control.Kick) and after operations
@@ -619,14 +607,14 @@ const (
 	SourceEdge    Source = "edge"    // the SSH poll; does nothing without edge.ssh
 )
 
-// Control is the sampler as the pages see it. M7 implements it; P1 kicks the
-// edge poll and the probe after each operation, P2's install step kicks
-// sources while it watches for the edge, P5 and P6 read and change Settings.
-// Implementations are safe for concurrent use.
+// Control is the sampler as the pages see it. Sampler implements it;
+// operations kick the edge poll and the probe after running, the setup install
+// step kicks sources while it watches for the edge, and pages read and change
+// Settings. Implementations are safe for concurrent use.
 type Control interface {
 	Settings() Settings
-	// SetSettings validates s, saves it to web-data and applies it from the
-	// next tick. On an error nothing changes.
+	// SetSettings validates s, saves it to the data directory and applies it
+	// from the next tick. On an error nothing changes.
 	SetSettings(s Settings) error
 	// Update runs f on a copy of the current settings while holding the lock
 	// SetSettings takes, then saves and applies the result like SetSettings;
@@ -644,9 +632,9 @@ type Control interface {
 // ---------------------------------------------------------------------------
 // OpLock
 
-// OpLock is the one operation lock: the UI holds it for each operation (P1:
-// one operation at a time), and the edge poll takes it around each SSH use
-// (M6), so a poll never interleaves with a push or a restart. cmd/web creates
+// OpLock is the one operation lock: the UI holds it for each operation (one
+// operation at a time), and the edge poll takes it around each SSH use, so a
+// poll never interleaves with a push or a restart. cmd/web creates
 // one and passes it to both. The zero value is unlocked and ready to use;
 // all methods are safe for concurrent use. An OpLock must not be copied
 // after first use.
@@ -669,8 +657,8 @@ func (l *OpLock) Lock(ctx context.Context) error {
 	}
 }
 
-// TryLock takes the lock if it is free and reports whether it did. P1 uses
-// it to refuse a second operation instead of queueing it.
+// TryLock takes the lock if it is free and reports whether it did. Operations
+// use it to refuse a second operation instead of queueing it.
 func (l *OpLock) TryLock() bool {
 	l.init()
 	select {

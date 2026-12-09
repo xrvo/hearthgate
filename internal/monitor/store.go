@@ -24,8 +24,8 @@ const (
 
 // StoreOptions configure a HistoryStore.
 type StoreOptions struct {
-	// Dir is where the snapshot lives (web-data/metrics). Empty keeps the
-	// history in memory only: Save does nothing.
+	// Dir is where the snapshot lives (the metrics directory inside the data
+	// directory). Empty keeps the history in memory only: Save does nothing.
 	Dir string
 	// Clock is the store's time; SystemClock when nil.
 	Clock Clock
@@ -60,13 +60,10 @@ type HistoryStore struct {
 	dirty     bool
 	loadErr   error
 
-	probes   map[string]*tier[probeSlot]
-	gateway  tier[gatewaySlot]
-	edge     tier[edgeSlot]
-	lastRx   uint64
-	lastTx   uint64
-	haveCtrs bool
-	events   []Event
+	probes  map[string]*tier[probeSlot]
+	gateway tier[gatewaySlot]
+	edge    tier[edgeSlot]
+	events  []Event
 
 	latestProbe   map[string]ProbeSample
 	latestGateway *GatewaySample
@@ -125,7 +122,6 @@ func (s *HistoryStore) reset() {
 	s.probes = map[string]*tier[probeSlot]{}
 	s.gateway = tier[gatewaySlot]{}
 	s.edge = tier[edgeSlot]{}
-	s.lastRx, s.lastTx, s.haveCtrs = 0, 0, false
 	s.events = nil
 	s.latestProbe = map[string]ProbeSample{}
 	s.latestGateway, s.latestEdge = nil, nil
@@ -227,8 +223,6 @@ func (s *HistoryStore) AddProbe(smp ProbeSample) {
 
 // AddGateway keeps g as the latest and adds it to the tunnel series: a
 // round whose tunnel isn't up (GatewaySample.TunnelUp) counts against it.
-// CM2: the probes carry no handshake age or byte counts, so those series
-// only hold history from before plan C.
 func (s *HistoryStore) AddGateway(g GatewaySample) {
 	now := s.clock.Now()
 	g.Agents = slices.Clone(g.Agents)
@@ -498,7 +492,7 @@ func (s *HistoryStore) combine(sr Series, minute bool, lo, hi int64) (float64, i
 	switch sr.Metric {
 	case MetricAvailability, MetricConnect, MetricTLS, MetricTLSP50, MetricTLSP95, MetricCertExpiry:
 		return combineProbe(sr.Metric, pick(s.probes[sr.Hostname]))
-	case MetricTunnelUp, MetricHandshakeAge, MetricRx, MetricTx:
+	case MetricTunnelUp:
 		if sr.Hostname != "" {
 			return 0, 0
 		}
@@ -568,37 +562,13 @@ func combineProbe(m Metric, slots []probeSlot) (float64, int) {
 }
 
 func combineGateway(m Metric, slots []gatewaySlot) (float64, int) {
-	var n, up, ageN, dn int
-	var age float32
-	var rx, tx uint64
+	var n, up int
 	for _, sl := range slots {
 		n += int(sl.N)
 		up += int(sl.Up)
-		ageN += int(sl.AgeN)
-		if sl.AgeN > 0 {
-			age = max(age, sl.MaxAge)
-		}
-		dn += int(sl.DN)
-		rx += sl.Rx
-		tx += sl.Tx
 	}
-	switch m {
-	case MetricTunnelUp:
-		if n > 0 {
-			return float64(up) / float64(n), n
-		}
-	case MetricHandshakeAge:
-		if ageN > 0 {
-			return float64(age), ageN
-		}
-	case MetricRx:
-		if dn > 0 {
-			return float64(rx), dn
-		}
-	case MetricTx:
-		if dn > 0 {
-			return float64(tx), dn
-		}
+	if m == MetricTunnelUp && n > 0 {
+		return float64(up) / float64(n), n
 	}
 	return 0, 0
 }

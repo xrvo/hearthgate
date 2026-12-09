@@ -1,12 +1,11 @@
-// CR1: the changed-address watch (plan C step 4, R1 in S3-step4-recovery.md).
-// Home's Endpoint is the IP Hearthgate resolved from the VPS name (decision
-// 7), so when the VPS moves, home keeps knocking on the old address. Each
-// probe round the watch resolves the stored name: while the tunnel is up it
-// remembers the address; when gateway:45899 times out and the name now
-// resolves elsewhere, it asks Rewrite to put the new IP into home's wg0.conf,
-// and keeps the change for the Dashboard ("the VPS's address changed from A
-// to B: run docker compose restart wireguard"). Nothing is rewritten while
-// the tunnel is up, and the only name it looks up is the one in the
+// The changed-address watch: home's Endpoint is the IP Hearthgate resolved
+// from the VPS name, so when the VPS moves, home keeps knocking on the old
+// address. Each probe round the watch resolves the stored name: while the
+// tunnel is up it remembers the address; when gateway:45899 times out and the
+// name now resolves elsewhere, it asks Rewrite to put the new IP into home's
+// wg0.conf, and keeps the change for the Dashboard ("the VPS's address changed
+// from A to B: run docker compose restart wireguard"). Nothing is rewritten
+// while the tunnel is up, and the only name it looks up is the one in the
 // validated settings.
 
 package monitor
@@ -62,8 +61,8 @@ type AddressWatchOptions struct {
 	Logf    func(string, ...any) // may be nil
 }
 
-// AddressWatch is the R1 watch. Make one with NewAddressWatch; Run it, or
-// call Step once per probe round.
+// AddressWatch watches for VPS IP changes while the tunnel is down. Make one
+// with NewAddressWatch; Run it, or call Step once per probe round.
 type AddressWatch struct {
 	o AddressWatchOptions
 

@@ -34,12 +34,6 @@ func (l *slotList[T]) at(key int64) *T {
 	return &l.V[i]
 }
 
-// has reports whether a slot exists for key.
-func (l *slotList[T]) has(key int64) bool {
-	i := sort.Search(len(l.K), func(i int) bool { return l.K[i] >= key })
-	return i < len(l.K) && l.K[i] == key
-}
-
 // span returns the slots with keys in [lo, hi).
 func (l *slotList[T]) span(lo, hi int64) []T {
 	a := sort.Search(len(l.K), func(i int) bool { return l.K[i] >= lo })
@@ -120,13 +114,8 @@ type probeSlot struct {
 }
 
 type gatewaySlot struct {
-	N      uint16  `json:"n,omitempty"`
-	Up     uint16  `json:"u,omitempty"`
-	AgeN   uint16  `json:"an,omitempty"`
-	MaxAge float32 `json:"a,omitempty"`  // seconds
-	DN     uint16  `json:"dn,omitempty"` // samples with a counter delta
-	Rx     uint64  `json:"rx,omitempty"`
-	Tx     uint64  `json:"tx,omitempty"`
+	N  uint16 `json:"n,omitempty"`
+	Up uint16 `json:"u,omitempty"`
 }
 
 type edgeSlot struct {

@@ -51,7 +51,7 @@ func TestMapPartialScenarios(t *testing.T) {
 			`mnode edge s-bad status-critical first`, "no connection",
 		},
 	}
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		t.Run(sc.Name, func(t *testing.T) {
 			st := &fake.Store{}
 			sc.Fill(st, now)
@@ -86,7 +86,7 @@ func TestMapPartialScenarios(t *testing.T) {
 func TestMapPartialGreysStaleNumbers(t *testing.T) {
 	now := time.Date(2026, 11, 25, 14, 30, 20, 0, time.UTC)
 	st := &fake.Store{}
-	sc := monitor.MapScenarios()[0]
+	sc := fake.MapScenarios()[0]
 	sc.Fill(st, now)
 	m := monitor.NewMapState(st, monitor.MapInput{Config: sc.Config, Settings: monitor.DefaultSettings(), Now: now.Add(20 * time.Minute)})
 	html := renderMap(t, m)

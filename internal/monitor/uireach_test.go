@@ -20,7 +20,7 @@ func TestUIReachRule(t *testing.T) {
 	}
 }
 
-// CY5: README's nftables commands, which tests/e2e/dind.sh nftables ran.
+// README's nftables commands, which tests/e2e/dind.sh nftables verifies.
 func TestUIReachNftRules(t *testing.T) {
 	want := []string{
 		"nft add table ip hearthgate",
@@ -158,7 +158,7 @@ func TestUIReachWatch(t *testing.T) {
 	if res := w.Last(); !res.Reachable || len(logs) != 2 || !strings.Contains(logs[1], UIReachRule) {
 		t.Fatalf("open: %+v, logs %q", res, logs)
 	}
-	// CY5: and the nftables commands, as one line dind.sh can split.
+	// And the nftables commands, as one line dind.sh can split.
 	if !strings.HasSuffix(logs[1], "; with Docker's nftables firewall backend, instead: "+strings.Join(UIReachNftRules, " && ")) {
 		t.Fatalf("open: no nftables commands at the end of %q", logs[1])
 	}

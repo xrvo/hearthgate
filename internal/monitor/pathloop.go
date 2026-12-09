@@ -1,9 +1,8 @@
-// CM2: Hearthgate's probes on hearthgate-mgmt (plan C steps 3 and 4). The
-// sampler calls PathProber.Read every PathTunnelInterval: it probes
-// gateway:45899, which is the tunnel status and the nudge that brings home to
-// re-handshake after the edge is recreated, and each agent's port every
-// PathAgentInterval. The contract is pathprobe.go and spikes/formats.md
-// ("Probe results").
+// Hearthgate's probes on hearthgate-mgmt. The sampler calls PathProber.Read
+// every PathTunnelInterval: it probes gateway:45899, which is the tunnel
+// status and the nudge that brings home to re-handshake after the edge is
+// recreated, and each agent's port every PathAgentInterval. The contract is
+// pathprobe.go.
 
 package monitor
 
@@ -45,9 +44,9 @@ type PathProberOptions struct {
 	Clock Clock
 }
 
-// PathProber is the GatewayStatus of plan C: it probes the path through home
-// WireGuard the way a hub does. Make one with NewPathProber; it is safe for
-// concurrent use, though the sampler calls Read one at a time.
+// PathProber is the GatewayStatus implementation: it probes the path through
+// home WireGuard the way a hub does. Make one with NewPathProber; it is safe
+// for concurrent use, though the sampler calls Read one at a time.
 type PathProber struct {
 	dialer  Dialer
 	host    string
@@ -166,8 +165,8 @@ func agentPorts(f func() []int) []int {
 }
 
 // Probe probes host:port once: connect within PathConnectTimeout, then wait
-// PathWait for data or a close (formats.md, "Probe results"). On
-// config.EdgeHashPort it keeps up to EdgeAnswerMax bytes of the answer.
+// PathWait for data or a close. On config.EdgeHashPort it keeps up to
+// EdgeAnswerMax bytes of the answer.
 func (p *PathProber) Probe(ctx context.Context, port int) (r PathProbe) {
 	r = PathProbe{Port: port, At: p.clock.Now()}
 	defer func() { r.Took = p.clock.Now().Sub(r.At) }()
@@ -294,7 +293,7 @@ func (g GatewaySample) TunnelUp() bool {
 }
 
 // TunnelWhy says, for the log and the map, why the tunnel isn't up; "" when
-// it is or its state is unknown. CR1 writes the UI's messages.
+// it is or its state is unknown.
 func TunnelWhy(s TunnelStatus) string {
 	switch s {
 	case TunnelDown:

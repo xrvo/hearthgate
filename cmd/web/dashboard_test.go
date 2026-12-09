@@ -44,7 +44,7 @@ type dashHarness struct {
 // newDashHarness is a signed-in harness whose project holds dashTestConfig
 // (as the web UI's own file, so it can be edited) and whose store is filled
 // with the prototype scenario sc and, when series, with history.
-func newDashHarness(t *testing.T, sc monitor.MapScenario, series bool) *dashHarness {
+func newDashHarness(t *testing.T, sc fake.MapScenario, series bool) *dashHarness {
 	t.Helper()
 	h := newHarness(t)
 	d := &dashHarness{harness: h, now: h.clock}
@@ -114,15 +114,15 @@ func fillSeries(st *fake.Store, now time.Time) {
 	st.AddEvent(monitor.Event{At: now.Add(-time.Hour), Kind: monitor.EventCertRenewed, Hostname: "vault.example.com", Expiry: now.Add(90 * 24 * time.Hour)})
 }
 
-func scenarioNamed(t *testing.T, name string) monitor.MapScenario {
+func scenarioNamed(t *testing.T, name string) fake.MapScenario {
 	t.Helper()
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		if sc.Name == name {
 			return sc
 		}
 	}
 	t.Fatalf("no scenario %s", name)
-	return monitor.MapScenario{}
+	return fake.MapScenario{}
 }
 
 func (d *dashHarness) page(path string) string {
@@ -155,7 +155,7 @@ func TestDashboardScenarios(t *testing.T) {
 		"cert-expiring": {"vault.example.com’s certificate needs a look", "certificate not renewing"},
 		"edge-stopped":  {"The edge isn’t working", "Containers stopped"},
 	}
-	for _, sc := range monitor.MapScenarios() {
+	for _, sc := range fake.MapScenarios() {
 		for _, rg := range rangeSpecs {
 			t.Run(sc.Name+"/"+rg.Key, func(t *testing.T) {
 				d := newDashHarness(t, sc, true)

@@ -219,7 +219,7 @@ func TestEventsCertificateNotRenewing(t *testing.T) {
 		t.Errorf("after Resume: events %s", kinds(ev))
 	}
 
-	// ctl check doesn't warn for staging or internal certificates.
+	// Certificate checks don't warn for staging or internal certificates.
 	for _, cfg := range []*config.Config{internalCfg, {TLSCA: config.CALetsEncryptStaging}} {
 		d, st := newDetector()
 		for i := range 3 {

@@ -44,7 +44,7 @@ func TestSettingsSaveLoad(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 || entries[0].Name() != monitor.SettingsName {
-		t.Fatalf("web-data holds %v; want only %s (no temp file)", entries, monitor.SettingsName)
+		t.Fatalf("data dir holds %v; want only %s (no temp file)", entries, monitor.SettingsName)
 	}
 	if fi, _ := os.Stat(filepath.Join(dir, monitor.SettingsName)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v; want 0600", fi.Mode().Perm())
