@@ -35,7 +35,7 @@ func magnitude(v float64, u Unit) string {
 		return short(v/3600) + " h"
 	case UnitBytes:
 		if v < 1000 {
-			return grouped(v, 0) + " B"
+			return grouped(v) + " B"
 		}
 		units := []string{"kB", "MB", "GB", "TB", "PB"}
 		i := 0
@@ -50,12 +50,7 @@ func magnitude(v float64, u Unit) string {
 	case UnitLoad:
 		return strconv.FormatFloat(v, 'f', 2, 64)
 	}
-	// UnitCount: whole numbers are grouped; a fraction (a rate, an average)
-	// keeps one decimal below 10.
-	if v < 10 && v != math.Trunc(v) {
-		return trimmed(v, 1)
-	}
-	return grouped(v, 0)
+	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
 // short writes v with one decimal below 10 and none from there: "4.2", "42".
@@ -63,7 +58,7 @@ func short(v float64) string {
 	if math.Round(v*10)/10 < 10 {
 		return trimmed(v, 1)
 	}
-	return grouped(v, 0)
+	return grouped(v)
 }
 
 // trimmed writes v with up to prec decimals, dropping trailing zeros.
@@ -78,19 +73,15 @@ func trimmed(v float64, prec int) string {
 	return s
 }
 
-// grouped writes v rounded to prec decimals with thousands separators.
-func grouped(v float64, prec int) string {
-	s := strconv.FormatFloat(v, 'f', prec, 64)
-	whole, frac, _ := strings.Cut(s, ".")
+// grouped writes v rounded to a whole number with thousands separators.
+func grouped(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 0, 64)
 	var b strings.Builder
-	for i, c := range whole {
-		if i > 0 && (len(whole)-i)%3 == 0 {
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
 			b.WriteByte(',')
 		}
 		b.WriteRune(c)
-	}
-	if frac != "" {
-		b.WriteString("." + frac)
 	}
 	return b.String()
 }
