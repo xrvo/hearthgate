@@ -749,35 +749,42 @@ func (s *server) appJS(w http.ResponseWriter, r *http.Request) {
 	w.Write(s.js)
 }
 
-// CM2 / SR8: the UI sits on hearthgate-mgmt to probe the tunnel, so apps there
-// could reach its port directly (including over IPv6 link-local or via Linux's
-// weak host model targeting the UI's LAN IP). refuseMgmt closes, with a reset
-// and before TLS or HTTP, every connection whose local or remote address
-// cannot be parsed or belongs to mgmt, DMZ (remote), link-local, or any
-// address/zone on an interface carrying a config.MgmtSubnet address; LAN and
-// loopback clients pass.
+// CM2 / SR8 / CY9: the UI sits on hearthgate-mgmt to probe the tunnel, so apps
+// there could reach its port directly (including over IPv6 link-local).
+// refuseMgmt closes, with a reset and before TLS or HTTP, every connection
+// whose peer address cannot be parsed or is in mgmt, DMZ, link-local, a prefix
+// of an interface carrying a config.MgmtSubnet address, or carries such an
+// interface's zone; LAN and loopback peers pass.
+//
+// CY9: the decision is by the peer only, whichever local address the
+// connection reached. SR8 also refused any connection arriving on the mgmt
+// address, but Docker Desktop forwards the published port to the mgmt address
+// at random per container start (CY8), which reset every LAN client for the
+// container's lifetime. On Linux a peer outside mgmt and DMZ can't reach the
+// mgmt address anyway: Docker isolates its bridge networks from each other and
+// drops direct routing to container addresses (tests/e2e case 80).
 func refuseMgmt(ln net.Listener) net.Listener {
 	mgmt := netip.MustParsePrefix(config.MgmtSubnet)
 	dmz := netip.MustParsePrefix(config.DMZSubnet)
-	addrs, zones := discoverMgmtInterfaces(mgmt)
+	prefixes, zones := discoverMgmtInterfaces(mgmt)
 	return mgmtRefusingListener{
-		Listener:  ln,
-		mgmt:      mgmt,
-		dmz:       dmz,
-		mgmtAddrs: addrs,
-		mgmtZones: zones,
+		Listener:     ln,
+		mgmt:         mgmt,
+		dmz:          dmz,
+		mgmtPrefixes: prefixes,
+		mgmtZones:    zones,
 	}
 }
 
 type mgmtRefusingListener struct {
 	net.Listener
-	mgmt      netip.Prefix
-	dmz       netip.Prefix
-	mgmtAddrs map[netip.Addr]struct{}
-	mgmtZones map[string]struct{}
+	mgmt         netip.Prefix
+	dmz          netip.Prefix
+	mgmtPrefixes []netip.Prefix // every network on an interface holding a mgmt address
+	mgmtZones    map[string]struct{}
 }
 
-// Accept returns the next connection that didn't arrive on or from a refused network.
+// Accept returns the next connection that didn't come from a refused network.
 func (l mgmtRefusingListener) Accept() (net.Conn, error) {
 	for {
 		c, err := l.Listener.Accept()
@@ -794,38 +801,20 @@ func (l mgmtRefusingListener) Accept() (net.Conn, error) {
 	}
 }
 
-// refuse reports whether c must be rejected based on its local or remote
-// address. Unparseable addresses fail closed.
+// refuse reports whether c must be rejected, by its peer address alone (CY9).
+// An unparseable peer fails closed.
 func (l mgmtRefusingListener) refuse(c net.Conn) bool {
-	return l.refuseLocal(c.LocalAddr()) || l.refuseRemote(c.RemoteAddr())
-}
-
-func (l mgmtRefusingListener) refuseLocal(a net.Addr) bool {
-	ip, zone, ok := parseConnAddr(a)
-	if !ok {
-		return true
-	}
-	if l.mgmt.Contains(ip) || ip.IsLinkLocalUnicast() {
-		return true
-	}
-	if _, ok := l.mgmtAddrs[ip]; ok {
-		return true
-	}
-	if zone != "" {
-		if _, ok := l.mgmtZones[zone]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func (l mgmtRefusingListener) refuseRemote(a net.Addr) bool {
-	ip, zone, ok := parseConnAddr(a)
+	ip, zone, ok := parseConnAddr(c.RemoteAddr())
 	if !ok {
 		return true
 	}
 	if l.mgmt.Contains(ip) || l.dmz.Contains(ip) || ip.IsLinkLocalUnicast() {
 		return true
+	}
+	for _, p := range l.mgmtPrefixes {
+		if p.Contains(ip) {
+			return true
+		}
 	}
 	if zone != "" {
 		if _, ok := l.mgmtZones[zone]; ok {
@@ -859,32 +848,27 @@ func parseConnAddr(a net.Addr) (netip.Addr, string, bool) {
 	}
 }
 
-func discoverMgmtInterfaces(mgmt netip.Prefix) (map[netip.Addr]struct{}, map[string]struct{}) {
+// discoverMgmtInterfaces returns the networks (prefixes) and zones of every
+// interface holding a mgmt address, so a peer on that interface's other
+// networks (an IPv6 ULA, say) is refused like a mgmt peer.
+func discoverMgmtInterfaces(mgmt netip.Prefix) ([]netip.Prefix, map[string]struct{}) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, nil
 	}
-	var addrs map[netip.Addr]struct{}
+	var prefixes []netip.Prefix
 	var zones map[string]struct{}
 	for _, ifc := range ifaces {
 		rawAddrs, err := ifc.Addrs()
 		if err != nil {
 			continue
 		}
-		var parsed []netip.Addr
+		var parsed []netip.Prefix
 		hasMgmt := false
 		for _, ra := range rawAddrs {
-			var ip net.IP
-			switch v := ra.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if addr, ok := netip.AddrFromSlice(ip); ok {
-				addr = addr.Unmap()
-				parsed = append(parsed, addr)
-				if mgmt.Contains(addr) {
+			if p, ok := ifacePrefix(ra); ok {
+				parsed = append(parsed, p)
+				if mgmt.Contains(p.Addr()) {
 					hasMgmt = true
 				}
 			}
@@ -892,8 +876,7 @@ func discoverMgmtInterfaces(mgmt netip.Prefix) (map[netip.Addr]struct{}, map[str
 		if !hasMgmt {
 			continue
 		}
-		if addrs == nil {
-			addrs = map[netip.Addr]struct{}{}
+		if zones == nil {
 			zones = map[string]struct{}{}
 		}
 		if ifc.Name != "" {
@@ -902,9 +885,39 @@ func discoverMgmtInterfaces(mgmt netip.Prefix) (map[netip.Addr]struct{}, map[str
 		if ifc.Index > 0 {
 			zones[strconv.Itoa(ifc.Index)] = struct{}{}
 		}
-		for _, addr := range parsed {
-			addrs[addr] = struct{}{}
-		}
+		prefixes = append(prefixes, parsed...)
 	}
-	return addrs, zones
+	return prefixes, zones
+}
+
+// ifacePrefix turns an interface address into its masked network; an address
+// without a mask stands for itself.
+func ifacePrefix(a net.Addr) (netip.Prefix, bool) {
+	switch v := a.(type) {
+	case *net.IPNet:
+		addr, ok := netip.AddrFromSlice(v.IP)
+		if !ok {
+			return netip.Prefix{}, false
+		}
+		ones, bits := v.Mask.Size()
+		if bits == 0 {
+			return netip.Prefix{}, false
+		}
+		if addr.Is4In6() && bits == 128 {
+			ones -= 96
+		}
+		addr = addr.Unmap()
+		if ones < 0 || ones > addr.BitLen() {
+			return netip.Prefix{}, false
+		}
+		return netip.PrefixFrom(addr, ones).Masked(), true
+	case *net.IPAddr:
+		addr, ok := netip.AddrFromSlice(v.IP)
+		if !ok {
+			return netip.Prefix{}, false
+		}
+		addr = addr.Unmap()
+		return netip.PrefixFrom(addr, addr.BitLen()), true
+	}
+	return netip.Prefix{}, false
 }

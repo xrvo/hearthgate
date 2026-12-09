@@ -11,8 +11,12 @@
 #   nginx's network namespace (its address, 10.211.0.3) and from an agent-like
 #   container on hearthgate-edge, routing home's networks through edge
 #   WireGuard opens nothing but nginx's two ports.
-# - The UI resets a connection that arrives on its mgmt address; on its lan
-#   address it serves the sign-in page.
+# - The UI resets a connection from mgmt (a container, or the host by its mgmt
+#   bridge address) and serves the sign-in page from hearthgate-lan. It decides
+#   by the peer only (CY9), so on Linux a mgmt or dmz container must not reach
+#   it at its lan address either: Docker keeps its networks apart. Docker
+#   Desktop routes between them (CY8, README), so that check is skipped there.
+#   Hearthgate's interfaces are pinned: eth0 on lan, eth1 on mgmt.
 # - The Edge page's checks run ProbeHome against the real edge: 443 and 80
 #   answer, 22, 53, 2019, 45899 and the agent's port stay closed.
 #
@@ -140,14 +144,36 @@ else
 	docker exec e2e-probe-nginx sh -c 'ip route del 10.210.0.0/30; ip route del 10.210.1.0/24; ip route del 10.210.2.0/24' >/dev/null 2>&1 || true
 	if ce2_fetch_ok app.e2e.test 30; then pass "after the probes app.e2e.test still answers"; else fail "after the probes app.e2e.test still answers"; fi
 
-	echo "-- the UI on its mgmt address"
+	echo "-- the UI from mgmt and dmz"
+	# CY9: interface_name in docker-compose.yml, read inside Hearthgate's namespace.
+	ifs=$(docker run --rm --network "container:$hg" "$ALPINE" ip -o -4 addr show 2>&1 || true)
+	if grep -qE "^[0-9]+: eth0 +inet $HG_LAN/" <<<"$ifs" && grep -qE "^[0-9]+: eth1 +inet $HG_MGMT/" <<<"$ifs"; then
+		pass "Hearthgate's eth0 is on hearthgate-lan ($HG_LAN) and eth1 on hearthgate-mgmt ($HG_MGMT)"
+	else
+		fail "Hearthgate's eth0 is on hearthgate-lan ($HG_LAN) and eth1 on hearthgate-mgmt ($HG_MGMT): $(awk '{print $2, $4}' <<<"$ifs" | tr '\n' ' ')"
+	fi
 	lan_out=$(docker run --rm --network hearthgate-lan "$ALPINE" wget -q -T 5 --no-check-certificate -O- "https://$HG_LAN:8484/login" 2>&1 || true)
 	says "control: from hearthgate-lan, https://$HG_LAN:8484 serves the sign-in page" "<title>Sign in" "$lan_out"
+	# reset_from <description> <output of a wget to the UI>: reset before TLS, no page.
+	reset_from() {
+		if grep -q 'reset by peer' <<<"$2" && ! grep -q '<title>' <<<"$2"; then pass "$1"; else fail "$1 (refuseMgmt, cmd/web/server.go): $(tr '\n' ' ' <<<"$2" | cut -c1-200)"; fi
+	}
 	mgmt_out=$(docker exec e2e-probe-mgmt wget -q -T 5 --no-check-certificate -O- "https://$HG_MGMT:8484/login" 2>&1 || true)
-	if grep -q 'reset by peer' <<<"$mgmt_out" && ! grep -q '<title>' <<<"$mgmt_out"; then
-		pass "from hearthgate-mgmt, a connection to $HG_MGMT:8484 is reset before TLS"
+	reset_from "from hearthgate-mgmt, a connection to $HG_MGMT:8484 is reset before TLS" "$mgmt_out"
+	host_src=$(docker run --rm --network host "$ALPINE" ip route get "$HG_MGMT" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+	host_out=$(docker run --rm --network host "$ALPINE" wget -q -T 5 --no-check-certificate -O- "https://$HG_MGMT:8484/login" 2>&1 || true)
+	reset_from "from the engine's host (source ${host_src:-unknown}, the mgmt bridge), a connection to $HG_MGMT:8484 is reset before TLS" "$host_out"
+	if docker info -f '{{.OperatingSystem}}' 2>/dev/null | grep -q 'Docker Desktop'; then
+		skip "mgmt and dmz containers can't reach the UI at its lan address $HG_LAN:8484 (Docker Desktop routes between its networks: README)"
 	else
-		fail "from hearthgate-mgmt, a connection to $HG_MGMT:8484 is reset before TLS (refuseMgmt, cmd/web/server.go): $(tr '\n' ' ' <<<"$mgmt_out" | cut -c1-200)"
+		for p in e2e-probe-mgmt e2e-probe-dmz; do
+			out=$(docker exec "$p" wget -q -T 5 --no-check-certificate -O- "https://$HG_LAN:8484/login" 2>&1) && rc=0 || rc=$?
+			if [ "$rc" != 0 ] && ! grep -q '<title>' <<<"$out"; then
+				pass "from ${p#e2e-probe-}, a TLS request to Hearthgate's lan address $HG_LAN:8484 fails ($(tr '\n' ' ' <<<"$out" | cut -c1-60))"
+			else
+				fail "from ${p#e2e-probe-}, a TLS request to Hearthgate's lan address $HG_LAN:8484 fails: it ANSWERED. Docker routes between its networks here, and refuseMgmt (peer only, CY9) can't see the peer is on ${p#e2e-probe-}"
+			fi
+		done
 	fi
 	docker rm -f $PROBES >/dev/null 2>&1 || true
 
