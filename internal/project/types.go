@@ -1,23 +1,23 @@
 // Package project holds what the web UI runs: setup and apply, the checks,
-// and the edge operations (plan B step 1, tickets R1–R3; plan C).
+// and the edge operations.
 //
-// This file is the contract those tickets and their consumers build against
-// (ticket C0). Operations report progress by calling a Progress with Events;
-// checks report Findings. The web UI shows them on its progress strip (P1) and the sampler stores them (M5).
+// Operations report progress by calling a Progress with Events; checks report
+// Findings. The web UI shows them on its progress strip and the sampler stores
+// them.
 package project
 
 import "time"
 
 // Hop is a link on the path from a visitor to a home app. The dashboard's map
-// (B11) draws one node per hop, and a failing check names the hop it failed
-// at, so the map can mark the first broken one.
+// draws one node per hop, and a failing check names the hop it failed at, so
+// the map can mark the first broken one.
 //
 // The zero value, HopNone, is a finding that is not about the path: the
 // configuration, or a preflight of the VPS.
 type Hop string
 
-// The hops, in path order from the visitor. Produced by R2's checks and M5's
-// probe; consumed by M2 (events), V2 (MapState) and the pages.
+// The hops, in path order from the visitor. Produced by the checks and the
+// path probe; consumed by the monitor and the pages.
 const (
 	HopNone        Hop = ""
 	HopDNS         Hop = "dns"         // the hostname resolves to the edge
@@ -45,12 +45,11 @@ const (
 	StatusSkip Status = "skip" // could not be checked, and why is in Message
 )
 
-// Finding is the result of one check, as one line of the checks shows it.
+// Finding is the result of one check.
 //
-// Produced by R2 (check, status, deploy's preflight), and by M5 for the
-// probe's failing hop. Consumed by P1 (progress strip, Review),
-// P4 (Edge page checks), P5 (the hostname page's hop checklist), V2 (the map
-// names the first broken hop with Hints[0]) and M2 (events carry the hop).
+// Produced by the checks, preflight, and the path probe; consumed by the web
+// UI (progress strip, Edge page checks, hostname hop checklist, dashboard map)
+// and monitor events.
 //
 // A Finding is a plain value; copy it freely. Message, Detail and Hints may
 // hold text that came from the edge or from ssh, so consumers show them only
@@ -90,16 +89,16 @@ const (
 	EventLog EventKind = "log"
 )
 
-// Event is one progress report from an operation in this package: init,
-// apply, push, deploy, check, the edge operations (R1–R3).
+// Event is one progress report from an operation in this package: setup,
+// apply, edge send, checks, and edge control operations.
 //
-// Consumed by P1's runner, which turns it into
-// the progress strip (steps across the top, log lines "on demand" below).
+// Consumed by the web UI's runner, which turns it into the progress strip
+// (steps across the top, log lines below).
 type Event struct {
 	Kind EventKind
 	// Step is a short, stable identifier for the step this event belongs to,
 	// such as "dns", "push" or "wait-tunnel", set on every event once the
-	// first EventStep has been sent. P1 keys the strip on it; it is never
+	// first EventStep has been sent. The UI keys the strip on it; it is never
 	// shown.
 	Step string
 	// Title is the step's label for people, set on EventStep only: shown
@@ -131,11 +130,10 @@ func (p Progress) Emit(e Event) {
 
 // MaxHandshakeAge is the oldest a WireGuard handshake can be while the tunnel
 // counts as up: WireGuard renews every two minutes while the 25 second
-// keepalive flows. M2, M3, V2 and M6 judge the tunnel hop by it.
+// keepalive flows.
 const MaxHandshakeAge = 3 * time.Minute
 
 // CertificateRenewalWarning is how close to expiry a trusted certificate must
-// be for the checks to fail it as "not renewed" (14 days). R2 uses it in
-// place of the literal in check.go; M2 raises "certificate not renewing" at
-// the same point (B7).
+// be for the checks to fail it as "not renewed" (14 days), and for the monitor
+// to raise "certificate not renewing".
 const CertificateRenewalWarning = 14 * 24 * time.Hour

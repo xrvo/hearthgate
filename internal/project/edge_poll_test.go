@@ -136,7 +136,7 @@ func TestEdgePollScript(t *testing.T) {
 			t.Errorf("script lacks %q", want)
 		}
 	}
-	// ctl's query is unchanged: no poll sections.
+	// EdgeStateScript is unchanged: no poll sections.
 	if strings.Contains(base, "::containers") || !strings.HasSuffix(base, "2>/dev/null\nexit 0") {
 		t.Errorf("state script changed:\n%s", base)
 	}

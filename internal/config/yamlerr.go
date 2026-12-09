@@ -11,9 +11,9 @@ import (
 )
 
 // settings are the keys hearthgate.yml accepts at any level, used to suggest
-// a correction for a misspelled one: the S3 settings (ParseSettings), then
-// the keys only the old Config still reads, until CB7 switches to Settings.
-// The removed sections (networks, tunnel, monitoring) are never suggested.
+// a correction for a misspelled one: the current settings (ParseSettings)
+// and the keys Config still reads. The removed sections (networks, tunnel,
+// monitoring) are never suggested.
 var settings = []string{
 	"edge", "address", "wireguard_port", "ssh", "host", "port", "user", "dir",
 	"publish", "agents", "target", "tls", "ca", "email",

@@ -3,7 +3,6 @@ package render
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"testing"
 )
 
@@ -33,9 +32,9 @@ func TestS3Contract(t *testing.T) {
 			t.Errorf("%s: %d has no command", path, a)
 		}
 	}
-	// CB7: every renderer is built, and refuses an empty Input.
+	// Every renderer refuses an empty Input.
 	for _, f := range []func(Input) (Files, error){RenderHomeTunnel, RenderCaddy, RenderEdgeTunnel, RenderEdgeCompose, RenderAll} {
-		if files, err := f(Input{}); err == nil || errors.Is(err, ErrNotImplemented) || files != nil {
+		if files, err := f(Input{}); err == nil || files != nil {
 			t.Fatalf("a renderer given no input returned %v, %v", files.Paths(), err)
 		}
 	}

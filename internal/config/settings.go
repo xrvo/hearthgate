@@ -1,10 +1,4 @@
-// CC1: the stored settings of design S3 (plan C), /data/hearthgate.yml, and
-// the fixed networks and ports that replace the old networks.* and
-// tunnel.subnet settings. The prose spec is spikes/formats.md in the plan
-// folder; this file is the same spec in Go.
-//
-// Nothing reads Settings yet: CB7 switches rendering from Config to Settings,
-// and CB2 removes what Config keeps of networks.*, PUID/PGID and the ports.
+// Stored settings (/data/hearthgate.yml) and the fixed networks and ports.
 
 package config
 
@@ -40,8 +34,6 @@ const (
 	MgmtRange    = "10.210.2.128/25"
 	MgmtHomeIP   = "10.210.2.2" // home WireGuard, network alias GatewayAlias
 	GatewayAlias = "gateway"    // hubs and Hearthgate's probes dial gateway:<port>
-
-	LANNetwork = "hearthgate-lan" // the UI's own network; sorts before MgmtNetwork
 
 	EdgeNetwork     = "hearthgate-edge"
 	EdgeSubnet      = "10.211.0.0/24"
@@ -84,7 +76,6 @@ const (
 	MaxAgents       = AgentPortLast - AgentPortFirst + 1 // 99
 	MaxHostnameLen  = 253
 	MaxAddressLen   = 253
-	MaxContainerLen = 63 // reContainer
 	MaxAgentNameLen = 32 // reAgentName
 	MaxSSHUserLen   = 32 // reSSHUser
 	MaxSSHDirLen    = 128

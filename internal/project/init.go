@@ -9,9 +9,8 @@ import (
 )
 
 // ErrInitialized means the project already has its keys, so Setup would
-// replace them. Changing the configuration is Apply's job, and replacing the
-// keys is a rotation.
-var ErrInitialized = errors.New("the project is already set up: generated/state.json exists")
+// replace them.
+var ErrInitialized = errors.New("the project is already set up: state.json exists")
 
 // Setup sets up the project (CB7): with the project lock held, it
 // generates the tunnel keys, resolves the VPS address and renders the seven

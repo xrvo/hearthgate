@@ -27,9 +27,9 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// The connection's timing, as the OpenSSH options it replaces:
-// ConnectTimeout=15 (here over the handshake too), ControlPersist=20m,
-// ServerAliveInterval=5 and ServerAliveCountMax=2.
+// Connection timing: ConnectTimeout covers dial and SSH handshake,
+// IdleTimeout closes an unused shared connection, and KeepaliveInterval /
+// KeepaliveMisses detect a silent peer.
 const (
 	ConnectTimeout    = 15 * time.Second
 	IdleTimeout       = 20 * time.Minute

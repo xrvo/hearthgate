@@ -1,8 +1,7 @@
 // Package config loads and validates hearthgate.yml.
 //
-// Every value that ends up in a generated proxy config, firewall script or
-// remote shell command is validated here against a strict pattern, so the
-// renderers can treat a *Config as safe to interpolate.
+// Every value that ends up in a rendered file or remote shell command is
+// validated here against a strict pattern.
 package config
 
 import (
@@ -18,10 +17,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
-
-// legacyAgentsSubnet is the old edge compose file's hearthgate-agents network,
-// until CB7 renders the S3 edge (EdgeNetwork, EdgeSubnet).
-const legacyAgentsSubnet = "10.210.3.0/24"
 
 // Defaults for optional settings.
 const (
@@ -73,20 +68,6 @@ type Config struct {
 
 	TLSCA    string
 	TLSEmail string
-
-	// The networks are fixed (plan C decision 8): these are the constants in
-	// settings.go, not settings.
-	TunnelSubnet netip.Prefix
-	EdgeIP       netip.Addr // edge end of the tunnel
-	HomeIP       netip.Addr // home end of the tunnel
-
-	DMZSubnet    netip.Prefix
-	DMZIP        netip.Addr   // gateway address on hearthgate-dmz
-	DMZRange     netip.Prefix // where Docker picks addresses for other containers on hearthgate-dmz
-	MgmtSubnet   netip.Prefix
-	MgmtIP       netip.Addr   // gateway address on hearthgate-mgmt
-	MgmtRange    netip.Prefix // where Docker picks addresses for other containers on hearthgate-mgmt
-	AgentsSubnet netip.Prefix
 }
 
 // Endpoint is the WireGuard endpoint the home gateway dials.
@@ -296,16 +277,6 @@ func Parse(data []byte) (*Config, error) {
 		return nil, errors.Join(errs...)
 	}
 
-	c.TunnelSubnet = netip.MustParsePrefix(TunnelSubnet)
-	c.EdgeIP = netip.MustParseAddr(TunnelEdgeIP)
-	c.HomeIP = netip.MustParseAddr(TunnelHomeIP)
-	c.DMZSubnet = netip.MustParsePrefix(DMZSubnet)
-	c.DMZIP = netip.MustParseAddr(DMZHomeIP)
-	c.DMZRange = netip.MustParsePrefix(DMZRange)
-	c.MgmtSubnet = netip.MustParsePrefix(MgmtSubnet)
-	c.MgmtIP = netip.MustParseAddr(MgmtHomeIP)
-	c.MgmtRange = netip.MustParsePrefix(MgmtRange)
-	c.AgentsSubnet = netip.MustParsePrefix(legacyAgentsSubnet)
 	return c, nil
 }
 

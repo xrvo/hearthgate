@@ -18,21 +18,20 @@ import (
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
-// The steps Init and Apply report, as Event.Step.
+// The steps Setup and ApplyPlan report, as Event.Step.
 const (
 	StepKeys   = "keys"   // generate new tunnel keys
 	StepRender = "render" // render both stacks from hearthgate.yml
-	StepSave   = "save"   // save the keys to generated/state.json
-	StepWrite  = "write"  // write the generated files that changed
+	StepSave   = "save"   // save the keys to state.json
+	StepWrite  = "write"  // write the rendered home files that changed
 )
 
-// Change is one generated file that differs from what is on disk.
+// Change is one rendered file that differs from what is in place.
 type Change struct {
 	// Path is the file's path in the project, with forward slashes, as
-	// render.Files names it ("generated/edge/proxy/nginx.conf").
+	// render.Files names it ("edge/nginx/nginx.conf").
 	Path string
-	// Action is what the change needs before it takes effect (CC1's table).
-	// Set by Compare only (CB7); the generated/ pipeline leaves it zero.
+	// Action is what the change needs before it takes effect.
 	Action render.Action
 	// Lines is a line diff from diff.Lines ("+ added", "- removed", "  same"),
 	// made after diff.Redact, so it holds no keys and is safe to show.
@@ -69,11 +68,9 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-// CB7: the S3 pipeline. Prepare resolves the VPS address and renders the
-// seven files; Compare and ApplyPlan write the home ones into the volumes
-// through Volumes.WriteHome. The edge files are never written at home: they
-// go over SSH or in BundleEdge. The generated/ pipeline above stays until
-// CB8 moves the web UI here.
+// Prepare resolves the VPS address and renders the seven files; Compare and
+// ApplyPlan write the home ones into the volumes through Volumes.WriteHome.
+// The edge files are never written at home: they go over SSH or in BundleEdge.
 
 // Commands are the commands the change needs, as render.Action gives them.
 func (c Change) Commands() []string { return c.Action.Commands() }

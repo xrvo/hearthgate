@@ -181,7 +181,7 @@ const edgeNginxKept = ".nginx.conf.old"
 const markRestored = "hearthgate:restored"
 
 // markAction starts the line SendEdge's script prints before each command
-// of an action (actionMarker), so a failure is told by its command.
+// of an action (actionMarkerWith), so a failure is told by its command.
 const markAction = "hearthgate:action "
 
 // SendEdge installs or updates the edge: it asks the edge for the checksums
@@ -315,12 +315,8 @@ func edgeMarkers(nonce string) (copied, restored, actionPrefix string) {
 	return p + "copied", p + "restored", p + "action "
 }
 
-// actionMarker is the line EdgeSendScript prints before the i-th command of
-// a.
-func actionMarker(a render.Action, i int) string {
-	return actionMarkerWith(markAction, a, i)
-}
-
+// actionMarkerWith formats the line EdgeSendScript prints before the i-th
+// command of a.
 func actionMarkerWith(prefix string, a render.Action, i int) string {
 	return fmt.Sprintf("%s%d.%d", prefix, int(a), i)
 }
@@ -358,7 +354,7 @@ func edgeSendDir(dir string) (string, error) {
 // EdgeSendScript is the script SendEdge runs, with the archive of sent on
 // its standard input. dir must pass edgeSendDir and each of sent be one of
 // EdgeFilePaths; otherwise no script is made. Each command of actions is
-// announced by its actionMarker line. When nginx.conf is sent to be tested
+// announced by its action marker line. When nginx.conf is sent to be tested
 // (ActionEdgeNginxReload), the edge's old one is kept aside first: a refused
 // `nginx -t` puts it back, prints markRestored and fails; a passing one
 // removes it. Every path in the script is a constant.

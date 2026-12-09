@@ -35,8 +35,8 @@ func TestClassify(t *testing.T) {
 		{"validating docker-compose.yml: services.proxy.depends_on.tunnel Additional property restart is not allowed", problemOldCompose},
 		{"Error response from daemon: driver failed programming external connectivity on endpoint x: Bind for 0.0.0.0:443 failed: port is already allocated", problemPortInUse},
 		{"Error response from daemon: failed to listen on TCP socket: listen tcp4 0.0.0.0:80: bind: address already in use", problemPortInUse},
-		{"failed to create network hearthgate-agents: Error response from daemon: invalid pool request: Pool overlaps with other one on this address space", problemSubnetOverlap},
-		{"error while removing network: network hearthgate-agents id 1f2 has active endpoints", problemNetworkBusy},
+		{"failed to create network hearthgate-edge: Error response from daemon: invalid pool request: Pool overlaps with other one on this address space", problemSubnetOverlap},
+		{"error while removing network: network hearthgate-edge id 1f2 has active endpoints", problemNetworkBusy},
 		// A remote command's output is never taken for a connection problem.
 		{"Permission denied (publickey).", problemUnknown},
 		{"Host key verification failed.", problemUnknown},
@@ -204,8 +204,8 @@ func TestExplainOtherProblems(t *testing.T) {
 		problemUnhealthy:      {"wireguard container did not come up", "WireGuard"},
 		problemNotInstalled:   {"not installed on vps.example yet"},
 		problemOldCompose:     {"too old", "2.17"},
-		problemSubnetOverlap:  {"overlapping address range"},
-		problemNetworkBusy:    {"still attached"},
+		problemSubnetOverlap:  {"hearthgate-edge", "overlapping address range"},
+		problemNetworkBusy:    {"still attached", "docker network inspect hearthgate-edge"},
 	}
 	for p, wants := range cases {
 		wantAll(t, c.explain(p, ""), wants...)

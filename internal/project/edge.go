@@ -108,7 +108,7 @@ type EdgeState struct {
 
 // HandshakeAge is how long ago home last completed a handshake with the
 // edge, as the edge sees it: ParseHandshakeAge of HandshakeRaw. Its error
-// quotes the edge's answer with %q, escaped, as ctl has always shown it.
+// quotes the edge's answer with %q, escaped.
 func (s *EdgeState) HandshakeAge() (time.Duration, error) {
 	return ParseHandshakeAge(s.HandshakeRaw)
 }

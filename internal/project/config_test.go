@@ -17,8 +17,7 @@ agents:
   beszel: beszel-agent:45876
 `
 
-// applyTestProject is a project directory holding applyTestConfig, with the edge images
-// set as the home compose file sets them for ctl.
+// applyTestProject is a project directory holding applyTestConfig, with the edge images set.
 func applyTestProject(t *testing.T) (*Project, *config.Config) {
 	t.Helper()
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")

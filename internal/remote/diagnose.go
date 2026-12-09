@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/xrvo/hearthgate/internal/config"
 )
 
 // maxLineBytes caps what lineWriter buffers without seeing a newline, so a
@@ -338,7 +340,7 @@ func (c *Client) explain(p problem, output string) string {
 		line("  - stop or move that program, then run this command again")
 
 	case problemSubnetOverlap:
-		line("Docker on %s could not create the hearthgate-agents network: another Docker network", c.host())
+		line("Docker on %s could not create the %s network: another Docker network", c.host(), config.EdgeNetwork)
 		line("there already uses an overlapping address range.")
 		line("Hearthgate's subnets are fixed, so the other network has to move or go.")
 		line("What to try, on the VPS:")
@@ -347,7 +349,7 @@ func (c *Client) explain(p problem, output string) string {
 	case problemNetworkBusy:
 		line("Docker on %s could not replace a network, because containers are still attached to it.", c.host())
 		line("What to try, on the VPS:")
-		line("  - see what is attached: docker network inspect hearthgate-agents")
+		line("  - see what is attached: docker network inspect %s", config.EdgeNetwork)
 		line("  - stop those containers, run this command again, then start them")
 
 	default:

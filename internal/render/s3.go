@@ -1,14 +1,11 @@
-// CC1: the rendered files of design S3 (plan C). The prose spec is
-// spikes/formats.md ("Rendered files") in the plan folder.
-//
-// CB3, CB4, CB5 and CB7 fill the renderers in; CM1 adds the agents.
+// Rendered files of design S3: home (WireGuard, iptables rules, Caddy) and
+// edge (compose, WireGuard, iptables rules, nginx).
 
 package render
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -17,9 +14,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/state"
 )
-
-// ErrNotImplemented is what the S3 renderers return until their ticket lands.
-var ErrNotImplemented = errors.New("render: not implemented yet")
 
 // Keys of the S3 Files. A home key minus HomePrefix is its path under /out
 // (project.OutWireGuardDir, project.OutCaddyDir); an edge key minus
@@ -40,9 +34,8 @@ const (
 
 // Paths as the consuming containers see them.
 const (
-	HomeRulesInContainer   = "/config/wg_confs/home-noflush.rules" // home wg0.conf's PostUp loads it
-	EdgeRulesInContainer   = "/config/wg_confs/edge-noflush.rules" // edge wg0.conf's PostUp loads it
-	CaddyConfigInContainer = "/etc/hearthgate/caddy.json"          // caddy run --config … --watch
+	HomeRulesInContainer = "/config/wg_confs/home-noflush.rules" // home wg0.conf's PostUp loads it
+	EdgeRulesInContainer = "/config/wg_confs/edge-noflush.rules" // edge wg0.conf's PostUp loads it
 )
 
 // Modes. Home files are read by root with no capabilities through group 0.
