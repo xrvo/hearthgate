@@ -12,11 +12,11 @@
 // Caddy (which waits on Hearthgate's health) can start; it never rewrites a
 // file that is there (plan C decision 6).
 //
-//	web                  serve the UI
-//	web health           the healthcheck: exit 0 once caddy.json exists and
-//	                     the UI answers on 127.0.0.1:8484
-//	web reset-password   forget the password and print a fresh setup code
-//	                     (docker compose exec hearthgate hearthgate reset-password)
+//	hearthgate                  serve the UI
+//	hearthgate health           the healthcheck: exit 0 once caddy.json exists and
+//	                            the UI answers on 127.0.0.1:8484
+//	hearthgate reset-password   forget the password and print a fresh setup code
+//	                            (docker compose exec hearthgate hearthgate reset-password)
 package main
 
 import (
@@ -40,9 +40,9 @@ import (
 
 var version = "dev"
 
-// Where things are inside the hearthgate container (plan C decision 4;
-// spikes/formats.md): the project's files and plan B's web data share the
-// hearthgate volume, /data, each under its own names.
+// Where things are inside the hearthgate container: the project's settings,
+// keys and UI state share Hearthgate's data volume, /data, each under its
+// own name.
 const (
 	projectDir = project.DataDir
 	stateDir   = project.DataDir
@@ -57,11 +57,10 @@ type Startup struct {
 	// Context ends when the process starts shutting down (SIGTERM). Background
 	// work and long-lived responses (/live) stop when it does.
 	Context context.Context
-	// Dir is the project's data directory (/data): hearthgate.yml,
-	// state.json and, until CB7, generated/.
+	// Dir is Hearthgate's data directory (/data): hearthgate.yml and state.json.
 	Dir string
-	// CB8: Out holds the home volumes (wireguard/, caddy/) Apply writes
-	// into; empty means project.OutDir.
+	// Out holds the home volumes (wireguard/, caddy/) Apply writes into;
+	// empty means project.OutDir.
 	Out string
 	// State is the same volume, opened as a root so no name escapes it.
 	// The password hash lives in it as filePassword.
@@ -95,9 +94,8 @@ type UI interface {
 // Until then the process serves a page that says the UI is missing.
 var newUI func(Startup) (UI, error)
 
-// usage is printed when web gets arguments it doesn't know: an old compose
-// file's ctl service (`web apply`, from before ctl was removed) must not start
-// the UI.
+// usage is printed when hearthgate gets unknown arguments, so a mistyped
+// command never starts the UI by accident.
 const usage = `usage:
   hearthgate                  serve the web UI on port 8484
   hearthgate health           exit 0 once caddy.json exists and the UI answers (the healthcheck)
@@ -138,7 +136,7 @@ func run(ctx context.Context, args []string, o options) int {
 	case len(args) == 1 && args[0] == "health":
 		return health(o)
 	}
-	fmt.Fprintf(o.errw, "web: unknown arguments %q\n%s\n", strings.Join(args, " "), usage)
+	fmt.Fprintf(o.errw, "hearthgate: unknown arguments %q\n%s\n", strings.Join(args, " "), usage)
 	return 2
 }
 
@@ -186,11 +184,11 @@ func firstStart(o options) error {
 	return nil
 }
 
-// openState opens web-data via project.OpenDir (refusing symlinks; SR6).
+// openState opens Hearthgate's data volume via project.OpenDir (refusing symlinks).
 func openState(o options) (*os.Root, error) {
 	state, err := project.OpenDir(o.state)
 	if err != nil {
-		return nil, fmt.Errorf("the web-data volume: %w", err)
+		return nil, fmt.Errorf("Hearthgate's data volume (%s): %w", o.state, err)
 	}
 	// It holds the password hash and the TLS key. Best effort: a mounted
 	// directory may not be ours to change.
@@ -200,7 +198,7 @@ func openState(o options) (*os.Root, error) {
 
 func serve(ctx context.Context, o options) int {
 	fail := func(err error) int {
-		fmt.Fprintln(o.errw, "web:", err)
+		fmt.Fprintln(o.errw, "hearthgate:", err)
 		return 1
 	}
 	state, err := openState(o)
@@ -271,7 +269,7 @@ func serve(ctx context.Context, o options) int {
 		cancel()
 	}
 	if cerr := ui.Close(); cerr != nil {
-		fmt.Fprintln(o.errw, "web:", cerr)
+		fmt.Fprintln(o.errw, "hearthgate:", cerr)
 	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fail(err)
@@ -279,7 +277,7 @@ func serve(ctx context.Context, o options) int {
 	return 0
 }
 
-// newHTTPServer sets the timeouts from plan B step 2 (spike S5). HTTP/2
+// newHTTPServer sets conservative timeouts and TLS 1.2 minimum. HTTP/2
 // stays on: ServeTLS offers h2 by itself.
 func newHTTPServer(h http.Handler, cert tls.Certificate, log io.Writer) *http.Server {
 	return &http.Server{
@@ -306,14 +304,14 @@ func printCode(w io.Writer, code string) {
 func resetPassword(o options) int {
 	state, err := openState(o)
 	if err != nil {
-		fmt.Fprintln(o.errw, "web:", err)
+		fmt.Fprintln(o.errw, "hearthgate:", err)
 		return 1
 	}
 	defer state.Close()
 	code := &SetupCode{state: state, log: o.out}
 	text, err := code.reset()
 	if err != nil {
-		fmt.Fprintln(o.errw, "web:", err)
+		fmt.Fprintln(o.errw, "hearthgate:", err)
 		return 1
 	}
 	fmt.Fprintln(o.out, "The password is removed: it no longer signs anyone in.")
@@ -340,7 +338,7 @@ func (missingUI) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 
 func (missingUI) Close() error { return nil }
 
-func newErrorLog(w io.Writer) *log.Logger { return log.New(errorLog{w}, "web: ", 0) }
+func newErrorLog(w io.Writer) *log.Logger { return log.New(errorLog{w}, "hearthgate: ", 0) }
 
 // errorLog drops the TLS handshake errors every browser causes until the
 // self-signed certificate is accepted, and anything scanning the LAN.

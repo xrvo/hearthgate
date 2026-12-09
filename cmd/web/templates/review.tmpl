@@ -1,7 +1,6 @@
-{{/* Ticket P1: Review, opened from the pending-changes tray; CB8: the S3
-files, the command each change needs and a warning when one restarts a
-tunnel. Data: reviewData. The diffs come redacted from internal/project (no
-keys). */}}
+{{/* Review, opened from the pending-changes tray: the rendered files, the
+command each change needs and a warning when one restarts a tunnel. Data:
+reviewData. The diffs come redacted from internal/project (no keys). */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Review changes</h1>
 <p class="ink2">What applying hearthgate.yml changes. Hearthgate writes home’s files into their volumes; changed edge files are for you to copy to the VPS, with the commands they need.</p></div>

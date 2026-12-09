@@ -1,12 +1,12 @@
-// Ticket CX4: the opt-in update check (plan C Decision 13). It is off by
-// default, and while it is off Hearthgate makes no request for it. Turned on
-// in Settings, it asks GitHub's release API for the latest release once a
-// day (an hour after a failed try), and when that release is newer than the
-// running version the Dashboard and Settings say so. It installs nothing.
+// The opt-in update check. It is off by default, and while it is off
+// Hearthgate makes no request for it. Turned on in Settings, it asks GitHub's
+// release API for the latest release once a day (an hour after a failed try),
+// and when that release is newer than the running version the Dashboard and
+// Settings say so. It installs nothing.
 //
 //	POST /settings/updates   check (on|off)
 //
-// The setting is web-data/update-check.json, {"enabled":true}; a missing or
+// The setting is update-check.json in Hearthgate's data volume, {"enabled":true}; a missing or
 // unreadable file is off. What the feed said is kept in memory only. Of the
 // feed's answer only the tag and the release's name reach a page: the answer
 // is read up to updateMaxBody, the tag must be a version, the name is cut to

@@ -1,5 +1,5 @@
-{{/* Ticket P3: Settings (plan A Decisions 20 and 21, the account). Data:
-*settingsData. Certificates are P0 edits queued in P1's tray. */}}
+{{/* Settings: certificates, monitoring, backup and account. Data:
+*settingsData. Certificate changes are saved edits queued in the tray. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Settings</h1>
 <p class="ink2">Certificates and your account. Changes to certificates wait in the tray until you apply them.</p></div>
@@ -37,9 +37,7 @@
 <section class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></section>
 {{- end}}
 
-{{/* P6: the Monitoring section goes here. Either define it inline by
-replacing this block's body (data: *settingsData), or keep this link and
-register GET /settings/monitoring (settings_monitoring*.go). */}}
+{{/* Monitoring section (links to /settings/monitoring, settings_monitoring.go). */}}
 {{block "settings-monitoring" .}}
 <section class="card cardp" aria-labelledby="set-monitoring">
 <h2 id="set-monitoring" class="h2">Monitoring</h2>

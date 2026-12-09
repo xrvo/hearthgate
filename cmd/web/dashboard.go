@@ -1,9 +1,8 @@
-// Ticket P5: the Dashboard (plan B step 6, Decisions B10, B11). GET / shows
-// the status sentence, the map, availability with its strip, the round-trip
-// tile, the hostname table and recent activity. One range control (24 h /
-// 7 d / 30 d, ?range=) scopes everything below it.
+// The Dashboard: GET / shows the status sentence, the map, availability with
+// its strip, the round-trip tile, the hostname table and recent activity. One
+// range control (24 h / 7 d / 30 d, ?range=) scopes everything below it.
 //
-// The page is live (L1): the status, the map and the body are regions of the
+// The page is live: the status, the map and the body are regions of the
 // "dashboard" view, rendered from the same templates as the page. Without JS
 // a <noscript> meta refresh reloads the page every minute.
 package main
@@ -25,9 +24,8 @@ import (
 )
 
 const (
-	dashViewName   = "dashboard"
-	dashPage       = "dashboard/index"
-	dashRefreshSec = 60
+	dashViewName = "dashboard"
+	dashPage     = "dashboard/index"
 )
 
 func init() {
@@ -48,7 +46,7 @@ func dashboardView() view.View[*server] {
 	return view.View[*server]{Name: dashViewName, Params: []string{"range"}, Regions: []view.Region[*server]{
 		region("dash-status", dashStore|view.TopicPending, "dash-status", func(s *server, in view.Input) any {
 			cfg, why := s.dashConfig()
-			return s.dashStatus(parseRange(in.Params["range"]), cfg, why)
+			return s.dashStatus(cfg, why)
 		}),
 		region("map", dashStore, "map", func(s *server, in view.Input) any {
 			cfg, _ := s.dashConfig()
@@ -81,7 +79,6 @@ func (e errNoTemplate) Error() string { return "no page template " + string(e) }
 
 // dashData is the page.
 type dashData struct {
-	Range  rangeSpec
 	Ranges []rangeLink
 	Status dashStatusData
 	Map    monitor.MapState
@@ -92,25 +89,23 @@ type dashData struct {
 type dashStatusData struct {
 	State      monitor.MapStatus
 	Title, Sub string
-	Setup      bool   // no hearthgate.yml yet: link to the wizard (P2)
+	Setup      bool   // no hearthgate.yml yet: link to the wizard
 	ConfigErr  string // why hearthgate.yml can't be read, or ""
 	StaleFiles int    // edge files changed since they were copied (SSH off)
 }
 
 // dashBodyData is everything under the range control.
 type dashBodyData struct {
-	Range      rangeSpec
-	Hero       dashHero
-	Tiles      []dashTile
-	Hosts      []dashHost
-	NoHosts    bool
-	Events     []dashEvent
-	HostsTitle string
+	Range   rangeSpec
+	Hero    dashHero
+	Tiles   []dashTile
+	Hosts   []dashHost
+	NoHosts bool
+	Events  []dashEvent
 }
 
 type dashHero struct {
 	Value, Sub string
-	HasData    bool
 	Strip      template.HTML
 }
 
@@ -134,8 +129,8 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	rg := parseRange(r.URL.Query().Get("range"))
 	cfg, why := s.dashConfig() // read once for the whole render
 	d := dashData{
-		Range: rg, Ranges: rangeLinks(rg),
-		Status: s.dashStatus(rg, cfg, why), Map: s.dashMap(cfg), Body: s.dashBody(rg, cfg),
+		Ranges: rangeLinks(rg),
+		Status: s.dashStatus(cfg, why), Map: s.dashMap(cfg), Body: s.dashBody(rg, cfg),
 	}
 	s.render(w, r, http.StatusOK, dashPage, page{
 		Title: "Dashboard", Nav: "dashboard", Data: d,
@@ -154,8 +149,8 @@ func (s *server) dashConfig() (*config.Config, string) {
 
 func (s *server) hostHref(h string) string { return "/hostname?name=" + url.QueryEscape(h) }
 
-// dashMap is the map partial's data (V2): the latest samples, hostnames
-// linking to their pages.
+// dashMap is the map partial's data: the latest samples, hostnames linking
+// to their pages.
 func (s *server) dashMap(cfg *config.Config) monitor.MapState {
 	return monitor.NewMapState(s.reader(), monitor.MapInput{
 		Config: cfg, Settings: s.monitorSettings(), Now: s.now(),
@@ -163,7 +158,7 @@ func (s *server) dashMap(cfg *config.Config) monitor.MapState {
 	})
 }
 
-func (s *server) dashStatus(rg rangeSpec, cfg *config.Config, why string) dashStatusData {
+func (s *server) dashStatus(cfg *config.Config, why string) dashStatusData {
 	m := s.dashMap(cfg)
 	d := dashStatusData{ConfigErr: why}
 	published := 0
@@ -197,7 +192,7 @@ func (s *server) dashStatus(rg rangeSpec, cfg *config.Config, why string) dashSt
 			d.Sub += " · probed " + agoSince(s.now(), latest)
 		}
 	}
-	// P4: the stale-files banner. Without SSH the user copies the edge files
+	// Stale-files banner: without SSH the user copies the edge files
 	// themselves, so a changed file waits on them.
 	d.StaleFiles = s.staleEdgeCount(cfg)
 	return d
@@ -208,7 +203,6 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 	r := s.reader()
 	w := newWindow(r, rg, now)
 	d := dashBodyData{Range: rg, NoHosts: cfg == nil || len(cfg.Publish) == 0}
-	d.HostsTitle = rg.Label
 
 	var hosts []string
 	if cfg != nil {
@@ -242,7 +236,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
 	// Availability, the one large figure.
 	d.Hero.Strip = strip("Reachable through the edge, last "+rg.Label, rg, availAll, chart.Size{Width: 600, Height: 36})
 	if v, ok := average(availAll); ok {
-		d.Hero.Value, d.Hero.HasData = percent(v), true
+		d.Hero.Value = percent(v)
 	} else {
 		d.Hero.Value = "–"
 	}

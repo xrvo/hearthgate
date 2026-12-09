@@ -1,14 +1,13 @@
-// Ticket P2: the wizard's last step, Install the edge (plan A Decisions 19
-// and 22; plan B § Steps 6 → Wizard).
+// The wizard's last step, Install the edge.
 //
 // Over SSH ("recommended"): the user names the SSH user, authorises
 // Hearthgate's own deploy key, tests the connection and trusts the host key
-// (P4's functions: edge_ssh.go), then "Install the edge" turns edge.ssh on and
-// pushes the files, a P1 operation. Or by hand: the files, the commands and a
-// download, as on the Edge page. There is no "I've installed it" button on
-// either path: the page watches from home, through the sampler, for the edge
-// answering on 443, then the tunnel's handshake read at home, then the
-// hostname's certificate, and moves on by itself.
+// (edge_ssh.go), then "Install the edge" turns edge.ssh on and pushes the
+// files as an operation. Or by hand: the files, the commands and a download,
+// as on the Edge page. There is no "I've installed it" button on either path:
+// the page watches from home, through the sampler, for the edge answering on
+// 443, then the tunnel answering from home, then the hostname's certificate,
+// and moves on by itself.
 //
 // While the page is open (and for a while after) a goroutine kicks the
 // sampler's probe and gateway sources every few seconds, so the answers come
@@ -64,9 +63,7 @@ type wizInstall struct {
 	Gen, GenText string
 	GenFresh     bool
 
-	Address   string
 	HTTPSPort int
-	WGPort    int
 	Dir       string
 	SSHPort   int
 	DirErrs   []string
@@ -74,7 +71,7 @@ type wizInstall struct {
 	Busy      bool
 
 	User   string
-	SSH    *setupView // P4's setup state, for this config
+	SSH    *setupView // SSH setup state, for this config
 	SSHOn  bool
 	Target string // edge.ssh, when on
 
@@ -91,7 +88,6 @@ type wizWatch struct {
 	Failed bool
 	Hints  []string
 	Body   string // what "Hearthgate is running" says
-	Host   string
 	// Fresh is whether the samples behind Done were taken after the last
 	// Generate finished, so they show its files at work.
 	Fresh bool
@@ -123,12 +119,12 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 		how = "ssh"
 	}
 	in := &wizInstall{
-		How: how, GenFresh: gen, Address: cfg.EdgeAddress, HTTPSPort: cfg.HTTPSPort, WGPort: cfg.WireGuardPort,
+		How: how, GenFresh: gen, HTTPSPort: cfg.HTTPSPort,
 		Dir: cfg.EdgeDir, SSHPort: cfg.SSHPort, Busy: s.ops.running(),
-		SSHOn: cfg.SSH != "", Target: cfg.SSH, Cmds: manualCommands(cfg, nil), Files: edgeFiles, // CB8: an install needs only up -d
+		SSHOn: cfg.SSH != "", Target: cfg.SSH, Cmds: manualCommands(cfg, nil), Files: edgeFiles, // an install needs only up -d
 	}
 	pg := &wizPage{
-		CSRF: csrf, Phase: "install", Step: "install", Steps: wizStepViews(stepInstall, false), File: f, Install: in,
+		CSRF: csrf, Step: "install", Steps: wizStepViews(stepInstall, false), File: f, Install: in,
 		MapFoot: "Both WireGuard keys were made at home. The edge’s key travels inside its bundle; home’s never leaves this server. The edge never receives your hostnames or this config.",
 	}
 	switch {
@@ -276,7 +272,7 @@ func (s *server) setupSSHKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // setupSSHTest saves the Advanced fields, then tests the connection as the
-// user named: P4's test, an operation against a copy of known_hosts.
+// user named: an operation against a copy of known_hosts.
 func (s *server) setupSSHTest(w http.ResponseWriter, r *http.Request) {
 	if !s.wizardInstallOnly(w, r) {
 		return
@@ -326,8 +322,7 @@ func (s *server) setupSSHCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // setupSSHDeploy turns SSH access on, only after a passed and trusted test of
-// this very target (as P4's "Turn on SSH access"), and installs the edge
-// files as P4's "Install the edge files" does.
+// this very target, and installs the edge files.
 func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
 	if !s.wizardInstallOnly(w, r) {
 		return
@@ -485,14 +480,14 @@ func watchItems(in watchInput) []wizItem {
 	add(edge)
 
 	// 2. Home connects through the tunnel.
-	tun := wizItem{ID: "tunnel", Label: "Home connected through the tunnel", State: "run", Sub: "waiting for the first handshake"}
+	tun := wizItem{ID: "tunnel", Label: "Home connected through the tunnel", State: "run", Sub: "waiting for the tunnel to come up"}
 	switch {
 	case in.HasGW && tunnelUp(in.GW):
 		tun.State, tun.Sub = "ok", "the edge answered through the tunnel "+span(max(0, in.Now.Sub(in.GW.At)))+" ago"
 	case !in.HasGW:
 		tun.Sub = "waiting for the first probe through the tunnel"
 	case !in.EdgeSince.IsZero() && in.Now.Sub(in.EdgeSince) >= wizTunnelGrace:
-		tun.State, tun.Sub = "fail", "no handshake "+span(in.Now.Sub(in.EdgeSince))+" after the edge started answering"
+		tun.State, tun.Sub = "fail", "the tunnel is not up "+span(in.Now.Sub(in.EdgeSince))+" after the edge started answering"
 	}
 	add(tun)
 
@@ -581,7 +576,7 @@ func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
 	wz.mu.Unlock()
 
 	items := watchItems(in)
-	out := wizWatch{Items: items, Host: in.Host}
+	out := wizWatch{Items: items}
 	out.Fresh = !genEnd.IsZero() && in.HasPro && in.HasGW && !in.Probe.At.Before(genEnd) && !in.GW.At.Before(genEnd)
 	last := items[len(items)-3:] // edge, tunnel, certificate
 	out.Done = true

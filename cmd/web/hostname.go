@@ -1,11 +1,11 @@
-// Ticket P5: the hostname page (plan B step 6). GET /hostname?name=<hostname>
-// shows how a visitor reaches that hostname right now, hop by hop, then its
-// availability, round trip and requests over the range (?range=24h|7d|30d),
-// its certificate, how it is probed, and "Stop publishing it".
+// The hostname page: GET /hostname?name=<hostname> shows how a visitor
+// reaches that hostname right now, hop by hop, then its availability and
+// round trip over the range (?range=24h|7d|30d), its certificate, how it is
+// probed, and "Stop publishing it".
 //
-// Stopping is P3's: the form posts to POST /hostnames/remove, which saves the
-// change to hearthgate.yml for Review and Apply. The probe method is a
-// monitoring setting (web-data), changed here with POST /hostname/method.
+// Stopping posts to POST /hostnames/remove, which saves the change to
+// hearthgate.yml for Review and Apply. The probe method is a monitoring
+// setting in Hearthgate's data volume, changed here with POST /hostname/method.
 package main
 
 import (
@@ -58,7 +58,6 @@ func hostnameView() view.View[*server] {
 // hostData is the page.
 type hostData struct {
 	Name   string
-	Range  rangeSpec
 	Ranges []rangeLink
 	Status hostStatusData
 	Body   hostBodyData
@@ -85,7 +84,6 @@ type hostHop struct {
 }
 
 type hostBodyData struct {
-	Known bool
 	Range rangeSpec
 	Avail string
 	Strip template.HTML
@@ -103,7 +101,7 @@ type hostMethod struct {
 	Can           bool
 }
 
-// hostRemove is "Stop publishing it": P3's form, with the file's hash.
+// hostRemove is "Stop publishing it": the removal form with the file's hash.
 type hostRemove struct {
 	File *configFile
 	Can  bool
@@ -119,7 +117,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	name := q.Get("name")
 	rg := parseRange(q.Get("range"))
 	cfg, _ := s.dashConfig()
-	d := hostData{Name: name, Range: rg, CSRF: mustSession(r).csrf, Msg: hostMessages[q.Get("msg")]}
+	d := hostData{Name: name, CSRF: mustSession(r).csrf, Msg: hostMessages[q.Get("msg")]}
 	d.Ranges = rangeLinks(rg)
 	d.Status, d.Body = s.hostStatus(name, cfg), s.hostBody(name, rg, cfg)
 	if !d.Status.Known {
@@ -127,14 +125,14 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Method = hostMethod{HandshakeOnly: slices.Contains(s.monitorSettings().HandshakeOnly, name), Can: s.control != nil}
-	d.Remove = s.hostRemove(cfg)
+	d.Remove = s.hostRemove()
 	s.render(w, r, http.StatusOK, hostPage, page{
 		Title: name, Nav: "hostnames", Data: d,
 		Live: s.liveOn(hostViewName, map[string]string{"name": name, "range": rg.Key}),
 	})
 }
 
-func (s *server) hostRemove(cfg *config.Config) hostRemove {
+func (s *server) hostRemove() hostRemove {
 	f, err := s.configEdit().load()
 	switch {
 	case err != nil:
@@ -328,7 +326,6 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBod
 		return d
 	}
 	name = cfg.Publish[i].Hostname
-	d.Known = true
 	now := s.now()
 	r := s.reader()
 	w := newWindow(r, rg, now)

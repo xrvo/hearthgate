@@ -19,9 +19,9 @@ import (
 	"time"
 )
 
-// The UI's own certificate (plan A decision 5): self-signed ECDSA P-256,
-// made on first start in web-data. The user may put their own tls.crt (with
-// its chain) and tls.key there instead; web never replaces or rewrites those.
+// The UI's own certificate: self-signed ECDSA P-256, made on first start in
+// Hearthgate's data volume (/data). The user may put their own tls.crt (with
+// its chain) and tls.key there instead; Hearthgate never replaces or rewrites those.
 const (
 	fileTLSCert      = "tls.crt"
 	fileTLSKey       = "tls.key"
@@ -53,15 +53,15 @@ func loadOrCreateCert(state *os.Root, now time.Time) (cert tls.Certificate, made
 	case keyErr != nil && !errors.Is(keyErr, fs.ErrNotExist):
 		return cert, false, keyErr
 	case crtErr == nil && !crtInfo.Mode().IsRegular():
-		return cert, false, fmt.Errorf("%s in web-data is not a regular file", fileTLSCert)
+		return cert, false, fmt.Errorf("%s in Hearthgate's data volume is not a regular file", fileTLSCert)
 	case keyErr == nil && !keyInfo.Mode().IsRegular():
-		return cert, false, fmt.Errorf("%s in web-data is not a regular file", fileTLSKey)
+		return cert, false, fmt.Errorf("%s in Hearthgate's data volume is not a regular file", fileTLSKey)
 	case crtErr != nil || keyErr != nil:
 		have, missing := fileTLSCert, fileTLSKey
 		if crtErr != nil {
 			have, missing = missing, have
 		}
-		return cert, false, fmt.Errorf("web-data holds %s but no %s. Add the matching %s, or remove %s to have a new self-signed certificate made", have, missing, missing, have)
+		return cert, false, fmt.Errorf("Hearthgate's data volume holds %s but no %s. Add the matching %s, or remove %s to have a new self-signed certificate made", have, missing, missing, have)
 	}
 	cert, err = loadCert(state)
 	if err != nil {
@@ -85,7 +85,7 @@ func loadCert(state *os.Root) (tls.Certificate, error) {
 	}
 	cert, err := tls.X509KeyPair(crt, key)
 	if err != nil {
-		return cert, fmt.Errorf("the web UI's certificate (%s and %s in web-data): %w. Fix them, or remove both to have a new self-signed certificate made", fileTLSCert, fileTLSKey, err)
+		return cert, fmt.Errorf("the web UI's certificate (%s and %s in Hearthgate's data volume): %w. Fix them, or remove both to have a new self-signed certificate made", fileTLSCert, fileTLSKey, err)
 	}
 	return cert, nil // Leaf is set by X509KeyPair
 }

@@ -1,9 +1,9 @@
-// Hearthgate web UI script (ticket L2, plan B step 7). Every page works
-// without it; it only makes the page update by itself. It does five things:
-// swap live regions, keep ages ticking, grey stale values, show chart
-// readouts and toggle the theme. It runs under the CSP with Trusted Types
-// (one policy, hg-swap), builds no HTML from data, and every action stays a
-// form post. Served only to a session, from 'self'. See spikes/S5.md.
+// Hearthgate web UI script. Every page works without it; it only makes the
+// page update by itself. It does five things: swap live regions, keep ages
+// ticking, grey stale values, show chart readouts and toggle the theme. It
+// runs under the CSP with Trusted Types (one policy, hg-swap), builds no HTML
+// from data, and every action stays a form post. Served only to a session,
+// from 'self'.
 "use strict";
 
 // ---- Region swaps -------------------------------------------------------
@@ -35,10 +35,6 @@ let es = null;
 let timer = 0;
 let delay = 5000;
 
-function state(s) {
-  if (main) main.setAttribute("data-live-state", s);
-}
-
 // One message per region: {"region": id, "html": the region's content}, the
 // default event type. Only elements marked data-live are swapped, found by id.
 function onMessage(ev) {
@@ -69,15 +65,10 @@ function startStream() {
   es = new EventSource(url);
   es.onopen = () => {
     delay = 5000;
-    state("open");
   };
   es.onmessage = onMessage;
   es.onerror = () => {
-    if (es.readyState !== EventSource.CLOSED) {
-      state("reconnecting");
-      return;
-    }
-    state("closed");
+    if (es.readyState !== EventSource.CLOSED) return;
     fetch("/static/app.js", { method: "HEAD", credentials: "same-origin", redirect: "manual" })
       .then((r) => {
         if (r.status === 401 || r.type === "opaqueredirect") location.assign("/login");

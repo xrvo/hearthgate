@@ -1,7 +1,7 @@
-{{/* Ticket P5: the hostname page (plan B step 6). Data: hostData. Two live
-regions of the "hostname" view (host-status, host-body). The forms are
-outside the regions, so a push never replaces a form being used. "Stop
-publishing it" posts to P3's POST /hostnames/remove with the config hash;
+{{/* The hostname page. Data: hostData. Two live regions of the "hostname"
+view (host-status, host-body). The forms are outside the regions, so a push
+never replaces a form being used. "Stop publishing it" posts to
+POST /hostnames/remove with the config hash;
 the probe method posts to /hostname/method. */}}
 {{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
 

@@ -1,12 +1,11 @@
-// Ticket P3: the Settings page (plan A Decisions 20, 21 and the defaults
-// list; plan B Decision "Navigation": Account lives here). It holds
+// The Settings page:
 //
-//   - the certificate options, with the email (Decisions 20 and 21),
-//   - a slot for P6's Monitoring section (see templates/settings/index.tmpl),
-//   - the account: change password (W2's /password page) and the sessions.
+//   - the certificate options, with the contact email,
+//   - the Monitoring section link (settings_monitoring.go),
+//   - the account: change password (/password) and active sessions.
 //
-// The config form goes through P0's core like the Hostnames page. The
-// subnets are fixed (plan C decision 8), so there is no form for them.
+// The config form goes through configedit.go like the Hostnames page. The
+// subnets are fixed, so there is no form for them.
 //
 //	GET  /settings
 //	POST /settings/tls        ca, email, config-hash
@@ -30,8 +29,8 @@ var settingsMessages = map[string]string{
 	"sessions": "Every other session was signed out.",
 }
 
-// certOption is a certificate authority as Settings presents it
-// (Decision 20): what it needs and its trade-off.
+// certOption is a certificate authority as Settings presents it: what it
+// needs and its trade-off.
 type certOption struct {
 	Value, Label, Needs, Tradeoff string
 }
@@ -51,7 +50,7 @@ var certOptions = []certOption{
 type settingsData struct {
 	File    *configFile
 	CAs     []certOption
-	TLS     tlsForm // P0's type
+	TLS     tlsForm
 	Account accountView
 	Msg     string
 	Refusal string

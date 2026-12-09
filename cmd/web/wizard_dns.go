@@ -1,8 +1,7 @@
-// Ticket P2: the wizard's live DNS check and the certificate step (plan A
-// Decisions 20 and 21 and the certificate options).
+// The wizard's live DNS check and certificate options.
 //
 // The check looks the hostname up and compares it with the VPS's address
-// (R2's CheckHostnameDNS). Its result drives the recommendation: Let's
+// (project.CheckHostnameDNS). Its result drives the recommendation: Let's
 // Encrypt when the hostname points straight at the VPS, otherwise self-signed
 // "until DNS is ready", preselected unless the user already picked one.
 package main
@@ -35,7 +34,6 @@ type wizDNS struct {
 	Addrs      []string // what the hostname resolves to
 	Edge       []string // what the VPS's address resolves to
 	Stray      []string
-	At         time.Time
 }
 
 // matches reports whether d is the check of this address and hostname.
@@ -60,10 +58,10 @@ func (d *wizDNS) recommends(addr, host string) string {
 	return d.recommended()
 }
 
-// checkDNS looks host up against addr (edge.address) with R2's check.
+// checkDNS looks host up against addr (edge.address).
 func (wz *wizard) checkDNS(ctx context.Context, addr, host, ca string) *wizDNS {
 	ans, _ := project.CheckHostnameDNS(ctx, wz.lookup, addr, ca, host)
-	res := &wizDNS{Addr: addr, Host: host, Addrs: ans.Addrs, Edge: ans.Edge, Stray: ans.Stray, At: wz.s.now()}
+	res := &wizDNS{Addr: addr, Host: host, Addrs: ans.Addrs, Edge: ans.Edge, Stray: ans.Stray}
 	switch {
 	case len(ans.Edge) == 0:
 		res.Kind = dnsEdgeAbsent
@@ -162,7 +160,7 @@ func (d *wizDNS) notReady() string {
 }
 
 // ---------------------------------------------------------------------------
-// The certificate options (plan A Decision 20)
+// The certificate options
 
 type wizCAView struct {
 	Value, Label, Badge      string

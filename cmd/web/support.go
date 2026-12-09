@@ -60,8 +60,8 @@ const (
 	supportMaxEvents = 1000
 )
 
-// supportFile is a file of web-data (or of the project's data directory) by
-// name, and what it holds.
+// supportFile is a file in Hearthgate's data volume by name, and what it
+// holds.
 type supportFile struct{ Name, What string }
 
 // supportSecrets are never copied into the bundle (spikes/formats.md, "For
@@ -75,7 +75,7 @@ var supportSecrets = []supportFile{
 	{fileTLSKey, "the UI certificate's private key"},
 }
 
-// supportData are the web-data files the bundle copies (scrubbed). None
+// supportData are the data-volume files the bundle copies (scrubbed). None
 // holds a secret; edge-onedge.json holds wg0.conf's keys only as SHA-256.
 var supportData = []supportFile{
 	{updateFile, "Whether the update check is on"},
@@ -227,8 +227,7 @@ func (s *server) supportVersion() string {
 }
 
 // supportRoots are the directories the data and secret files are looked up
-// in, first hit winning: web-data, then the project's data directory (CB6:
-// state.json and known_hosts are flat there; in the container both are
+// in, first hit winning: s.state, then s.dir (in the container both are
 // /data).
 func (s *server) supportRoots() []*os.Root {
 	roots := []*os.Root{s.state}

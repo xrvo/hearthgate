@@ -1,5 +1,5 @@
-/* Hearthgate web UI styles (ticket V2; plan B Decisions B10, B11).
-   Templates carry no style attributes (plan B's CSP): everything is here.
+/* Hearthgate web UI styles.
+   Templates carry no style attributes (matching the CSP): everything is here.
 
    Themes. Both are chosen, not flipped: the light tokens sit on :root, the
    dark ones apply when the system prefers dark (unless the page says
@@ -7,7 +7,7 @@
    blocks are identical; theme_test.go checks that, and that every text and
    background pair is 4.5:1 or better (status and chart marks 3:1).
 
-   Colour roles (B10): one series colour (blue), the fixed status set (good,
+   Colour roles: one series colour (blue), the fixed status set (good,
    warning, critical), always with an icon and a word, and Hearthgate's ember
    (--accent) only for actions, the home zone and the live path.
    --good/--warn/--bad/--info are for marks (dots, borders, fills); text uses
@@ -51,8 +51,7 @@
   --term-warn: #fcc44d;
   --term-bad: #ff8f85;
   --focus: #a13c0d;
-  --shadow: 0 10px 30px rgba(29, 28, 26, 0.12);
-  /* charts (V1) */
+  /* charts */
   --chart-series: #2a78d6;
   --chart-grid: #e1e0d9;
   --chart-axis-line: #8a887f;
@@ -104,8 +103,7 @@
     --term-warn: #fcc44d;
     --term-bad: #ff8f85;
     --focus: #ffab70;
-    --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-    /* charts (V1) */
+    /* charts */
     --chart-series: #4a94ec;
     --chart-grid: #2c2c2a;
     --chart-axis-line: #706e67;
@@ -157,8 +155,7 @@
   --term-warn: #fcc44d;
   --term-bad: #ff8f85;
   --focus: #ffab70;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-  /* charts (V1) */
+  /* charts */
   --chart-series: #4a94ec;
   --chart-grid: #2c2c2a;
   --chart-axis-line: #706e67;
@@ -193,7 +190,6 @@ code { font-size: 0.92em; }
 main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex; flex-direction: column; gap: 18px; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
-.tnum { font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .ink2 { color: var(--ink2); }
 .small { font-size: 12.5px; }
@@ -208,9 +204,6 @@ main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex;
 .ic { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .t-ok { color: var(--good-ink); }
 .t-warn { color: var(--warn-ink); }
-.t-bad { color: var(--bad-ink); }
-.t-info { color: var(--info-ink); }
-.t-off { color: var(--muted); }
 
 /* ---------------------------------------------------------- page frame */
 
@@ -264,13 +257,12 @@ main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex;
 .p-warn { background: var(--warn-wash); color: var(--warn-ink); }
 .p-bad { background: var(--bad-wash); color: var(--bad-ink); }
 .p-info { background: var(--info-wash); color: var(--info-ink); }
-.p-off, .p-pend { background: var(--sunk); color: var(--muted); }
+.p-off { background: var(--sunk); color: var(--muted); }
 .p-acc { background: var(--accent-wash); color: var(--accent-ink); }
 .dot { width: 9px; height: 9px; border-radius: 99px; flex: none; display: inline-block; }
 .d-ok { background: var(--good); }
 .d-warn { background: var(--warn); }
 .d-bad { background: var(--bad); }
-.d-info { background: var(--info); }
 .d-off { background: var(--line2); }
 
 .note, .notice { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border-radius: 10px; border: 1px solid var(--line2); background: var(--sunk); }
@@ -278,7 +270,6 @@ main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex;
 .note.ok, .notice.ok { border-color: var(--good); background: var(--good-wash); }
 .note.warn, .notice.warn { border-color: var(--warn); background: var(--warn-wash); }
 .note.bad, .notice.bad { border-color: var(--bad); background: var(--bad-wash); }
-.card.notice { padding: 20px; }
 
 .findings { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .finding { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
@@ -293,7 +284,6 @@ main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex;
 .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th { text-align: left; font-weight: 600; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .tbl td { padding: 7px 10px; border-bottom: 1px solid var(--line); }
-.tbl .n { text-align: right; font-variant-numeric: tabular-nums; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -334,7 +324,7 @@ main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex;
 .stp.fail::before { background: var(--bad); border-color: var(--bad); }
 .stp.skip { text-decoration: line-through; }
 
-/* ------------------------------------------------------- the map (B11) */
+/* ---------------------------------------------------------- the map */
 
 .map-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 16px 20px 0; }
 .map-head h2 { flex: 1 1 auto; }
@@ -363,7 +353,7 @@ a.mnode:hover { border-color: var(--field); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Status icons: every status has a shape and a word as well as a colour.
-   The status-* classes are the ones V1's charts use. */
+   The status-* classes match internal/web/chart. */
 .si { width: 14px; height: 14px; }
 .mtitle .si { width: 16px; height: 16px; }
 .status-good > .si, .status-good > .mtitle > .si, .status-good > .lb > .si, .pill.status-good { color: var(--good-ink); }
@@ -414,7 +404,7 @@ a.app:hover { border-color: var(--field); }
 .agent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 
 /* Values and their ages. A stale value is grey and italic whatever its
-   state says (B11); app.js adds .stale to the age once it is too old. */
+   state says; app.js adds .stale to the age once it is too old. */
 .val { font-variant-numeric: tabular-nums; }
 .mnode > .val { font-size: 12.5px; color: var(--ink2); }
 .age { color: var(--muted); }
@@ -441,20 +431,18 @@ a.app:hover { border-color: var(--field); }
   .link.s-ok .ln { animation: none; }
 }
 
-/* ------------------------------------------------------- charts (V1)
-   The classes internal/web/chart puts on its markup (chart.go's Class*).
-   "chart" is on both the <figure> and the <svg>. */
+/* ------------------------------------------------------------ charts
+   The classes internal/web/chart puts on its markup. "chart" is on both the
+   <figure> and the <svg>. */
 
 figure.chart { display: flex; flex-direction: column; gap: 6px; margin: 0; min-width: 0; position: relative; }
 svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
 .chart-line { stroke: var(--chart-series); stroke-width: 2; }
-.chart-area { fill: var(--chart-series); fill-opacity: 0.1; stroke: none; }
-.chart-band { fill-opacity: 0.16; stroke: none; }
-.chart-bar, .chart-cell, .chart-fill { stroke: none; fill: var(--chart-series); }
-.chart-area.status-good, .chart-band.status-good, .chart-bar.status-good, .chart-cell.status-good, .chart-fill.status-good { fill: var(--chart-good); }
-.chart-area.status-warning, .chart-band.status-warning, .chart-bar.status-warning, .chart-cell.status-warning, .chart-fill.status-warning { fill: var(--chart-warning); }
-.chart-area.status-critical, .chart-band.status-critical, .chart-bar.status-critical, .chart-cell.status-critical, .chart-fill.status-critical { fill: var(--chart-critical); }
-.chart-area.status-none, .chart-band.status-none, .chart-bar.status-none, .chart-cell.status-none, .chart-fill.status-none { fill: var(--chart-none); }
+.chart-cell, .chart-fill { stroke: none; fill: var(--chart-series); }
+.chart-cell.status-good, .chart-fill.status-good { fill: var(--chart-good); }
+.chart-cell.status-warning, .chart-fill.status-warning { fill: var(--chart-warning); }
+.chart-cell.status-critical, .chart-fill.status-critical { fill: var(--chart-critical); }
+.chart-cell.status-none, .chart-fill.status-none { fill: var(--chart-none); }
 .chart-grid { stroke: var(--chart-grid); stroke-width: 1; shape-rendering: crispEdges; }
 .chart-grid.chart-base { stroke: var(--chart-axis-line); }
 .chart-axis { fill: var(--chart-text); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -467,15 +455,11 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12.5px; color: var(--ink2); }
 .chart-key { display: inline-block; vertical-align: middle; margin-right: 6px; }
 .chart-key-line { width: 16px; height: 2px; background: var(--chart-series); }
-.chart-key-bar { width: 8px; height: 12px; border-radius: 2px; background: var(--chart-none); }
-.chart-key-bar.status-good { background: var(--chart-good); }
-.chart-key-bar.status-warning { background: var(--chart-warning); }
-.chart-key-bar.status-critical { background: var(--chart-critical); }
 .chart-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
 .chart-table th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--line); }
 .chart-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 
-/* ---- P3 ---- */
+/* ---- hostnames and settings ---- */
 .opts { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .opts legend { font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 6px; }
 .opt { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: start; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; cursor: pointer; }
@@ -483,7 +467,7 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .opt span { grid-column: 2; }
 .tbl form { display: inline; }
 
-/* ---- P5 ---- the dashboard and the hostname page */
+/* ---- dashboard and hostname ---- */
 .dashhead { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; }
 .dashstatus, #host-status { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .statusline { display: flex; align-items: center; gap: 14px; min-width: 0; }
@@ -553,11 +537,11 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
   .hsub, .hints { grid-column: 2; }
   .herov { font-size: 32px; }
 }
-/* ---- P6 ---- */
+/* ---- activity ---- */
 .events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .event { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 
-/* ---- P7 ---- */
+/* ---- edge monitoring ---- */
 .mrow { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .mval { font-size: 18px; line-height: 1.3; font-weight: 650; overflow-wrap: anywhere; }
 .tilesrc { margin-top: auto; padding-top: 10px; }
@@ -573,7 +557,7 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .edge-follow { display: flex; flex-direction: column; gap: 8px; }
 .term.follow { max-height: 240px; }
 
-/* ---- P2 ---- the setup wizard (templates/wizard/index.tmpl) */
+/* ---- setup wizard (templates/wizard/index.tmpl) ---- */
 
 .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent-ink); margin-bottom: 6px; }
 .wsteps { display: flex; flex-wrap: wrap; gap: 8px 22px; list-style: none; padding: 0; }

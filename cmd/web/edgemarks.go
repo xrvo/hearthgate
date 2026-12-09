@@ -1,28 +1,28 @@
 package main
 
-// Edge files marked by what home observes (P8, decision B9). Without SSH the
-// user copies the edge files by hand and says so. Some copies show at home:
+// Edge files marked by what home observes. Without SSH the user copies the
+// edge files by hand and says so. Some copies show at home:
 //
-//   - handshake: the tunnel completes a handshake after wg0.conf's keys
-//     changed. Only an edge holding the new keys can answer home's new ones.
+//   - handshake: the tunnel answers after wg0.conf's keys changed. Only an
+//     edge holding the new keys can answer home's new ones.
 //   - agent: Hearthgate reaches a new agent's port through the tunnel, which
 //     takes the edge's nginx.conf listener.
 //
-// CB8: the edge always serves 443 and 80, so no port change shows; the
-// rules file is static.
+// The edge always serves 443 and 80, so no port change shows; the rules file
+// is static.
 //
 // With an SSH poll, a file whose checksum on the edge is the bundle's is
-// marked too (by "poll"). Everything else waits for "I've copied them".
+// marked too (by "poll"). Everything else waits for "Mark it done".
 //
-// The check runs after each store change that carries a sample (the sampler's
-// rounds), from startMonitoring. A sample counts only while it is fresh under
-// the monitoring settings (B11) and was taken after the file changed. Marks go
-// through markEdgeCopied, so a file is never marked twice, and each mark is
-// one edge.files_seen event (edge.files_copied for the poll).
+// The check runs after each gateway or edge store change, from
+// startMonitoring. A sample counts only while it is fresh under the
+// monitoring settings and was taken after the file changed. Marks go through
+// markEdgeCopied, so a file is never marked twice, and each mark is one
+// edge.files_seen event (edge.files_copied for the poll).
 //
 // What a file "changed" from is the content it had when it was last marked,
-// remembered in edge-onedge.json in web-data (L7), so a restart keeps it. With
-// no usable record (missing, corrupt), a file already waiting
+// remembered in edge-onedge.json in Hearthgate's data volume, so a restart
+// keeps it. With no usable record (missing, corrupt), a file already waiting
 // has no such content, so it waits for the user.
 
 import (
@@ -55,15 +55,13 @@ func edgeMarkKind(by string) monitor.EventKind {
 	return monitor.EventEdgeFilesCopied
 }
 
-// CB8: the S3 edge files (edgeFiles).
+// The edge files observed by home (edgeFiles).
 const (
-	pathCompose = "compose.yml"
-	pathNginx   = "nginx/nginx.conf"
-	pathWG      = "wireguard/wg0.conf"
+	pathNginx = "nginx/nginx.conf"
+	pathWG    = "wireguard/wg0.conf"
 )
 
-// runEdgeMarks checks after every store change that carries a sample, until
-// ctx ends.
+// runEdgeMarks checks after every gateway or edge store change, until ctx ends.
 func (s *server) runEdgeMarks(ctx context.Context) {
 	if s.store == nil {
 		return
@@ -72,7 +70,7 @@ func (s *server) runEdgeMarks(ctx context.Context) {
 	changes := s.store.Watch(ctx)
 	m.check()
 	for c := range changes {
-		if c.Has(monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge) {
+		if c.Has(monitor.ChangeGateway | monitor.ChangeEdge) {
 			m.check()
 		}
 	}
@@ -99,10 +97,9 @@ func newEdgeMarker(s *server) *edgeMarker {
 	return m
 }
 
-// L7: the baseline survives a restart. It holds edge file content with the
+// The baseline survives a restart. It holds edge file content with the
 // values of wg0.conf's key lines replaced by their SHA-256 (redactKeys, done in
-// remember, so memory and file agree). Still mode 0600 and never
-// logged.
+// remember, so memory and file agree). Still mode 0600 and never logged.
 const (
 	fileEdgeOnEdge = "edge-onedge.json"
 	maxEdgeOnEdge  = 1 << 20
@@ -315,33 +312,23 @@ func (m *edgeMarker) byHandshake(bundle render.Files, waiting []string, set moni
 
 func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.Settings, now time.Time) []string {
 	g, ok := m.freshGateway(set, now)
-	if !ok || !g.TunnelUp() || monitor.Stale(g.AgentsAt, now, monitor.AgentProbeInterval) { // CM2
+	if !ok || !g.TunnelUp() || monitor.Stale(g.AgentsAt, now, monitor.AgentProbeInterval) {
 		return nil
 	}
-	var out []string
-	for _, f := range []struct {
-		path string
-		re   *regexp.Regexp
-	}{{pathNginx, reNginxPort}} {
-		was, known := m.onEdge[f.path]
-		if !slices.Contains(waiting, f.path) || !known {
-			continue
-		}
-		added, pure := addedPorts(f.re, was, bundle[f.path].Content)
-		if !pure || len(added) == 0 || !g.AgentsAt.After(m.changedAt(f.path, now)) {
-			continue
-		}
-		answering := true
-		for _, port := range added {
-			if !slices.ContainsFunc(g.Agents, func(a monitor.AgentPort) bool { return a.Port == port && a.Status == monitor.AgentUp }) {
-				answering = false
-			}
-		}
-		if answering {
-			out = append(out, f.path)
+	was, known := m.onEdge[pathNginx]
+	if !slices.Contains(waiting, pathNginx) || !known {
+		return nil
+	}
+	added, pure := addedPorts(reNginxPort, was, bundle[pathNginx].Content)
+	if !pure || len(added) == 0 || !g.AgentsAt.After(m.changedAt(pathNginx, now)) {
+		return nil
+	}
+	for _, port := range added {
+		if !slices.ContainsFunc(g.Agents, func(a monitor.AgentPort) bool { return a.Port == port && a.Status == monitor.AgentUp }) {
+			return nil
 		}
 	}
-	return out
+	return []string{pathNginx}
 }
 
 // logFailure logs a failed mark, at most once per file per minute.

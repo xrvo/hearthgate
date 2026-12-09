@@ -17,12 +17,11 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-// The setup code opens the claim (plan A decision 4): whoever enters it
-// chooses the password. It is printed to the log (docker compose logs
-// hearthgate), so only someone who can read the logs on the home server can
-// claim the UI.
+// The setup code opens the claim: whoever enters it chooses the password.
+// It is printed to the log (docker compose logs hearthgate), so only someone
+// who can read the logs on the home server can claim the UI.
 //
-// The claim is open exactly while web-data holds fileSetupCode. The file
+// The claim is open exactly while Hearthgate's data volume holds fileSetupCode. The file
 // holds the code's SHA-256, never the code. A code works once: the first
 // right guess removes the file, so a second claim finds it closed. While
 // nobody has chosen a password, each start makes a new code (the old one
@@ -33,13 +32,12 @@ import (
 // than keeping the code in memory.
 const (
 	fileSetupCode = "setup-code"
-	// filePassword holds the password hash (W2, auth.go). reset-password
-	// removes it.
+	// filePassword holds the password hash (auth.go). reset-password removes it.
 	filePassword = "password"
 )
 
 var (
-	// ErrSetupCodeWrong: the code doesn't match. W2 applies its backoff.
+	// ErrSetupCodeWrong: the code doesn't match. auth.go applies its backoff.
 	ErrSetupCodeWrong = errors.New("that setup code is not right")
 	// ErrClaimClosed: there is no setup code, because the UI has been
 	// claimed.
@@ -53,15 +51,15 @@ const (
 	codeLen      = 16
 )
 
-// SetupCode is the claim's code in web-data. Safe for concurrent use.
+// SetupCode is the claim's code in Hearthgate's data volume. Safe for concurrent use.
 type SetupCode struct {
 	mu    sync.Mutex
 	state *os.Root
 	log   io.Writer // where a code made after a failed claim is printed
 }
 
-// Open reports whether the claim is open: a setup code exists. W2 serves
-// /claim only while it is, and refuses sign-in (a reset removed the password).
+// Open reports whether the claim is open: a setup code exists. The server
+// serves /claim only while it is, and refuses sign-in (a reset removed the password).
 func (c *SetupCode) Open() bool {
 	_, err := c.state.Lstat(fileSetupCode)
 	return err == nil
@@ -105,7 +103,7 @@ func (c *SetupCode) Use(code string, set func() error) error {
 	}
 	if err := set(); err != nil {
 		if text, rerr := c.renew(); rerr == nil {
-			fmt.Fprintln(c.log, "web: the claim failed after the code was used, so here is a new one.")
+			fmt.Fprintln(c.log, "hearthgate: the claim failed after the code was used, so here is a new one.")
 			printCode(c.log, text)
 		}
 		return err

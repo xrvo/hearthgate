@@ -1,27 +1,26 @@
 // Package view is the contract between the web UI's pages, its server core
-// and its live layer (ticket C0; plan B step 7, Decision B8).
+// and its live layer.
 //
 // A page that updates live is a View: a name, the query parameters it takes,
 // and Regions. Each Region is a piece of the page with an id and a Render
 // function, the same template the page itself uses for that piece. The SSE
-// hub (L1) re-renders a region when one of its Topics changes and pushes
-// {region, html} (Message) to the browser, where app.js (L2) swaps it in.
+// hub (live.go) re-renders a region when one of its Topics changes and pushes
+// {region, html} (Message) to the browser, where app.js swaps it in.
 // Without JavaScript the page simply doesn't update by itself.
 //
 // # Wiring in cmd/web
 //
-// W2 declares, in cmd/web/server.go, the three shared values every other
-// ticket uses by these names:
+// cmd/web/server.go declares three shared values:
 //
 //	var views view.Registry[*server] // pages register here; /live's allowlist
-//	var topics monitor.Notifier      // page topics (TopicProgress, ...): producers Notify, L1 Watches
-//	var sessionEnds view.SessionEnds // W2 calls End; L1 Listens
+//	var topics monitor.Notifier      // page topics (TopicProgress, ...): producers Notify, live.go watches
+//	var sessionEnds view.SessionEnds // server calls End; live.go listens
 //
-// A page registers its view from its own file, so no shared file changes:
+// A page registers its view from its own file:
 //
 //	func init() { views.Register(view.View[*server]{Name: "dashboard", ...}) }
 //
-// L1 serves GET /live?view=<name>&<params>: it looks the view up in views
+// live.go serves GET /live?view=<name>&<params>: it looks the view up in views
 // (an unknown name is a 404), keeps only the params the view declares (Pick),
 // renders a region when the store's Watch or topics' Watch reports one of
 // its Topics, at most once a second per region, and ends the stream when
@@ -31,12 +30,12 @@
 //
 // The page's <main> element carries AttrView with the view's name and
 // AttrQuery with its parameters (View.Query). Each region is an element with
-// id="<Region.ID>" and the AttrRegion attribute, whose children are exactly
+// id="<Region.ID>" and the data-live attribute, whose children are exactly
 // what Region.Render returns: app.js replaces the children, never the
 // element, so the id and attributes stay. Anything showing an age carries
-// AttrSince and AttrStaleAfter, which app.js reads to keep "N s ago" ticking
-// and to add ClassStale when no update has arrived in time (B11: a stalled
-// sampler must never look healthy).
+// data-since and data-stale-after, which app.js reads to keep "N s ago"
+// ticking and to add the "stale" class when no update has arrived in time
+// (a stalled sampler must never look healthy).
 package view
 
 import (
@@ -60,16 +59,15 @@ import (
 type Topic = monitor.Change
 
 // The page topics: changes that don't come from the store. Each is notified
-// on cmd/web's topics Notifier by the ticket named.
+// on cmd/web's topics Notifier.
 const (
 	// TopicProgress: an operation started, moved to a new step, logged a
-	// line or finished (P1's runner). The progress strip depends on it.
+	// line or finished (ops.go). The progress strip depends on it.
 	TopicProgress Topic = 1 << (16 + iota)
 	// TopicPending: hearthgate.yml or the generated files changed, so the
-	// pending-changes tray and the edge file marks may be different (P0, P1,
-	// P4, P8).
+	// pending-changes tray and the edge file marks may be different.
 	TopicPending
-	// TopicEdgeLog: new lines arrived from an edge log being followed (P7).
+	// TopicEdgeLog: new lines arrived from an edge log being followed.
 	TopicEdgeLog
 )
 
@@ -95,11 +93,11 @@ type Region[D any] struct {
 	// On lists the topics that make this region render again. Non-zero.
 	On Topic
 	// Render returns the region's inner HTML from the same template the page
-	// uses. It is called by L1 on its own goroutine, possibly concurrently
-	// for different regions and sessions, so it must only read d. ctx ends
-	// when the stream does. It must hold nothing the page wouldn't show to
-	// the same session, and never the edge's keys (they stay behind "Show
-	// the keys", outside every region).
+	// uses. It is called by the SSE hub on its own goroutine, possibly
+	// concurrently for different regions and sessions, so it must only read d.
+	// ctx ends when the stream does. It must hold nothing the page wouldn't
+	// show to the same session, and never the edge's keys (they stay behind
+	// "Show the keys", outside every region).
 	Render func(ctx context.Context, d D, in Input) (template.HTML, error)
 }
 
@@ -150,9 +148,9 @@ func (v View[D]) Query(params map[string]string) string {
 	return q.Encode()
 }
 
-// Registry holds every live view by name. Pages register in init(); W2
-// checks /live's view parameter against it; L1 looks views up. The zero
-// value is ready to use and all methods are safe for concurrent use.
+// Registry holds every live view by name. Pages register in init(); the
+// server checks /live's view parameter against it and the SSE hub looks views
+// up. The zero value is ready to use and all methods are safe for concurrent use.
 type Registry[D any] struct {
 	mu    sync.RWMutex
 	views map[string]View[D]
@@ -227,32 +225,22 @@ func (r *Registry[D]) Names() []string {
 }
 
 // Message is one SSE push: the JSON in a `data:` line of the default event
-// type. L1 produces it; app.js parses it and swaps the region with id Region,
-// through its one Trusted Types policy (hg-swap).
+// type. live.go produces it; app.js parses it and swaps the region with id
+// Region, through its one Trusted Types policy (hg-swap).
 type Message struct {
 	Region string `json:"region"`
 	HTML   string `json:"html"` // the region's inner HTML, as Render returned it
 }
 
-// Attributes and classes in page markup that app.js depends on.
+// Attributes on <main> that app.js reads to open the /live stream.
 const (
-	AttrView   = "data-live-view"  // on <main>: the view's name
-	AttrQuery  = "data-live-query" // on <main>: View.Query's output, appended to /live?view=<name>&
-	AttrRegion = "data-live"       // on each region's element (no value), beside its id
-	// AttrSince holds a time in RFC 3339 on an element whose text app.js
-	// replaces with "N s ago" (or min, h) each second.
-	AttrSince = "data-since"
-	// AttrStaleAfter, beside AttrSince, is the age in whole seconds past
-	// which app.js adds ClassStale to the element: StaleAfter times the
-	// source's cadence. The server adds ClassStale itself when the value is
-	// already stale at render time.
-	AttrStaleAfter = "data-stale-after"
-	ClassStale     = "stale"
+	AttrView  = "data-live-view"  // on <main>: the view's name
+	AttrQuery = "data-live-query" // on <main>: View.Query's output, appended to /live?view=<name>&
 )
 
-// SessionID names a session to the live layer. W2 picks it: an opaque value
-// that is never the cookie's secret (a hash of it, or a separate random
-// id), so no listener holds a credential.
+// SessionID names a session to the live layer: an opaque value that is never
+// the cookie's secret (a hash of it, or a separate random id), so no listener
+// holds a credential.
 type SessionID string
 
 // EndReason says why a session ended.
@@ -260,7 +248,7 @@ type EndReason int
 
 const (
 	EndLogout          EndReason = iota + 1 // the user signed out
-	EndPasswordChanged                      // the password changed: W2 ends every other session
+	EndPasswordChanged                      // the password changed: every other session ends
 	EndExpired                              // idle (1 h) or absolute (12 h) timeout
 )
 
@@ -276,12 +264,12 @@ func (r EndReason) String() string {
 	return fmt.Sprintf("EndReason(%d)", int(r))
 }
 
-// SessionEnds is the session-end hook. W2 calls End for every session that
-// ends, whatever the reason, after it has removed the session, so a stream
-// that reconnects fails auth. That includes expiry: W2 must notice a timeout
-// with a timer or a sweep, not only on the session's next request, because
-// an open stream makes no requests. An SSE stream doesn't count as activity
-// for the idle timeout. L1 listens and closes that session's streams.
+// SessionEnds is the session-end hook. The server calls End for every session
+// that ends, whatever the reason, after it has removed the session, so a
+// stream that reconnects fails auth. That includes expiry: the server notices
+// a timeout with a sweep, not only on the session's next request, because an
+// open stream makes no requests. An SSE stream doesn't count as activity for
+// the idle timeout. live.go listens and closes that session's streams.
 //
 // The zero value is ready to use; all methods are safe for concurrent use.
 // A SessionEnds must not be copied after first use.

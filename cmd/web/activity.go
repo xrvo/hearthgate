@@ -1,6 +1,5 @@
-// Ticket P6: Activity (plan B Decision B7, step 6). The events the store
-// kept, by day, newest first, with the four filters of monitor.Category and
-// a 30-day strip.
+// Activity: the events the store kept, by day, newest first, with the four
+// filters of monitor.Category and a 30-day strip.
 //
 //	GET /activity            ?filter=problems|changes|operations|certificates  ?day=2006-01-02
 //

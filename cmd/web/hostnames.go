@@ -1,8 +1,7 @@
-// Ticket P3: the Hostnames page (plan A Decisions 11 and 16: hostnames are
-// added by hand; plan B Decision "Navigation"). Adding, editing and removing
-// go through P0's core, so each is a saved edit in P1's tray until applied.
+// The Hostnames page. Adding, editing and removing go through configedit.go,
+// so each is a saved edit in the tray until applied.
 //
-//	GET  /hostnames                 the list; each name links to P5's /hostname?name=
+//	GET  /hostnames                 the list; each name links to /hostname?name=
 //	GET  /hostnames/new             the add form
 //	GET  /hostnames/edit?name=<h>   the edit form
 //	POST /hostnames/add             hostname, target, config-hash

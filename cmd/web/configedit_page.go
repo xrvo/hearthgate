@@ -1,9 +1,9 @@
-// Ticket P0: the hearthgate.yml page, which shows the file, adopts one
-// changed outside Hearthgate, undoes saved edits, and holds one small form
-// (the certificate settings) that goes through the whole core: the form,
-// config.Parse's problems by field, the canonical write.
+// The hearthgate.yml page, which shows the file, adopts one changed outside
+// Hearthgate, undoes saved edits, and holds one small form (the certificate
+// settings) that goes through the whole core: the form, config.Parse's
+// problems by field, the canonical write.
 //
-// How a page uses the core (P2, P3, P6):
+// How a page uses the core:
 //
 //	f := readConfigForm(r)
 //	email := f.Text("email")

@@ -1,7 +1,7 @@
-{{/* Ticket P4: the Edge page (plan A § Steps 4, Decision 23; plan B Decision
-23). Data: edgeView. Plain forms, POST-redirect-GET; every action is a P1
-operation shown in the strip. Text from the edge (status details, logs) is
-cleaned and capped before it gets here, and html/template escapes it. The
+{{/* The Edge page. Data: edgeView. Plain forms, POST-redirect-GET; every
+action is an operation shown in the strip. Text from the edge (status
+details, logs) is cleaned and capped before it gets here, and html/template
+escapes it. The
 edge's keys appear only when the request asked for them (keys=1), never in
 a live region. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol edge">
@@ -26,8 +26,8 @@ a live region. */}}
 <p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed since you last marked it done. Copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS and run the commands below, under Edge files.</p>
 {{- end}}
 
-{{/* P7: the "What Hearthgate sees from home" tiles go here, above Remote
-control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
+{{/* "What Hearthgate sees from home" tiles go here, above Remote control.
+They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{block "edge-monitoring" .}}{{end}}
 
 {{- if .SSHOn}}{{with .Remote}}
@@ -58,8 +58,7 @@ control. They work without SSH. Define "edge-monitoring" (data: edgeView). */}}
 </div>
 {{- end}}
 
-{{/* P7: container rows and the VPS meters go here. Define
-"edge-remote-monitoring" (data: edgeView). */}}
+{{/* Container rows and VPS meters (defined by partials/edge-monitoring.tmpl). */}}
 {{block "edge-remote-monitoring" $.Data}}{{end}}
 
 <div class="edge-status">
