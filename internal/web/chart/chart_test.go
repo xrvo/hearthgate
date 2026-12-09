@@ -31,20 +31,16 @@ var (
 )
 
 // cases are the golden files: every chart type, with empty, single-point,
-// all-missing, all-zero, extreme and negative series.
+// all-missing, all-zero and extreme series.
 func cases() map[string]template.HTML {
-	minute, hour, dayStep := time.Minute, time.Hour, 24*time.Hour
+	minute, hour := time.Minute, time.Hour
 	rtt := series("Round trip", UnitSeconds, minute, 0.042, 0.045, nan, 0.051, 0.12, 0.048, 0.044, nan, nan, 0.043)
-	reqs := series("Requests", UnitCount, hour, 120, 180, 240, 90, nan, nan, 30, 410, 520, 610, 480, 300, 260, 220, 200, 180, 170, 190, 240, 280, 330, 300, 250, 150)
-	errs := series("Server errors (5xx)", UnitCount, hour, 0, 0, 3, 0, nan, nan, 0, 12, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0)
 	extreme := series("Huge", UnitBytes, minute, math.MaxFloat64, -math.MaxFloat64, 1e300, math.Inf(1), 0, 5e14)
 	extreme.Points[3].Valid = true // a valid Inf must still never reach the markup
-	allMissing := series("Missing", UnitCount, minute, nan, nan, nan)
-	allZero := series("Zero", UnitCount, minute, 0, 0, 0, 0)
+	allMissing := series("Missing", UnitSeconds, minute, nan, nan, nan)
+	allZero := series("Zero", UnitSeconds, minute, 0, 0, 0, 0)
 	single := series("One", UnitSeconds, minute, 0.25)
-	negative := series("Delta", UnitLoad, minute, -2.5, -1, 0.5, 1.75, -0.25)
-	ratio := series("Availability", UnitRatio, dayStep, 1, 0.9995, 0.98, nan, 1, 1, 0.9)
-	empty := Series{Label: "Nothing", Unit: UnitCount, Step: minute}
+	empty := Series{Label: "Nothing", Unit: UnitSeconds, Step: minute}
 	slotsDay := make([]Slot, 30)
 	for i := range slotsDay {
 		st := StatusGood
@@ -66,25 +62,17 @@ func cases() map[string]template.HTML {
 	}
 	wide := Size{600, 200}
 	return map[string]template.HTML{
-		"spark_empty":      Sparkline(empty, Size{100, 30}),
-		"spark_single":     Sparkline(single, Size{100, 30}),
-		"spark_missing":    Sparkline(allMissing, Size{100, 30}),
-		"spark_zero":       Sparkline(allZero, Size{100, 30}),
-		"spark_gaps":       Sparkline(rtt, Size{100, 24}),
-		"spark_extreme":    Sparkline(extreme, Size{}),
-		"line_empty":       Line(empty, LineOptions{Size: wide, Title: "Nothing yet"}),
-		"line_single":      Line(single, LineOptions{Size: wide, Area: true}),
-		"line_missing":     Line(allMissing, LineOptions{Size: wide}),
-		"line_zero":        Line(allZero, LineOptions{Size: wide, Area: true}),
-		"line_extreme":     Line(extreme, LineOptions{Size: wide, Area: true}),
-		"line_negative":    Line(negative, LineOptions{Size: wide, Area: true}),
-		"line_ratio_fixed": Line(ratio, LineOptions{Size: wide, Title: "Availability", YMin: 0.9, YMax: 1}),
-		"line_bands": Line(reqs, LineOptions{Size: Size{1000, 240}, Title: "Requests through the edge", Area: true, Errors: &errs,
-			Bands: []Band{
-				{From: t0.Add(4 * hour), To: t0.Add(6 * hour), Status: StatusCritical, Label: "Tunnel down for 2 hours"},
-				{From: t0.Add(22 * hour), Status: StatusWarning},
-				{From: t0.Add(30 * hour), To: t0.Add(31 * hour), Status: StatusCritical, Label: "outside the range"},
-			}}),
+		"spark_empty":    Sparkline(empty, Size{100, 30}),
+		"spark_single":   Sparkline(single, Size{100, 30}),
+		"spark_missing":  Sparkline(allMissing, Size{100, 30}),
+		"spark_zero":     Sparkline(allZero, Size{100, 30}),
+		"spark_gaps":     Sparkline(rtt, Size{100, 24}),
+		"spark_extreme":  Sparkline(extreme, Size{}),
+		"line_empty":     Line(empty, LineOptions{Size: wide, Title: "Nothing yet"}),
+		"line_single":    Line(single, LineOptions{Size: wide}),
+		"line_missing":   Line(allMissing, LineOptions{Size: wide}),
+		"line_zero":      Line(allZero, LineOptions{Size: wide}),
+		"line_extreme":   Line(extreme, LineOptions{Size: wide}),
 		"line_hostile":   Line(Series{Label: hostile, Points: rtt.Points}, LineOptions{Title: hostile}),
 		"strip_empty":    UptimeStrip("Availability", nil, Size{600, 20}),
 		"strip_days":     UptimeStrip("Last 30 days", slotsDay, Size{600, 20}),
@@ -92,12 +80,8 @@ func cases() map[string]template.HTML {
 		"meter_good":     Meter("Disk", 3.4e9, 10e9, UnitBytes, StatusGood, Size{240, 32}),
 		"meter_over":     Meter("Load", 5.5, 2, UnitLoad, StatusCritical, Size{240, 32}),
 		"meter_zero_max": Meter("Memory", 1, 0, UnitBytes, StatusNone, Size{240, 32}),
-		"meter_nan":      Meter(hostile, nan, math.Inf(1), UnitCount, StatusWarning, Size{}),
+		"meter_nan":      Meter(hostile, nan, math.Inf(1), UnitSeconds, StatusWarning, Size{}),
 		"meter_small":    Meter("Ratio", 0.42, 1, UnitRatio, StatusGood, Size{200, 12}),
-		"bars_empty":     ErrorBars(empty, "Server errors", Size{600, 80}),
-		"bars_errors":    ErrorBars(errs, "", Size{600, 80}),
-		"bars_missing":   ErrorBars(allMissing, "Server errors", Size{600, 80}),
-		"bars_extreme":   ErrorBars(extreme, "Huge", Size{600, 30}),
 	}
 }
 
@@ -129,8 +113,8 @@ func TestGolden(t *testing.T) {
 // promises (title, data-chart, table twin, crosshair, readout target).
 func TestGoldenRules(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("testdata", "*.html"))
-	if err != nil || len(files) < len(cases()) {
-		t.Fatalf("golden files: %d, %v (run with -update)", len(files), err)
+	if err != nil || len(files) != len(cases()) {
+		t.Fatalf("golden files: %d, want %d, %v (run with -update)", len(files), len(cases()), err)
 	}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -153,7 +137,7 @@ func TestGoldenRules(t *testing.T) {
 			}
 		}
 		must := []string{`<svg class="chart" data-chart="`, `role="img"><title>`}
-		if strings.HasPrefix(out, "<figure") && !strings.Contains(out, ClassEmpty) {
+		if strings.HasPrefix(out, "<figure") && !strings.Contains(out, classEmpty) {
 			must = append(must, `data-x="`, `data-readout="`)
 		}
 		if strings.HasPrefix(out, "<figure") {
@@ -169,14 +153,9 @@ func TestGoldenRules(t *testing.T) {
 }
 
 func TestEveryStepIsAHoverTarget(t *testing.T) {
-	reqs := series("Requests", UnitCount, time.Hour, 1, 2, nan, 4)
-	for _, out := range []template.HTML{
-		Line(reqs, LineOptions{}),
-		ErrorBars(reqs, "e", Size{}),
-	} {
-		if got := strings.Count(string(out), `data-x="`); got != 4 {
-			t.Errorf("%d hover targets, want 4", got)
-		}
+	rtt := series("Round trip", UnitSeconds, time.Hour, 0.04, 0.05, nan, 0.08)
+	if got := strings.Count(string(Line(rtt, LineOptions{})), `data-x="`); got != 4 {
+		t.Errorf("line: %d hover targets, want 4", got)
 	}
 	strip := UptimeStrip("s", []Slot{{From: t0}, {From: t0.Add(time.Hour)}}, Size{})
 	if got := strings.Count(string(strip), `data-x="`); got != 2 {
@@ -185,7 +164,7 @@ func TestEveryStepIsAHoverTarget(t *testing.T) {
 }
 
 func TestMissingIsAGapNotZero(t *testing.T) {
-	out := string(Line(series("r", UnitCount, time.Minute, 1, nan, 1), LineOptions{}))
+	out := string(Line(series("r", UnitSeconds, time.Minute, 1, nan, 1), LineOptions{}))
 	if strings.Count(out, "h0") != 2 {
 		t.Errorf("a gap between two points should give two dots:\n%s", out)
 	}
@@ -200,14 +179,10 @@ func TestFormat(t *testing.T) {
 		u    Unit
 		want string
 	}{
-		{1234, UnitCount, "1,234"},
-		{0, UnitCount, "0"},
-		{2.5, UnitCount, "2.5"},
-		{-1234567, UnitCount, "-1,234,567"},
-		{-0.0001, UnitCount, "0"},
 		{0.042, UnitSeconds, "42 ms"},
 		{0.0042, UnitSeconds, "4.2 ms"},
 		{1.2, UnitSeconds, "1.2 s"},
+		{-1.2, UnitSeconds, "-1.2 s"},
 		{42, UnitSeconds, "42 s"},
 		{90, UnitSeconds, "1.5 min"},
 		{7200, UnitSeconds, "2 h"},
@@ -219,6 +194,7 @@ func TestFormat(t *testing.T) {
 		{0.9995, UnitRatio, "99.95%"},
 		{1, UnitRatio, "100%"},
 		{0.42, UnitLoad, "0.42"},
+		{-0.0001, UnitLoad, "0.00"},
 		{math.NaN(), UnitSeconds, "–"},
 		{math.Inf(-1), UnitBytes, "–"},
 	} {
@@ -227,7 +203,7 @@ func TestFormat(t *testing.T) {
 		}
 	}
 	for _, v := range []float64{math.MaxFloat64, -math.MaxFloat64, math.SmallestNonzeroFloat64} {
-		for u := UnitCount; u <= UnitLoad; u++ {
+		for u := UnitSeconds; u <= UnitLoad; u++ {
 			if s := Format(v, u); strings.Contains(s, "NaN") || strings.Contains(s, "Inf") || strings.Contains(s, "e+") {
 				t.Errorf("Format(%v, %d) = %q", v, u, s)
 			}

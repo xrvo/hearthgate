@@ -14,7 +14,6 @@ const (
 	padRight = 14
 	padTop   = 8
 	padAxis  = 22 // room for the time tick labels under the plot
-	errGap   = 6  // between the line plot and its error bars
 	maxAbs   = 1e15
 	maxSide  = 10000 // a larger Size is clamped to this
 	maxTicks = 12
@@ -116,24 +115,9 @@ func niceStep(raw float64) float64 {
 }
 
 // fitScale fits the value axis to series values: from zero (or the most
-// negative value) to a round number above the largest, or the fixed range
-// lo..hi when that is a usable one.
-func fitScale(s Series, unit Unit, fixLo, fixHi, top, bot float64) scale {
+// negative value) to a round number above the largest.
+func fitScale(s Series, top, bot float64) scale {
 	sc := scale{top: top, bot: bot}
-	fixLo, fixHi = finite(fixLo), finite(fixHi)
-	if fixHi > fixLo {
-		sc.lo, sc.hi = fixLo, fixHi
-		st := niceStep((fixHi - fixLo) / 4)
-		start := math.Ceil(fixLo/st) * st
-		for i := 0; i < maxTicks; i++ {
-			v := start + float64(i)*st
-			if v > fixHi+st*1e-9 {
-				break
-			}
-			sc.ticks = append(sc.ticks, snap(v, st))
-		}
-		return sc
-	}
 	lo, hi := 0.0, 0.0
 	for _, p := range s.Points {
 		if v, ok := value(p); ok {
@@ -144,9 +128,6 @@ func fitScale(s Series, unit Unit, fixLo, fixHi, top, bot float64) scale {
 		hi = lo + 1
 	}
 	st := niceStep((hi - lo) / 4)
-	if unit == UnitCount && st < 1 {
-		st = 1
-	}
 	sc.lo, sc.hi = math.Floor(lo/st)*st, math.Ceil(hi/st)*st
 	if sc.hi <= sc.lo {
 		sc.hi = sc.lo + st
@@ -173,22 +154,12 @@ func snap(v, st float64) float64 {
 type taxis struct {
 	left, width float64
 	n           int
-	t0          time.Time
 	step        time.Duration
 }
 
 func (a taxis) slot() float64 { return a.width / float64(a.n) }
 
 func (a taxis) x(i int) float64 { return a.left + (float64(i)+0.5)*a.slot() }
-
-// xt maps a time to x, clamped to the axis; the zero time is its end.
-func (a taxis) xt(t time.Time) float64 {
-	if t.IsZero() {
-		return a.left + a.width
-	}
-	f := float64(t.Sub(a.t0)) / (float64(a.step) * float64(a.n))
-	return a.left + math.Max(0, math.Min(1, f))*a.width
-}
 
 func (a taxis) span() float64 { return float64(a.step) * float64(a.n) }
 
@@ -235,7 +206,7 @@ func tickIndexes(n int) []int {
 // --- shared pieces ---
 
 func svgOpen(b *buf, kind string, w, h float64, stretch bool, title string) {
-	b.w(`<svg class="`, ClassChart, `" `, AttrChart, `="`, kind, `" viewBox="0 0 `, num(w), " ", num(h), `"`)
+	b.w(`<svg class="`, classChart, `" `, attrChart, `="`, kind, `" viewBox="0 0 `, num(w), " ", num(h), `"`)
 	if stretch {
 		b.w(` preserveAspectRatio="none"`)
 	}
@@ -243,7 +214,7 @@ func svgOpen(b *buf, kind string, w, h float64, stretch bool, title string) {
 }
 
 func figureOpen(b *buf, title string) {
-	b.w(`<figure class="`, ClassChart, `">`)
+	b.w(`<figure class="`, classChart, `">`)
 	if title != "" {
 		b.w(`<figcaption>`, esc(title), `</figcaption>`)
 	}
@@ -254,21 +225,21 @@ func hline(b *buf, class string, x1, x2, y float64) {
 }
 
 func crosshair(b *buf, top, bot float64) {
-	b.w(`<line class="`, ClassCrosshair, `" x1="-1" y1="`, num(top), `" x2="-1" y2="`, num(bot), `" vector-effect="non-scaling-stroke"/>`)
+	b.w(`<line class="`, classCrosshair, `" x1="-1" y1="`, num(top), `" x2="-1" y2="`, num(bot), `" vector-effect="non-scaling-stroke"/>`)
 }
 
 // hoverAttrs are a hover target's data attributes.
 func hoverAttrs(cx float64, readout string) string {
-	return " " + AttrX + `="` + num(cx) + `"` + attr(AttrReadout, readout)
+	return " " + attrX + `="` + num(cx) + `"` + attr(attrReadout, readout)
 }
 
 func hit(b *buf, x, y, w, h, cx float64, readout string) {
-	b.w(`<rect class="`, ClassHit, `" x="`, num(x), `" y="`, num(y), `" width="`, num(w), `" height="`, num(h),
+	b.w(`<rect class="`, classHit, `" x="`, num(x), `" y="`, num(y), `" width="`, num(w), `" height="`, num(h),
 		`" fill-opacity="0"`, hoverAttrs(cx, readout), `><title>`, esc(readout), `</title></rect>`)
 }
 
 func readoutTarget(b *buf) {
-	b.w(`<p class="`, ClassReadout, `" `, AttrReadoutTarget, `="" aria-hidden="true"></p>`)
+	b.w(`<p class="`, classReadout, `" `, attrReadoutTarget, `="" aria-hidden="true"></p>`)
 }
 
 func text(b *buf, class string, x, y float64, anchor, s string) {
@@ -280,8 +251,8 @@ func text(b *buf, class string, x, y float64, anchor, s string) {
 }
 
 // table writes the table twin; each row's first cell is its header.
-func table(b *buf, summary string, head []string, rows [][]string, extra func()) {
-	b.w(`<details class="`, ClassTable, `"><summary>`, esc(summary), `</summary><table><thead><tr>`)
+func table(b *buf, summary string, head []string, rows [][]string) {
+	b.w(`<details class="`, classTable, `"><summary>`, esc(summary), `</summary><table><thead><tr>`)
 	for _, h := range head {
 		b.w(`<th scope="col">`, esc(h), `</th>`)
 	}
@@ -300,11 +271,7 @@ func table(b *buf, summary string, head []string, rows [][]string, extra func())
 		}
 		b.w(`</tr>`)
 	}
-	b.w(`</tbody></table>`)
-	if extra != nil {
-		extra()
-	}
-	b.w(`</details>`)
+	b.w(`</tbody></table></details>`)
 }
 
 func formatPoint(p Point, u Unit) string {
@@ -315,44 +282,34 @@ func formatPoint(p Point, u Unit) string {
 }
 
 // yTicks writes the value axis: grid lines and their labels.
-func yTicks(b *buf, sc scale, unit Unit, left, right float64, labels bool) {
+func yTicks(b *buf, sc scale, unit Unit, left, right float64) {
 	for _, t := range sc.ticks {
-		cls := ClassGrid
+		cls := classGrid
 		if t == 0 || t == sc.lo {
-			cls += " " + ClassBase
+			cls += " " + classBase
 		}
 		y := sc.y(t)
 		hline(b, cls, left, right, y)
-		if labels {
-			text(b, ClassAxis, left-6, y+4, "end", Format(t, unit))
-		}
+		text(b, classAxis, left-6, y+4, "end", Format(t, unit))
 	}
 }
 
 func xLabels(b *buf, ax taxis, points []Point, y float64) {
 	layout := ax.axisLayout()
 	for _, i := range tickIndexes(ax.n) {
-		text(b, ClassAxis, ax.x(i), y, "middle", points[i].T.Format(layout))
+		text(b, classAxis, ax.x(i), y, "middle", points[i].T.Format(layout))
 	}
 }
 
 // path returns the line through s's valid points, broken at gaps. A lone
 // point is a zero-length segment, which the round line cap draws as a dot.
-// With area, it returns instead the closed fill down to base.
-func path(s Series, x func(int) float64, y func(float64) float64, area bool, base float64) string {
+func path(s Series, x func(int) float64, y func(float64) float64) string {
 	var d strings.Builder
 	var seg [][2]float64
 	flush := func() {
-		switch {
-		case len(seg) == 0:
-		case area && len(seg) > 1:
-			d.WriteString("M" + num(seg[0][0]) + " " + num(base))
-			for _, p := range seg {
-				d.WriteString("L" + num(p[0]) + " " + num(p[1]))
-			}
-			d.WriteString("L" + num(seg[len(seg)-1][0]) + " " + num(base) + "Z")
-		case area:
-		case len(seg) == 1:
+		switch len(seg) {
+		case 0:
+		case 1:
 			d.WriteString("M" + num(seg[0][0]) + " " + num(seg[0][1]) + "h0")
 		default:
 			for i, p := range seg {
@@ -379,30 +336,7 @@ func path(s Series, x func(int) float64, y func(float64) float64, area bool, bas
 
 func linePath(b *buf, d string) {
 	if d != "" {
-		b.w(`<path class="`, ClassLine, `" d="`, d, `" fill="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`)
-	}
-}
-
-func areaPath(b *buf, d string) {
-	if d != "" {
-		b.w(`<path class="`, ClassArea, `" d="`, d, `"/>`)
-	}
-}
-
-// bars writes one bar per step above zero, in the critical colour.
-func bars(b *buf, s Series, ax taxis, sc scale, n int) {
-	bw := math.Max(ax.slot()*0.7, 0.5)
-	base := sc.y(math.Max(sc.lo, 0))
-	layout := ax.readoutLayout()
-	for i, p := range s.Points[:min(n, len(s.Points))] {
-		v, ok := value(p)
-		if !ok || v <= 0 {
-			continue
-		}
-		y := sc.y(v)
-		b.w(`<rect class="`, ClassBar, " ", ClassCritical, `" x="`, num(ax.x(i)-bw/2), `" y="`, num(y),
-			`" width="`, num(bw), `" height="`, num(base-y), `"><title>`,
-			esc(p.T.Format(layout)+" · "+labelled(s.Label, Format(v, s.Unit))), `</title></rect>`)
+		b.w(`<path class="`, classLine, `" d="`, d, `" fill="none" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`)
 	}
 }
 
@@ -442,7 +376,7 @@ func sparkline(s Series, size Size) template.HTML {
 			}
 			return h - pad - (v-lo)/(hi-lo)*(h-2*pad)
 		}
-		linePath(&b, path(s, x, y, false, 0))
+		linePath(&b, path(s, x, y))
 	}
 	b.w(`</svg>`)
 	return b.html()
@@ -455,121 +389,40 @@ func lineChart(s Series, opt LineOptions) template.HTML {
 		title = s.Label
 	}
 	n := len(s.Points)
-	errs := opt.Errors
-	if errs != nil && len(errs.Points) == 0 {
-		errs = nil
-	}
 	axisBot := h - padAxis
-	plotBot, errTop := axisBot, axisBot
-	if errs != nil {
-		errTop = axisBot - math.Max(16, math.Round(h*0.16))
-		plotBot = errTop - errGap
-	}
 	right := w - padRight
-	sc := fitScale(s, s.Unit, opt.YMin, opt.YMax, padTop, plotBot)
+	sc := fitScale(s, padTop, axisBot)
 	ax := taxis{left: padLeft, width: right - padLeft, n: n, step: stepOf(s)}
-	if n > 0 {
-		ax.t0 = s.Points[0].T
-	}
 
 	var b buf
 	figureOpen(&b, opt.Title)
 	svgOpen(&b, "line", w, h, false, title)
-	yTicks(&b, sc, s.Unit, padLeft, right, true)
+	yTicks(&b, sc, s.Unit, padLeft, right)
 	if n == 0 {
-		text(&b, ClassAxis+" "+ClassEmpty, padLeft+ax.width/2, (padTop+plotBot)/2+4, "middle", noData)
+		text(&b, classAxis+" "+classEmpty, padLeft+ax.width/2, (padTop+axisBot)/2+4, "middle", noData)
 	} else {
-		for _, band := range opt.Bands {
-			x0, x1 := ax.xt(band.From), ax.xt(band.To)
-			if x1 <= x0 {
-				continue
-			}
-			label := band.Label
-			if label == "" {
-				label = band.Status.Word()
-			}
-			b.w(`<rect class="`, ClassBand, " ", band.Status.Class(), `" x="`, num(x0), `" y="`, num(padTop),
-				`" width="`, num(x1-x0), `" height="`, num(plotBot-padTop), `"><title>`, esc(label), `</title></rect>`)
-		}
-		if opt.Area {
-			areaPath(&b, path(s, ax.x, sc.y, true, sc.y(math.Max(sc.lo, math.Min(sc.hi, 0)))))
-		}
-		linePath(&b, path(s, ax.x, sc.y, false, 0))
-		if errs != nil {
-			es := fitScale(*errs, errs.Unit, 0, 0, errTop, axisBot)
-			hline(&b, ClassGrid+" "+ClassBase, padLeft, right, axisBot)
-			bars(&b, *errs, ax, es, n)
-		}
+		linePath(&b, path(s, ax.x, sc.y))
 		xLabels(&b, ax, s.Points, h-6)
 	}
 	crosshair(&b, padTop, axisBot)
 	if n > 0 {
 		layout := ax.readoutLayout()
 		for i, p := range s.Points {
-			r := p.T.Format(layout) + " · "
-			if errs != nil {
-				r += labelled(s.Label, formatPoint(p, s.Unit))
-				if i < len(errs.Points) {
-					r += " · " + labelled(errs.Label, formatPoint(errs.Points[i], errs.Unit))
-				}
-			} else {
-				r += formatPoint(p, s.Unit)
-			}
+			r := p.T.Format(layout) + " · " + formatPoint(p, s.Unit)
 			hit(&b, padLeft+float64(i)*ax.slot(), padTop, ax.slot(), axisBot-padTop, ax.x(i), r)
 		}
 	}
 	b.w(`</svg>`)
 
-	b.w(`<p class="`, ClassLegend, `"><span class="`, ClassKey, " ", ClassKeyLine, `"></span>`, esc(s.Label))
-	if errs != nil {
-		b.w(`<span class="`, ClassKey, " ", ClassKeyBar, " ", ClassCritical, `"></span>`, esc(errs.Label))
-	}
-	b.w(`</p>`)
+	b.w(`<p class="`, classLegend, `"><span class="`, classKey, " ", classKeyLine, `"></span>`, esc(s.Label), `</p>`)
 	readoutTarget(&b)
 
-	head := []string{"Time", s.Label}
-	if errs != nil {
-		head = append(head, errs.Label)
-	}
 	tl := tableLayout(ax.step)
-	var rows [][]string
-	for i, p := range s.Points {
-		r := []string{p.T.Format(tl), formatPoint(p, s.Unit)}
-		if errs != nil {
-			e := noData
-			if i < len(errs.Points) {
-				e = formatPoint(errs.Points[i], errs.Unit)
-			}
-			r = append(r, e)
-		}
-		rows = append(rows, r)
+	rows := make([][]string, 0, n)
+	for _, p := range s.Points {
+		rows = append(rows, []string{p.T.Format(tl), formatPoint(p, s.Unit)})
 	}
-	var shown []Band
-	for _, band := range opt.Bands {
-		if n > 0 && ax.xt(band.To) > ax.xt(band.From) {
-			shown = append(shown, band)
-		}
-	}
-	var bands func()
-	if len(shown) > 0 {
-		bands = func() {
-			b.w(`<ul>`)
-			for _, band := range shown {
-				line := band.Status.Word() + ": " + band.From.Format(tl) + " – "
-				if band.To.IsZero() {
-					line += "now"
-				} else {
-					line += band.To.Format(tl)
-				}
-				if band.Label != "" {
-					line += " (" + band.Label + ")"
-				}
-				b.w(`<li>`, esc(line), `</li>`)
-			}
-			b.w(`</ul>`)
-		}
-	}
-	table(&b, title, head, rows, bands)
+	table(&b, title, []string{"Time", s.Label}, rows)
 	b.w(`</figure>`)
 	return b.html()
 }
@@ -588,7 +441,7 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 	svgOpen(&b, "strip", w, h, true, title)
 	n := len(slots)
 	if n == 0 {
-		b.w(`<rect class="`, ClassCell, " ", ClassNone, `" x="0" y="0" width="`, num(w), `" height="`, num(h),
+		b.w(`<rect class="`, classCell, " ", classNone, `" x="0" y="0" width="`, num(w), `" height="`, num(h),
 			`"`, hoverAttrs(w/2, noData), `><title>`, noData, `</title></rect>`)
 	}
 	cw := w / float64(max(n, 1))
@@ -598,7 +451,7 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 	}
 	for i, s := range slots {
 		t := slotText(s)
-		b.w(`<rect class="`, ClassCell, " ", s.Status.Class(), `" x="`, num(float64(i)*cw+gap/2), `" y="0" width="`,
+		b.w(`<rect class="`, classCell, " ", s.Status.Class(), `" x="`, num(float64(i)*cw+gap/2), `" y="0" width="`,
 			num(cw-gap), `" height="`, num(h), `"`, hoverAttrs((float64(i)+0.5)*cw, t), `><title>`, esc(t), `</title></rect>`)
 	}
 	crosshair(&b, 0, h)
@@ -615,7 +468,7 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 	for _, s := range slots {
 		rows = append(rows, []string{s.From.Format(layout), s.Status.Word(), s.Label})
 	}
-	table(&b, title, []string{"From", "Status", "Detail"}, rows, nil)
+	table(&b, title, []string{"From", "Status", "Detail"}, rows)
 	b.w(`</figure>`)
 	return b.html()
 }
@@ -637,61 +490,12 @@ func meter(label string, value, maxV float64, unit Unit, status Status, size Siz
 	by := h - bh
 	if h >= 24 {
 		ty := by - 6
-		text(&b, ClassLabel, 0, ty, "", label)
-		text(&b, ClassLabel, w, ty, "end", shown)
+		text(&b, classLabel, 0, ty, "", label)
+		text(&b, classLabel, w, ty, "end", shown)
 	}
 	r := num(bh / 2)
-	b.w(`<rect class="`, ClassTrack, `" x="0" y="`, num(by), `" width="`, num(w), `" height="`, num(bh), `" rx="`, r, `"/>`)
-	b.w(`<rect class="`, ClassFill, " ", status.Class(), `" x="0" y="`, num(by), `" width="`, num(w*ratio), `" height="`, num(bh), `" rx="`, r, `"/>`)
+	b.w(`<rect class="`, classTrack, `" x="0" y="`, num(by), `" width="`, num(w), `" height="`, num(bh), `" rx="`, r, `"/>`)
+	b.w(`<rect class="`, classFill, " ", status.Class(), `" x="0" y="`, num(by), `" width="`, num(w*ratio), `" height="`, num(bh), `" rx="`, r, `"/>`)
 	b.w(`</svg>`)
-	return b.html()
-}
-
-func errorBars(s Series, title string, size Size) template.HTML {
-	w, h := dims(size, Size{600, 80})
-	if title == "" {
-		title = s.Label
-	}
-	n := len(s.Points)
-	labels := h >= 48
-	axisBot := h - 1
-	if labels {
-		axisBot = h - padAxis
-	}
-	right := w - padRight
-	sc := fitScale(s, s.Unit, 0, 0, padTop, axisBot)
-	ax := taxis{left: padLeft, width: right - padLeft, n: n, step: stepOf(s)}
-
-	var b buf
-	figureOpen(&b, title)
-	svgOpen(&b, "bars", w, h, false, title)
-	hline(&b, ClassGrid+" "+ClassBase, padLeft, right, axisBot)
-	if labels {
-		text(&b, ClassAxis, padLeft-6, padTop+4, "end", Format(sc.hi, s.Unit))
-		text(&b, ClassAxis, padLeft-6, axisBot+4, "end", Format(sc.lo, s.Unit))
-	}
-	if n == 0 {
-		text(&b, ClassAxis+" "+ClassEmpty, padLeft+ax.width/2, (padTop+axisBot)/2+4, "middle", noData)
-	} else {
-		ax.t0 = s.Points[0].T
-		bars(&b, s, ax, sc, n)
-		if labels {
-			xLabels(&b, ax, s.Points, h-6)
-		}
-	}
-	crosshair(&b, padTop, axisBot)
-	layout := ax.readoutLayout()
-	for i, p := range s.Points {
-		hit(&b, padLeft+float64(i)*ax.slot(), padTop, ax.slot(), axisBot-padTop, ax.x(i), p.T.Format(layout)+" · "+formatPoint(p, s.Unit))
-	}
-	b.w(`</svg>`)
-	readoutTarget(&b)
-	rows := make([][]string, 0, n)
-	tl := tableLayout(ax.step)
-	for _, p := range s.Points {
-		rows = append(rows, []string{p.T.Format(tl), formatPoint(p, s.Unit)})
-	}
-	table(&b, title, []string{"Time", s.Label}, rows, nil)
-	b.w(`</figure>`)
 	return b.html()
 }
