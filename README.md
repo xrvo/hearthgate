@@ -43,7 +43,7 @@ Hearthgate is deliberately small. The web UI is for you, the owner, with one pas
 
 ## Requirements
 
-- At home: Linux with kernel 5.6+ (built-in WireGuard) and Docker 28 or newer with Compose v2. The home compose file sets `gw_priority`, which older engines don't know.
+- At home: Linux with kernel 5.6+ (built-in WireGuard) and Docker 28.1 or newer with Compose v2. The home compose file sets `gw_priority` and `interface_name`, which older engines don't know.
 - A VPS with a public IP, kernel 5.6+, Docker with Compose 2.17 or newer, and `443/tcp`, `80/tcp` and `51820/udp` open.
 - A DNS record for each hostname you publish, pointing at the VPS.
 - Optional: an SSH user on the VPS that can run `docker`, so the UI installs and updates the edge for you. Without it you copy the edge's files yourself.
@@ -226,7 +226,7 @@ nft add chain ip hearthgate forward '{ type filter hook forward priority filter;
 nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' meta l4proto tcp ct original proto-dst 8484 ct direction original drop
 ```
 
-To keep it across reboots, save `nft list table ip hearthgate` in your system's nftables configuration with `table ip hearthgate` and `flush table ip hearthgate` above it (so reloads replace rather than duplicate the rule, without a `flush ruleset` that would also remove Docker's tables). Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks. The check assumes the UI is published on 8484.
+To keep it across reboots, save `nft list table ip hearthgate` in your system's nftables configuration with `table ip hearthgate` and `flush table ip hearthgate` above it (so reloads replace rather than duplicate the rule, without a `flush ruleset` that would also remove Docker's tables). Docker Desktop has no host firewall to add it to: there, keep apps you don't trust off both networks. Desktop also routes between its networks, so an app on mgmt reaches the UI at Hearthgate's address on `hearthgate-lan` too (on Linux, Docker keeps its networks apart). The check assumes the UI is published on 8484.
 
 **For a bug report,** **Settings → Support bundle** downloads one `.tar.gz` in place of a shell (the Hearthgate image has none). Every secret in it reads `<redacted>`, but it holds your hostnames, the VPS's address and recent activity: read it before you share it.
 
@@ -326,7 +326,7 @@ gh attestation verify oci://ghcr.io/xrvo/hearthgate:0.2.0 --owner xrvo
 
 Sign-in is one password, chosen with a one-time code that only someone who can read the server's logs gets. Sessions last an hour idle and twelve hours at most, wrong passwords back off (per address, under a global ceiling; on Docker Desktop all clients share one address), every change needs a CSRF token and a same-origin request, and the page allows no inline script. The UI's certificate is its own, self-signed and fingerprinted in the log.
 
-- **It refuses connections on its `hearthgate-mgmt` address,** so hubs and agents can't reach the sign-in page that way. Through the host's published port they can: see [If apps can reach the UI](#status-and-troubleshooting).
+- **It refuses connections from `hearthgate-mgmt` and `hearthgate-dmz`,** so hubs, agents and apps can't reach the sign-in page directly. Through the host's published port they can: see [If apps can reach the UI](#status-and-troubleshooting).
 - **With SSH on,** it controls the VPS through its own key. **Without SSH,** it holds no credential for the VPS.
 - **On the manual path** the browser shows the edge's private key and preshared key only when you ask, only to a signed-in session, and never cached. The home private key is never shown.
 - **The VPS is hostile to the UI too.** Edge logs, check results and SSH errors are shown as escaped text, stripped of control codes, cut to a length and never acted on.

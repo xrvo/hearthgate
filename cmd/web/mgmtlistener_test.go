@@ -79,73 +79,65 @@ func mgmtTestRequest(c net.Conn) (string, error) {
 	return string(b), err
 }
 
-// CM2 / SR8: connections arriving on mgmt or link-local addresses, from mgmt,
-// DMZ, or link-local peers (weak-host-model bypass), or with unparseable
-// addresses are closed before TLS or HTTP; LAN and loopback clients are served.
+// CM2 / SR8 / CY9: connections from mgmt, DMZ or link-local peers, or with an
+// unparseable peer, are closed before TLS or HTTP, whichever local address
+// they reached; any other peer is served, on the mgmt address too (Docker
+// Desktop forwards the published port there at random, CY8).
 func TestRefuseMgmt(t *testing.T) {
 	ln := pipeListener{conns: make(chan net.Conn, 4), closed: make(chan struct{}), once: &sync.Once{}}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "served") })}
 	go srv.Serve(refuseMgmt(ln))
 	defer srv.Close()
 
-	// Refused local addresses: mgmt IPv4, IPv4-mapped mgmt, IPv6 & IPv4 link-local.
-	for _, local := range []string{
-		"10.210.2.130:8484",
-		"10.210.2.2:8484",
-		"[::ffff:10.210.2.200]:8484",
-		"[fe80::1%eth0]:8484",
-		"[fe80::1]:8484",
-		"169.254.1.10:8484",
-		"[::ffff:169.254.1.10]:8484",
-	} {
-		if got, err := mgmtTestRequest(ln.dial(local)); got != "" {
-			t.Errorf("arriving on %s: served %q (%v)", local, got, err)
+	// Refused peers, on the LAN address (weak host model) and on the mgmt address.
+	for _, local := range []string{"172.18.0.3:8484", "10.210.2.129:8484", "[::ffff:10.210.2.129]:8484"} {
+		for _, remote := range []string{
+			"10.210.2.130:54321",
+			"10.210.2.1:54321", // the host, by its mgmt bridge address
+			"[::ffff:10.210.2.130]:54321",
+			"10.210.1.130:54321",
+			"[::ffff:10.210.1.130]:54321",
+			"[fe80::2%eth0]:54321",
+			"[fe80::2]:54321",
+			"169.254.1.20:54321",
+			"[::ffff:169.254.1.20]:54321",
+		} {
+			if got, err := mgmtTestRequest(ln.dialFrom(local, remote)); got != "" {
+				t.Errorf("%s <- %s: served %q (%v)", local, remote, got, err)
+			}
 		}
 	}
 
-	// Refused remote addresses even when targeting the UI's LAN address
-	// (weak-host-model bypass from mgmt/DMZ or link-local).
-	for _, remote := range []string{
-		"10.210.2.130:54321",
-		"[::ffff:10.210.2.130]:54321",
-		"10.210.1.130:54321",
-		"[::ffff:10.210.1.130]:54321",
-		"[fe80::2%eth0]:54321",
-		"[fe80::2]:54321",
-		"169.254.1.20:54321",
-	} {
-		if got, err := mgmtTestRequest(ln.dialFrom("172.18.0.3:8484", remote)); got != "" {
-			t.Errorf("from %s to LAN: served %q (%v)", remote, got, err)
-		}
-	}
-
-	// Unparseable or missing local/remote addresses fail closed.
+	// Unparseable or missing peer addresses fail closed.
 	validLAN := net.TCPAddrFromAddrPort(netip.MustParseAddrPort("172.18.0.3:8484"))
-	validPeer := net.TCPAddrFromAddrPort(netip.MustParseAddrPort("172.18.0.10:54321"))
 	badCases := []struct {
-		name          string
-		local, remote net.Addr
+		name   string
+		remote net.Addr
 	}{
-		{"bad local string", rawAddr("pipe"), validPeer},
-		{"bad remote string", validLAN, rawAddr("pipe")},
-		{"nil local", nil, validPeer},
-		{"nil remote", validLAN, nil},
-		{"typed nil local TCPAddr", (*net.TCPAddr)(nil), validPeer},
-		{"empty local TCPAddr IP", &net.TCPAddr{Port: 8484}, validPeer},
-		{"empty remote TCPAddr IP", validLAN, &net.TCPAddr{Port: 54321}},
-		{"string link-local local", rawAddr("[fe80::1%eth0]:8484"), validPeer},
-		{"string link-local remote", validLAN, rawAddr("[fe80::2%eth0]:54321")},
+		{"bad remote string", rawAddr("pipe")},
+		{"nil remote", nil},
+		{"typed nil remote TCPAddr", (*net.TCPAddr)(nil)},
+		{"empty remote TCPAddr IP", &net.TCPAddr{Port: 54321}},
+		{"string link-local remote", rawAddr("[fe80::2%eth0]:54321")},
+		{"string mgmt remote", rawAddr("10.210.2.130:54321")},
 	}
 	for _, tc := range badCases {
-		if got, err := mgmtTestRequest(ln.dialAddr(tc.local, tc.remote)); got != "" {
+		if got, err := mgmtTestRequest(ln.dialAddr(validLAN, tc.remote)); got != "" {
 			t.Errorf("%s: served %q (%v)", tc.name, got, err)
 		}
 	}
 
-	// Valid LAN, loopback, and IPv6 ULA addresses pass.
-	for _, local := range []string{"172.18.0.3:8484", "10.210.1.3:8484", "10.210.3.1:8484", "[fd00::3]:8484"} {
-		if got, err := mgmtTestRequest(ln.dial(local)); !strings.Contains(got, "served") {
-			t.Errorf("arriving on %s: %q, %v; want it served", local, got, err)
+	// CY9: a LAN peer is served whichever local address it reached, the mgmt
+	// address included (Docker Desktop's forward from 192.168.65.1, a LAN
+	// client, the lan gateway).
+	for _, local := range []string{
+		"172.18.0.3:8484", "10.210.2.129:8484", "[::ffff:10.210.2.129]:8484",
+		"10.210.1.3:8484", "10.210.3.1:8484", "[fd00::3]:8484",
+	} {
+		for _, remote := range []string{"172.18.0.10:54321", "192.168.65.1:40000", "172.19.0.1:40001", "[::ffff:192.168.1.20]:40002"} {
+			if got, err := mgmtTestRequest(ln.dialFrom(local, remote)); !strings.Contains(got, "served") {
+				t.Errorf("%s <- %s: %q, %v; want it served", local, remote, got, err)
+			}
 		}
 	}
 	for _, pair := range [][2]string{
@@ -157,38 +149,71 @@ func TestRefuseMgmt(t *testing.T) {
 			t.Errorf("%s <- %s: %q, %v; want it served", pair[0], pair[1], got, err)
 		}
 	}
-	if got, err := mgmtTestRequest(ln.dialAddr(rawAddr("172.18.0.3:8484"), rawAddr("172.18.0.10:54321"))); !strings.Contains(got, "served") {
-		t.Errorf("valid rawAddr pair: %q, %v; want it served", got, err)
+	// The local address plays no part, even when it can't be read.
+	for _, local := range []net.Addr{nil, rawAddr("pipe"), rawAddr("172.18.0.3:8484")} {
+		if got, err := mgmtTestRequest(ln.dialAddr(local, rawAddr("172.18.0.10:54321"))); !strings.Contains(got, "served") {
+			t.Errorf("local %v <- LAN peer: %q, %v; want it served", local, got, err)
+		}
 	}
 }
 
-// SR8: any extra address (such as an IPv6 ULA) or zone discovered on an
-// interface carrying a config.MgmtSubnet address is also refused, while a
-// non-mgmt IPv6 ULA continues to be served.
+// SR8 / CY9: a peer on any network of an interface carrying a
+// config.MgmtSubnet address (such as an IPv6 ULA) or with that interface's
+// zone is refused; a peer on another ULA is served, whatever it reached.
 func TestRefuseMgmtInterfaceAddrsAndZones(t *testing.T) {
 	ln := pipeListener{conns: make(chan net.Conn, 4), closed: make(chan struct{}), once: &sync.Once{}}
 	wrapped := mgmtRefusingListener{
-		Listener:  ln,
-		mgmt:      netip.MustParsePrefix(config.MgmtSubnet),
-		dmz:       netip.MustParsePrefix(config.DMZSubnet),
-		mgmtAddrs: map[netip.Addr]struct{}{netip.MustParseAddr("fd00:2::130"): {}},
-		mgmtZones: map[string]struct{}{"eth1": {}, "7": {}},
+		Listener:     ln,
+		mgmt:         netip.MustParsePrefix(config.MgmtSubnet),
+		dmz:          netip.MustParsePrefix(config.DMZSubnet),
+		mgmtPrefixes: []netip.Prefix{netip.MustParsePrefix("10.210.2.0/24"), netip.MustParsePrefix("fd00:2::/64")},
+		mgmtZones:    map[string]struct{}{"eth1": {}, "7": {}},
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "served") })}
 	go srv.Serve(wrapped)
 	defer srv.Close()
 
 	for _, pair := range [][2]string{
-		{"[fd00:2::130]:8484", "[fd00::10]:54321"},
-		{"[fd00::3%eth1]:8484", "[fd00::10]:54321"},
-		{"[fd00::3%7]:8484", "[fd00::10]:54321"},
+		{"[fd00::3]:8484", "[fd00:2::10]:54321"},
+		{"[fd00:2::130]:8484", "[fd00:2::131]:54321"},
 		{"[fd00::3]:8484", "[fd00::10%eth1]:54321"},
+		{"[fd00::3]:8484", "[fd00::10%7]:54321"},
 	} {
 		if got, err := mgmtTestRequest(ln.dialFrom(pair[0], pair[1])); got != "" {
 			t.Errorf("%s <- %s: served %q (%v)", pair[0], pair[1], got, err)
 		}
 	}
-	if got, err := mgmtTestRequest(ln.dialFrom("[fd00::3]:8484", "[fd00::10]:54321")); !strings.Contains(got, "served") {
-		t.Errorf("non-mgmt IPv6 ULA: %q, %v; want it served", got, err)
+	for _, pair := range [][2]string{
+		{"[fd00::3]:8484", "[fd00::10]:54321"},
+		{"[fd00:2::130]:8484", "[fd00::10]:54321"},
+		{"[fd00::3%eth1]:8484", "[fd00::10]:54321"},
+	} {
+		if got, err := mgmtTestRequest(ln.dialFrom(pair[0], pair[1])); !strings.Contains(got, "served") {
+			t.Errorf("%s <- %s: %q, %v; want it served", pair[0], pair[1], got, err)
+		}
+	}
+}
+
+// CY9: interface addresses become their masked networks, whatever form the
+// kernel reports them in.
+func TestIfacePrefix(t *testing.T) {
+	v4 := net.ParseIP("10.210.2.129") // 16-byte form
+	for _, tc := range []struct {
+		in   net.Addr
+		want string
+	}{
+		{&net.IPNet{IP: v4, Mask: net.CIDRMask(24, 32)}, "10.210.2.0/24"},
+		{&net.IPNet{IP: v4.To4(), Mask: net.CIDRMask(24, 32)}, "10.210.2.0/24"},
+		{&net.IPNet{IP: v4, Mask: net.CIDRMask(120, 128)}, "10.210.2.0/24"},
+		{&net.IPNet{IP: net.ParseIP("fd00:2::130"), Mask: net.CIDRMask(64, 128)}, "fd00:2::/64"},
+		{&net.IPAddr{IP: v4}, "10.210.2.129/32"},
+	} {
+		got, ok := ifacePrefix(tc.in)
+		if !ok || got.String() != tc.want {
+			t.Errorf("ifacePrefix(%v) = %v, %v; want %s", tc.in, got, ok, tc.want)
+		}
+	}
+	if _, ok := ifacePrefix(&net.IPNet{IP: v4, Mask: net.IPMask{0xff, 0, 0xff, 0}}); ok {
+		t.Error("a non-canonical mask must not become a prefix")
 	}
 }

@@ -75,9 +75,10 @@ services:
       - wireguard:/out/wireguard
       - caddy:/out/caddy
     networks:
-      lan:  { gw_priority: 1 }                # published port and default route here (Linux follows gw_priority;
-                                              # Docker Desktop follows name order, hence "lan" < "mgmt")
-      mgmt: {}                                # probes agents at gateway:P like a hub; refuses UI connections here
+      lan:  { gw_priority: 1, interface_name: eth0 }   # published port and default route here (Linux follows gw_priority;
+                                              # Docker Desktop follows neither it nor name order and picked lan 20 of 20
+                                              # times with lan as eth0; the UI answers on either address)
+      mgmt: { interface_name: eth1 }          # probes agents at gateway:P like a hub; UI connections from mgmt and dmz are reset
 
 networks:
   dmz:                                        # join this from the apps you publish
@@ -86,7 +87,7 @@ networks:
   mgmt:                                       # join this from monitoring hubs; agents are at gateway:45800–45898
     name: hearthgate-mgmt
     ipam: { config: [{ subnet: 10.210.2.0/24, ip_range: 10.210.2.128/25 }] }
-  lan:                                        # the UI's own network (named to sort before mgmt)
+  lan:                                        # the UI's own network
     name: hearthgate-lan
 
 volumes:

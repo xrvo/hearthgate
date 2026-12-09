@@ -32,6 +32,7 @@ type composeService struct {
 		IPv4       string   `yaml:"ipv4_address"`
 		Aliases    []string `yaml:"aliases"`
 		GwPriority int      `yaml:"gw_priority"`
+		IfName     string   `yaml:"interface_name"` // CY9
 	} `yaml:"networks"`
 	DependsOn map[string]struct {
 		Condition string `yaml:"condition"`
@@ -293,8 +294,12 @@ func TestHearthgateService(t *testing.T) {
 	if _, ok := hg.Networks["mgmt"]; !ok {
 		t.Error("hearthgate must join mgmt to probe the agents")
 	}
-	if lan, mgmt := c.Networks["lan"].Name, c.Networks["mgmt"].Name; lan != "hearthgate-lan" || !(lan < mgmt) {
-		t.Errorf("the UI's network %q must sort before %q (Docker Desktop publishes on the first)", lan, mgmt)
+	// CY9: Docker Desktop doesn't follow name order (CY8); lan is pinned to eth0.
+	if lan, mgmt := hg.Networks["lan"].IfName, hg.Networks["mgmt"].IfName; lan != "eth0" || mgmt != "eth1" {
+		t.Errorf("hearthgate's interface names lan=%q mgmt=%q, want eth0 and eth1", lan, mgmt)
+	}
+	if lan := c.Networks["lan"].Name; lan != "hearthgate-lan" {
+		t.Errorf("the UI's network is %q, want hearthgate-lan", lan)
 	}
 }
 

@@ -36,7 +36,7 @@ const (
 	DMZCaddyIP = "10.210.1.3"
 
 	MgmtNetwork  = "hearthgate-mgmt"
-	MgmtSubnet   = "10.210.2.0/24" // the UI refuses connections arriving on an address in it
+	MgmtSubnet   = "10.210.2.0/24" // CY9: the UI resets connections from an address in it
 	MgmtRange    = "10.210.2.128/25"
 	MgmtHomeIP   = "10.210.2.2" // home WireGuard, network alias GatewayAlias
 	GatewayAlias = "gateway"    // hubs and Hearthgate's probes dial gateway:<port>
