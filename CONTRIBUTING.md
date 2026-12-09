@@ -7,17 +7,22 @@ Issues and pull requests are welcome. For anything that affects the trust bounda
 | Path | What it is |
 |---|---|
 | `cmd/web` | `hearthgate`, the one program: the web UI (an HTTPS server with its templates, one JavaScript file and one stylesheet), `hearthgate health` and `hearthgate reset-password` |
+| `cmd/web/view` | The live-update contract between pages, the server and SSE: views, regions and session-end notices |
 | `internal/config` | The settings (`hearthgate.yml`), the fixed networks, addresses and ports, and the grammar every value passes |
 | `internal/render` | Turns settings and keys into home's `wg0.conf`, its rules and `caddy.json`, and the edge's four files; templates in `templates/`, goldens in `testdata/` |
+| `internal/diff` | Small line diff with WireGuard secret redaction for previewing config changes |
 | `internal/project` | Prepare, Compare and ApplyPlan, the volumes Hearthgate writes, resolving the VPS address, and the edge over SSH (preflight, send, checks) |
 | `internal/remote` | The SSH client, on `golang.org/x/crypto/ssh`, with pinned host keys |
 | `internal/monitor` | What the UI measures: the tunnel and agent probes, hostname probes, the edge poll, the address watch, the UI-reachable check, the store and the events |
+| `internal/web/chart` | Server-rendered SVG charts for the UI, with golden tests in `testdata/` |
 | `internal/backup` | The encrypted backup file |
 | `internal/keys`, `internal/state` | WireGuard key generation and the saved key file |
 | `Dockerfile` | The Hearthgate image: one static binary and CA certificates, `FROM scratch` |
 | `docker-compose.yml` | The home stack: `wireguard`, `caddy` and `hearthgate`; users download it from the release |
+| `.github/workflows/ci.yml` | Runs `gofmt`, `go vet`, unit tests (with `-race` and 32-bit checks) and the end-to-end suite on `amd64` and `arm64` |
 | `.github/workflows/release.yml` | On a `v*.*.*` tag, publishes the image to `ghcr.io/xrvo/hearthgate` and creates the GitHub release |
 | `tests/e2e/run.sh` | Runs home's compose file and the edge the UI gives on one Docker host, set up and driven through the UI; the cases are in `tests/e2e/cases/` |
+| `tests/e2e/dind.sh` | Runs `run.sh` inside a Docker-in-Docker sandbox to test a Docker daemon restart, the `iptables`/`nftables` backends and the README's host firewall rule |
 
 ## Running the tests
 
@@ -28,7 +33,7 @@ bash tests/e2e/run.sh
 
 `go test ./...` also runs the UI's tests, which cover its security properties (the Content-Security-Policy, sign-in and CSRF, secrets in live updates and the support bundle) as well as its pages, and the renderers' goldens and hostile-input tables. The end-to-end test needs Docker with Compose, a kernel with WireGuard, curl and tar, and host ports 443, 80, 8484 and 51820 free. It creates the real `hearthgate-*` networks, so don't run it on a machine hosting a live deployment. `KEEP=1` leaves everything running for inspection, and `CASES='10-*'` runs only the matching cases. The script builds its image with `--build-arg GO_TAGS=e2e`, which makes the UI's own waits ten times shorter and shows "Test timing" in the footer; release and compose builds never set the tag.
 
-The end-to-end test runs on a Linux engine with the iptables firewall backend. Docker Desktop, the nftables backend and rootless Docker are untested.
+The end-to-end test runs on a Linux engine with the iptables firewall backend and, via `tests/e2e/dind.sh`, with Docker's nftables firewall backend and a Docker daemon restart (inside a Docker-in-Docker sandbox that leaves your host's Docker daemon, firewall and containers untouched: `bash tests/e2e/dind.sh` or `bash tests/e2e/dind.sh nftables`). Docker Desktop and rootless Docker are untested.
 
 ## Rules for changes
 

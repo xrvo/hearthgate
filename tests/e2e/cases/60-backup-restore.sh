@@ -1,4 +1,4 @@
-# Backup and restore (plan C § Step 5, Done when): a backup taken through the
+# Backup and restore: a backup taken through the
 # UI and restored through the wizard on a fresh install brings the tunnel back
 # after `docker compose restart wireguard`, with the edge left as it is: still
 # running from the first install, its files unchanged. A wrong passphrase is
@@ -10,7 +10,7 @@
 echo "== Backup through the UI, restore onto a fresh install"
 
 # edge_sums: every file in the edge directory with its SHA-256.
-# CY6: sha256 (lib.sh) per file, as macOS may lack sha256sum.
+# Use sha256 (lib.sh) per file, as macOS may lack sha256sum.
 edge_sums() { (cd "$EDGE_DIR" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$(sha256 <"$f")  $f"; done); }
 # edge_started: when each edge container started, and its restart count.
 edge_started() { edge ps -q | xargs docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.RestartCount}}' | sort; }

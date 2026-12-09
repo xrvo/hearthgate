@@ -43,7 +43,7 @@ esac
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=hg-dind-$BACKEND
 DIND_IMAGE=${DIND_IMAGE:-docker:dind}
-UID_E2E=$(stat -c %u "$ROOT" 2>/dev/null || stat -f %u "$ROOT")   # CY6: GNU stat, else BSD (macOS)
+UID_E2E=$(stat -c %u "$ROOT" 2>/dev/null || stat -f %u "$ROOT")   # GNU stat, else BSD (macOS)
 UI_PORT=8484
 ALPINE=alpine:3.24
 # The images the suite runs, copied in when this host has them.
@@ -130,7 +130,7 @@ SB_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{e
 # The commands come from Hearthgate's own warning (monitor.UIReachRule and
 # UIReachNftRules, the Dashboard's text), which it logs once its check, 30 s
 # after start and then every 5 minutes, reaches the UI; they must equal the
-# README's (CY5).
+# README's.
 if [ "$BACKEND" = nftables ]; then
 	readme_rule=$(sed -n '/^```sh$/,/^```$/p' "$ROOT/README.md" | grep '^nft ' || true)
 	if sb iptables -nL DOCKER-USER >/dev/null 2>&1; then echo "  (note: a DOCKER-USER chain exists)"; else echo "  (no DOCKER-USER chain with this backend)"; fi

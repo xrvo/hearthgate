@@ -1,4 +1,4 @@
-# Step 1 (plan C § Step 1): on an empty directory, `up -d`, the wizard over
+# Fresh install: on an empty directory, `up -d`, the wizard over
 # HTTP with the manual edge path, and `docker compose restart wireguard` give a
 # working web path; the app sees the client's address; :80 redirects to 443;
 # a new published app reaches Caddy with no restart.

@@ -1,4 +1,4 @@
-# Plan C § Security model, from the wrong side: what each firewall and the
+# Security model, from the wrong side: what each firewall and the
 # UI refuse, on the running stacks.
 #
 # - Home WireGuard (home-noflush.rules) forwards only tunnel -> Caddy :443/:80
@@ -13,9 +13,9 @@
 #   WireGuard opens nothing but nginx's two ports.
 # - The UI resets a connection from mgmt (a container, or the host by its mgmt
 #   bridge address) and serves the sign-in page from hearthgate-lan. It decides
-#   by the peer only (CY9), so on Linux a mgmt or dmz container must not reach
+#   by the peer only, so on Linux a mgmt or dmz container must not reach
 #   it at its lan address either: Docker keeps its networks apart. Docker
-#   Desktop routes between them (CY8, README), so that check is skipped there.
+#   Desktop routes between them (see README), so that check is skipped there.
 #   Hearthgate's interfaces are pinned: eth0 on lan, eth1 on mgmt.
 # - The Edge page's checks run ProbeHome against the real edge: 443 and 80
 #   answer, 22, 53, 2019, 45899 and the agent's port stay closed.
@@ -91,7 +91,7 @@ else
 	reaches "control: a dmz container reaches Caddy at $CADDY:443" e2e-probe-dmz "$CADDY" 443
 	reaches "control: a mgmt container reaches the VPS's sshd at $VPS_IP:22" e2e-probe-mgmt "$VPS_IP" 22
 	reaches "control: a mgmt container connects to Hearthgate's mgmt address $HG_MGMT:8484" e2e-probe-mgmt "$HG_MGMT" 8484
-	reaches "control: a hub on mgmt reaches the edge's answer at gateway:45899 (the path the plan allows)" e2e-probe-mgmt gateway 45899
+	reaches "control: a hub on mgmt reaches the edge's answer at gateway:45899 (allowed path)" e2e-probe-mgmt gateway 45899
 	reaches "control: an edge-network container reaches nginx at $NGINX:443" e2e-probe-edge "$NGINX" 443
 	if [ -n "$AGENT_IP" ]; then
 		reaches "control: a hub on mgmt reaches the agent at gateway:45800" e2e-probe-mgmt gateway 45800
@@ -99,7 +99,7 @@ else
 	else
 		skip "agent controls (no e2e-agent: case 72 did not run)"
 	fi
-	reaches "control: nginx reaches home :443 through edge WireGuard ($EDGE_WG:443, the path the plan allows)" e2e-probe-nginx "$EDGE_WG" 443
+	reaches "control: nginx reaches home :443 through edge WireGuard ($EDGE_WG:443, allowed path)" e2e-probe-nginx "$EDGE_WG" 443
 	reaches "control: nginx reaches home :80 through edge WireGuard ($EDGE_WG:80)" e2e-probe-nginx "$EDGE_WG" 80
 
 	echo "-- dmz -> mgmt, the tunnel and the edge network through home WireGuard"
@@ -145,7 +145,7 @@ else
 	if ce2_fetch_ok app.e2e.test 30; then pass "after the probes app.e2e.test still answers"; else fail "after the probes app.e2e.test still answers"; fi
 
 	echo "-- the UI from mgmt and dmz"
-	# CY9: interface_name in docker-compose.yml, read inside Hearthgate's namespace.
+	# interface_name in docker-compose.yml, read inside Hearthgate's namespace.
 	ifs=$(docker run --rm --network "container:$hg" "$ALPINE" ip -o -4 addr show 2>&1 || true)
 	if grep -qE "^[0-9]+: eth0 +inet $HG_LAN/" <<<"$ifs" && grep -qE "^[0-9]+: eth1 +inet $HG_MGMT/" <<<"$ifs"; then
 		pass "Hearthgate's eth0 is on hearthgate-lan ($HG_LAN) and eth1 on hearthgate-mgmt ($HG_MGMT)"
@@ -171,7 +171,7 @@ else
 			if [ "$rc" != 0 ] && ! grep -q '<title>' <<<"$out"; then
 				pass "from ${p#e2e-probe-}, a TLS request to Hearthgate's lan address $HG_LAN:8484 fails ($(tr '\n' ' ' <<<"$out" | cut -c1-60))"
 			else
-				fail "from ${p#e2e-probe-}, a TLS request to Hearthgate's lan address $HG_LAN:8484 fails: it ANSWERED. Docker routes between its networks here, and refuseMgmt (peer only, CY9) can't see the peer is on ${p#e2e-probe-}"
+				fail "from ${p#e2e-probe-}, a TLS request to Hearthgate's lan address $HG_LAN:8484 fails: it ANSWERED. Docker routes between its networks here, and refuseMgmt (peer only) can't see the peer is on ${p#e2e-probe-}"
 			fi
 		done
 	fi

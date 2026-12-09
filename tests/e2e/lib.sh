@@ -1,6 +1,6 @@
 # Shared by tests/e2e/run.sh and every file in tests/e2e/cases/. Sourced, not run.
 #
-# Results: pass, fail, expect, refuse, says, skip.
+# Results: pass, fail, refuse, says, skip.
 # Stacks:  home (docker compose in $WORK), edge (docker compose in $EDGE_DIR),
 #          vol_cat, vol_sum, sha256, edge_unpack, wait_handshake.
 # The UI:  ui_use, ui_ready, ui_claim, ui_signin, ui_code, ui_get, ui_text, ui_field,
@@ -14,8 +14,6 @@ SKIP=${SKIP:-0}
 pass() { PASS=$((PASS + 1)); echo "  ok    $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; }
 skip() { SKIP=$((SKIP + 1)); echo "  skip  $1"; }
-# expect <description> <command...>: the command must succeed.
-expect() { local d=$1; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d"; fi; }
 # refuse <description> <command...>: the command must fail.
 refuse() { local d=$1; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else pass "$d"; fi; }
 # says <description> <text> <output>: the output must contain the text (shows 300 characters of it if not).
@@ -34,7 +32,7 @@ edge() { (cd "$EDGE_DIR" && docker compose -p "$EDGE_PROJECT" "$@"); }
 
 # vol_cat <volume> <file>: a file in one of home's named volumes, read-only.
 vol_cat() { docker run --rm -v "$1:/v:ro" "$ALPINE" cat "/v/$2"; }
-# sha256: the SHA-256 of stdin, hex only. CY6: macOS has shasum, not
+# sha256: the SHA-256 of stdin, hex only. macOS has shasum, not
 # sha256sum, unless GNU coreutils is installed; use whichever is there.
 if command -v sha256sum >/dev/null 2>&1; then
 	sha256() { sha256sum | cut -d' ' -f1; }
@@ -123,7 +121,7 @@ ui_signin() {
 }
 
 # ui_ready [seconds]: until the UI completes a TLS request (any HTTP status),
-# up to 60 s. CY6: after home is recreated, Docker Desktop's port forward can
+# up to 60 s. After home is recreated, Docker Desktop's port forward can
 # accept the connection and drop TLS for 30 s or more; on Linux the first try
 # answers.
 ui_ready() {

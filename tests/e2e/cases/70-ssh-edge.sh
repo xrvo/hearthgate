@@ -1,4 +1,4 @@
-# Step 2 (plan C § Step 2): the wizard installs the edge over SSH. A fresh
+# SSH edge install: the wizard installs the edge over SSH. A fresh
 # home is set up through the wizard with its SSH path: Hearthgate makes its
 # key, the user authorises it on the VPS, the first test shows the VPS's host
 # key, the user compares it with ssh-keygen -lf there and trusts it, the next
@@ -99,7 +99,7 @@ if ui_claim "$hg_id"; then pass "a fresh install is claimed and signed in"; else
 docker run -d --name e2e-app --network hearthgate-dmz "$WHOAMI" >/dev/null
 
 mkdir -p "$VPS_HOME" && chmod 755 "$VPS_HOME"
-# CY6: the socket's group as the engine's host sees it, read in a container:
+# The socket's group as the engine's host sees it, read in a container:
 # on Docker Desktop the socket is in the VM (host `stat` sees another file, and
 # macOS stat has no -c); on Linux it is the same gid as host `stat`.
 DOCKER_GID=$(docker run --rm -v /var/run/docker.sock:/s "$ALPINE" stat -c %g /s 2>/dev/null || true)
@@ -164,9 +164,9 @@ else
 	fail "the edge's files are on the VPS and both containers run ('$running')"
 	ui_text /ops | cut -c1-600
 fi
-# CY6: the modes as the VPS sees them, read with its stat (macOS stat has no -c).
+# The modes as the VPS sees them, read with its stat (macOS stat has no -c).
 modes=$(docker exec "$VPS" stat -c %a "$VPS_EDGE" "$VPS_EDGE/wireguard/wg0.conf" 2>/dev/null | tr '\n' ' ' || true)
-if [ "$modes" = "700 644 " ]; then pass "the edge directory is 0700 and its wg0.conf 0644 (formats.md)"; else fail "the edge directory is 0700 and its wg0.conf 0644 (got $modes)"; fi
+if [ "$modes" = "700 644 " ]; then pass "the edge directory is 0700 and its wg0.conf 0644"; else fail "the edge directory is 0700 and its wg0.conf 0644 (got $modes)"; fi
 
 if home restart wireguard >/dev/null 2>&1 && wait_handshake 60; then
 	SSH_OK=1

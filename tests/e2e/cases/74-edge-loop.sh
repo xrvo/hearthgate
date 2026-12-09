@@ -1,4 +1,4 @@
-# Step 4 (plan C § Step 4, Done when): EDGE_LOOP recreates the edge on the
+# Edge recreation loop: EDGE_LOOP recreates the edge on the
 # VPS (`docker compose up -d --force-recreate` there, as after an update or a
 # VPS reboot) EDGE_LOOP times, and each time the new edge WireGuard has a
 # handshake with home within 30 s. The test only reads `wg show` on the edge
