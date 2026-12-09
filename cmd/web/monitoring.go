@@ -1,8 +1,8 @@
 package main
 
-// Monitoring (M7): the store, the sampler and its sources, started with the
-// server and stopped by Close. The sampler runs whether or not anyone is
-// signed in; the edge poll shares s.opLock with the operations.
+// Monitoring: the store, the sampler and its sources, started with the server
+// and stopped by Close. The sampler runs whether or not anyone is signed in;
+// the edge poll shares s.opLock with the operations.
 
 import (
 	"path/filepath"
@@ -12,7 +12,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor"
 )
 
-// metricsDir is the store's snapshot directory in web-data.
+// metricsDir is the store's snapshot directory in Hearthgate's data volume.
 const metricsDir = "metrics"
 
 // newMonitoredServer is newUI: newServer plus monitoring. Tests that build a
@@ -79,7 +79,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		defer close(done)
 		var saver sync.WaitGroup
 		saver.Go(func() { store.Run(s.ctx) })
-		saver.Go(func() { s.runEdgeMarks(s.ctx) }) // P8: marks edge files whose effect home observes
+		saver.Go(func() { s.runEdgeMarks(s.ctx) }) // marks edge files whose effect home observes
 		saver.Go(func() { s.runOpSettle(s.ctx) })  // CX6: an install that only timed out waiting for home ends well once home connects
 		smp.Run(s.ctx)
 		saver.Wait()

@@ -1,7 +1,7 @@
-{{/* Ticket P7: the Edge page's monitoring (plan B Decision 23). Lives in
-partials/ because a page template can't fill another page's slots: every
-page parses the shared set, and index.tmpl's empty blocks don't replace a
-definition that already exists. "edge-monitoring" and
+{{/* The Edge page's monitoring. Lives in partials/ because a page template
+can't fill another page's slots: every page parses the shared set, and
+index.tmpl's empty blocks don't replace a definition that already exists.
+"edge-monitoring" and
 "edge-remote-monitoring" take edgeView; the three regions of the "edge" view
 (edge-home, edge-vps, edge-follow) are rendered from the templates below, on
 the page and by /live alike. Text from the VPS (log lines) is escaped here,

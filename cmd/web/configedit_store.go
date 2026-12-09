@@ -1,4 +1,4 @@
-// Ticket P0: where hearthgate.yml is read and written (spikes/S3.md; R5).
+// Where hearthgate.yml is read and written.
 //
 // The file is /data/hearthgate.yml, reached through an os.Root on the data
 // directory so no link leads anywhere else, and written atomically at 0600
@@ -31,7 +31,7 @@ func init() {
 }
 
 const (
-	// lastWriteName, in web-data, holds the hash of the UI's last write.
+	// lastWriteName, in Hearthgate's data volume, holds the hash of the UI's last write.
 	lastWriteName = "last-write.sha256"
 	// lastWriteMax caps what is read of last-write.sha256.
 	lastWriteMax = 4096
@@ -381,7 +381,7 @@ func (e *configEditor) revert(hash string, all bool) error {
 }
 
 // rewrite changes hearthgate.yml with change, given the file as it is, for
-// an edit that keeps the file's own layout (P4's edge.ssh). The result must
+// an edit that keeps the file's own layout (edge.ssh). The result must
 // parse. A file the UI wrote stays the UI's; one changed outside stays so.
 // It records no edit: such a change is in effect at once, and isn't undone.
 func (e *configEditor) rewrite(change func(doc []byte) ([]byte, error)) error {
@@ -440,9 +440,9 @@ func configRefusal(err error) string {
 }
 
 // ---------------------------------------------------------------------------
-// P1's PendingSource
+// PendingSource
 
-// configPending is the PendingSource P1's Review, Apply and the tray use.
+// configPending is the PendingSource Review, Apply and the tray use.
 type configPending struct{ s *server }
 
 // Config is hearthgate.yml as saved.

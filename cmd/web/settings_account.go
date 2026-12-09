@@ -1,7 +1,5 @@
-// Ticket P3: the Account section of Settings (plan A "Defaults I picked":
-// sessions, change password). Changing the password is W2's /password page;
-// this adds the sessions list and ending the others, using W2's session
-// store as it is.
+// The Account section of Settings: sessions list and ending other sessions.
+// Changing the password is on /password (auth.go).
 package main
 
 import (

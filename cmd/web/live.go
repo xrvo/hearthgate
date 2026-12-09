@@ -1,10 +1,10 @@
-// Ticket L1: the SSE hub and /live (plan B step 7, Decision B8, spike S5).
+// The SSE hub and /live.
 //
-// W2's /live route has already checked the session and the view and cut the
-// query down to the view's parameters; it hands the stream to serveStream
-// (serveLive). One hub per server watches the store and the page topics and
-// fans their changes out to every open stream; each stream keeps its own
-// union of what changed, so a slow one never holds the others up.
+// server.go's /live route has already checked the session and the view and
+// cut the query down to the view's parameters; it hands the stream to
+// serveStream (serveLive). One hub per server watches the store and the page
+// topics and fans their changes out to every open stream; each stream keeps
+// its own union of what changed, so a slow one never holds the others up.
 //
 // A stream renders a region again when one of the region's topics changes,
 // at most once per region per liveMinGap: changes inside the gap collapse
@@ -12,13 +12,13 @@
 // starts with `retry: 3000` and each region's current HTML; Last-Event-ID is
 // ignored. A comment (`: hb`) every liveHeartbeat keeps proxies and the
 // browser from timing out. Before every write the handler sets a write
-// deadline of liveWriteGrace and flushes after it (S5), so the server's
+// deadline of liveWriteGrace and flushes after it, so the server's
 // WriteTimeout doesn't cut the stream; a writer that can't do both is
 // refused before anything is sent.
 //
-// Wire format, for app.js (L2): each push is the default event type
-// (EventSource's onmessage) with one `id:` line and one `data:` line holding
-// a view.Message as single-line JSON:
+// Wire format, for app.js: each push is the default event type (EventSource's
+// onmessage) with one `id:` line and one `data:` line holding a view.Message
+// as single-line JSON:
 //
 //	id: 7
 //	data: {"region":"ops-strip","html":"…"}
@@ -28,11 +28,10 @@
 // (s.ctx), or on any write error. A session has at most liveMaxStreams open
 // at once; another gets 429.
 //
-// Fragments are pages in pieces (plan B § Security model changes): Render
-// holds the rules, and as a last check a fragment that matches any secret
-// pattern or contains a secret from state.json, edge-applied.json, password or
-// setup-code hashes, or the SSH/TLS private keys (raw or escaped) is dropped
-// and logged.
+// Fragments are pages in pieces: Render holds the rules, and as a last check
+// a fragment that matches any secret pattern or contains a secret from
+// state.json, edge-applied.json, password or setup-code hashes, or the
+// SSH/TLS private keys (raw or escaped) is dropped and logged.
 package main
 
 import (
@@ -197,7 +196,7 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, lr liveRequ
 	defer context.AfterFunc(s.ctx, cancel)()
 
 	// Listen first, then check: a session that ends in between is caught by
-	// the listener (W2's note for L1).
+	// the listener.
 	sub := h.add(lr.Session, cancel)
 	if sub == nil {
 		http.Error(w, "too many live streams for this session", http.StatusTooManyRequests)

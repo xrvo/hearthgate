@@ -139,7 +139,7 @@ func edgeRunning(e monitor.EdgeSample) bool {
 	return true
 }
 
-// addressMessage is R1's notice.
+// addressMessage formats the changed-VPS-address notice.
 func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 	m := tunnelMsg{Kind: "warn", Title: fmt.Sprintf("The VPS's address changed from %s to %s.", c.From, c.To)}
 	switch {

@@ -1,13 +1,13 @@
-{{/* Ticket V2: the map (plan B Decision B11), the dashboard's centrepiece.
-"map" is the inner HTML of a live region; its data is a monitor.MapState
-(monitor.NewMapState), so the page and the live layer render it alike:
+{{/* The status map, the dashboard's centrepiece. "map" is the inner HTML of
+a live region; its data is a monitor.MapState (monitor.NewMapState), so the
+page and the live layer render it alike:
 
   <section class="card mapcard" aria-labelledby="map-title"><div id="map" data-live>{{template "map" .Data.Map}}</div></section>
 
 Every number carries its age in an element with data-since and
 data-stale-after, which app.js keeps ticking and greys; the server adds
 "stale" itself when the value is already old. Status is an icon and a word,
-never colour alone (B10). No inline script or style. */}}
+never colour alone. No inline script or style. */}}
 
 {{define "map"}}<div class="map-head">
 <h2 class="h2" id="map-title">The path, right now</h2>

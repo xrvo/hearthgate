@@ -1,7 +1,6 @@
-// Ticket P7: what the Edge page shows of monitoring (plan B step 6, Decision
-// 23, B5).
+// What the Edge page shows of monitoring.
 //
-// "What Hearthgate sees from home" works without SSH: five tiles from the
+// "What Hearthgate sees from home" works without SSH: four tiles from the
 // public probe, the gateway's status and the edge files' marks. With SSH the
 // Remote control panel gains the edge poll's containers (state, uptime,
 // restarts, image against home), the VPS's load, memory and disk, and logs
@@ -10,13 +9,13 @@
 // Everything is a region of the "edge" live view: edge-home, edge-vps and
 // edge-follow, rendered from templates/partials/edge-monitoring.tmpl (shared
 // by every page, because a page file can't fill another page's slots).
-// Ages carry data-since and data-stale-after from M7's settings
+// Ages carry data-since and data-stale-after from the monitoring settings
 // (monitor.Stale).
 //
 // Follow is not a stream held open to the VPS. It is a loop that, every
 // followEvery, takes the operation lock (never waiting: it skips a round
 // while an operation or the edge poll runs), reads the last lines through
-// P4's logs step on its own SSH client, and tells the live layer
+// the logs step on its own SSH client, and tells the live layer
 // (view.TopicEdgeLog). The page shows the latest lines, each cleaned and cut
 // by edgeText and the whole capped. Plain form posts start and stop it; it
 // also stops when the session that started it ends, after followMax, when
@@ -567,9 +566,9 @@ loop:
 	topics.Notify(view.TopicEdgeLog)
 }
 
-// followRead reads the last lines of service's log once, as P4's log
-// operation does, on its own SSH client. It never waits for the operation
-// lock: while an operation or the edge poll holds it, the round is skipped.
+// followRead reads the last lines of service's log once, as the log operation
+// does, on its own SSH client. It never waits for the operation lock: while
+// an operation or the edge poll holds it, the round is skipped.
 func (s *server) followRead(ctx context.Context, service string) (*edgeLogs, error) {
 	cfg, err := s.sshConfig()
 	if err != nil {

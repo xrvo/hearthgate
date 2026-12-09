@@ -1,5 +1,4 @@
-// Ticket P4, reworked by CH1 (plan C decision 9; S3-step2-ssh.md §
-// Connecting): SSH access to the VPS, spoken by Hearthgate itself with
+// SSH access to the VPS, spoken by Hearthgate itself with
 // golang.org/x/crypto/ssh.
 //
 // Hearthgate makes its ed25519 key at first start, in its data folder
@@ -334,8 +333,7 @@ func withEdgeSSH(doc []byte, target string, port int) ([]byte, *config.Config, e
 }
 
 // setEdgeSSH writes edge.ssh and edge.ssh_port (or removes edge.ssh, with
-// "") in hearthgate.yml through P0's editor, which writes it in
-// place.
+// "") in hearthgate.yml through configedit_store.go, which writes it in place.
 func (s *server) setEdgeSSH(target string, port int) error {
 	return s.configEdit().rewrite(func(doc []byte) ([]byte, error) {
 		out, _, err := withEdgeSSH(doc, target, port)

@@ -1,20 +1,18 @@
-// Ticket P4: the Edge page (plan A § Steps 4 and Decisions 17, 18, 23; plan
-// B Decision 23). This file holds the page itself, the edge files with their
-// download, edge-applied.json (CB8: the edge files the last Apply rendered)
-// and edge-copied.json. SSH setup is in edge_ssh.go; the
-// operations (start, stop, restart, install, logs, checks) are in
-// edge_ops.go, each one a P1 operation.
+// The Edge page: the edge files with their download, edge-applied.json (the
+// edge files the last Apply rendered) and edge-copied.json. SSH setup is in
+// edge_ssh.go; the operations (start, stop, restart, install, logs, checks)
+// are in edge_ops.go.
 //
-// The page, top to bottom: P7's "What Hearthgate sees from home" tiles (a
-// slot, filled by templates/edge/ when P7 lands), the Remote control panel
-// (live with SSH, locked and offering "Set up SSH access" without), the edge
-// files (without SSH), and the tunnel keys.
+// The page, top to bottom: "What Hearthgate sees from home" tiles
+// (edge_monitoring.go), the Remote control panel (live with SSH, locked and
+// offering "Set up SSH access" without), the edge files (without SSH), and
+// the tunnel keys.
 //
-// Security (plan A § Security model changes): wireguard/wg0.conf holds the
-// edge's private key and the preshared key. The page hides them unless the
-// request asks for them (keys=1); every response is no-store (W2), and the
-// bundle download needs a session like every other route. Nothing from the
-// edge is shown but as escaped, cleaned, capped text.
+// Security: wireguard/wg0.conf holds the edge's private key and the preshared
+// key. The page hides them unless the request asks for them (keys=1); every
+// response is no-store, and the bundle download needs a session like every
+// other route. Nothing from the edge is shown but as escaped, cleaned, capped
+// text.
 package main
 
 import (
@@ -190,12 +188,11 @@ func sha256Hex(b []byte) string {
 }
 
 // ---------------------------------------------------------------------------
-// edge-copied.json (plan A § Steps 4): which version of each edge file the
-// VPS has, as far as Hearthgate can tell. A file is marked with the SHA-256
-// of its content when the user says they copied it, when an SSH push
-// installs it, when a check finds it on the edge, or (P8) when home observes
-// its effect. A file whose content no longer matches its mark is changed:
-// it waits to be copied.
+// edge-copied.json: which version of each edge file the VPS has, as far as
+// Hearthgate can tell. A file is marked with the SHA-256 of its content when
+// the user says they copied it, when an SSH push installs it, when a check
+// finds it on the edge, or when home observes its effect. A file whose
+// content no longer matches its mark is changed: it waits to be copied.
 
 const fileEdgeCopied = "edge-copied.json"
 
@@ -224,7 +221,7 @@ var reSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // edgeCopiedMu serialises reading and writing edge-copied.json.
 var edgeCopiedMu sync.Mutex
 
-// loadEdgeCopied reads edge-copied.json from web-data. A missing, oversized
+// loadEdgeCopied reads edge-copied.json from Hearthgate's data volume. A missing, oversized
 // or unreadable file is an empty record; entries for unknown paths or
 // without a SHA-256 are dropped.
 func (s *server) loadEdgeCopied() edgeCopied {
@@ -260,7 +257,7 @@ func (s *server) saveEdgeCopied(rec edgeCopied) error {
 
 // markEdgeCopied marks paths of bundle (relative to the edge directory) as on
 // the VPS, with their content in bundle, and records the event. It returns
-// the paths it marked: those whose mark changed. P8 calls it too.
+// the paths it marked: those whose mark changed. edgemarks.go calls it too.
 func (s *server) markEdgeCopied(bundle render.Files, paths []string, by string) ([]string, error) {
 	edgeCopiedMu.Lock()
 	rec := s.loadEdgeCopied()
@@ -286,7 +283,7 @@ func (s *server) markEdgeCopied(bundle render.Files, paths []string, by string) 
 		return nil, err
 	}
 	if len(marked) > 0 {
-		s.ops.record(monitor.Event{At: s.now(), Kind: edgeMarkKind(by), Files: marked, By: by}) // P8: "seen" when home observed it
+		s.ops.record(monitor.Event{At: s.now(), Kind: edgeMarkKind(by), Files: marked, By: by}) // "seen" when home observed it
 	}
 	return marked, nil
 }
@@ -394,7 +391,6 @@ type edgeView struct {
 	Busy bool // an operation runs: actions wait
 
 	Address string // edge.address
-	Dir     string // edge.dir
 	SSH     string // edge.ssh, when SSH access is on
 	SSHOn   bool
 	Hosts   []string // the published hostnames
@@ -408,10 +404,10 @@ type edgeView struct {
 	FilesErr string
 	Files    []edgeFileView
 	Stale    []string
-	Hash     string // of the files shown, for "I've copied them"
+	Hash     string // of the files shown, for "Mark it done"
 	Commands edgeCommands
 
-	// P7: what the monitoring slots show.
+	// Monitoring slots (edge_monitoring.go).
 	Mon *edgeMon
 }
 
@@ -447,7 +443,7 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v})
 		return
 	}
-	v.Address, v.Dir, v.SSH, v.SSHOn = cfg.EdgeAddress, cfg.EdgeDir, cfg.SSH, cfg.SSH != ""
+	v.Address, v.SSH, v.SSHOn = cfg.EdgeAddress, cfg.SSH, cfg.SSH != ""
 	for _, p := range cfg.Publish {
 		v.Hosts = append(v.Hosts, p.Hostname)
 	}
@@ -480,7 +476,7 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v.Setup = s.setupView(cfg, q)
 	}
-	// P7: the monitoring slots, and the live view.
+	// Monitoring slots and live view.
 	v.Mon = s.edgeMon(cfg, v.CSRF)
 	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, nil)})
 }

@@ -1,5 +1,5 @@
-// Ticket P3: what the Hostnames, Agents and Settings pages share: finishing
-// a save through P0's core and the "back" field's one rule.
+// Shared helpers for the Hostnames, Agents and Settings pages: finishing a
+// save through configedit.go and the "back" field's one rule.
 package main
 
 import (

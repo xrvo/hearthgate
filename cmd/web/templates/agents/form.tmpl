@@ -1,4 +1,4 @@
-{{/* Ticket P3, CM1: add or edit an agent. Data: *agentFormData. */}}
+{{/* Add or edit an agent. Data: *agentFormData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">{{if .Editing}}Edit {{.Original}}{{else}}Add an agent{{end}}</h1>
 <p class="ink2">An agent is a container on {{.Fixed.EdgeNetwork}}, like <span class="mono">beszel-agent:45876</span>, or a program on the VPS host, like <span class="mono">{{.Fixed.HostTarget}}:9100</span>. A hub at home connects to it at <span class="mono">{{.Fixed.Gateway}}:&lt;port&gt;</span>.</p></div>

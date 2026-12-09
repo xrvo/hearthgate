@@ -1,6 +1,6 @@
-// Ticket W2: auth.go. Plan A step 2 and its defaults: one account whose
-// password is a PBKDF2 hash in web-data, in-memory sessions, a per-client and
-// global backoff on wrong passwords and setup codes, and CSRF tokens.
+// Authentication: one account whose password is a PBKDF2 hash in Hearthgate's
+// data volume, in-memory sessions, a per-client and global backoff on wrong
+// passwords and setup codes, and CSRF tokens.
 //
 // Sessions: a 256-bit random token in the cookie __Host-hg (Secure,
 // HttpOnly, SameSite=Strict, Path=/); 1 h idle and 12 h absolute timeouts.
@@ -59,7 +59,7 @@ const (
 	maxSessions = 64
 )
 
-// pbkdf2Iterations is plan A decision 13's cost. The hash records its own
+// pbkdf2Iterations is the PBKDF2-HMAC-SHA256 cost. The hash records its own
 // count, so tests may lower this.
 var pbkdf2Iterations = 600_000
 
@@ -157,10 +157,10 @@ func (s *server) claimOpen() bool { return s.code != nil && s.code.Open() }
 // ---------------------------------------------------------------------------
 // Backoff
 
-// backoff is one limit on wrong passwords and setup codes (plan A decision
-// 12): a few free tries, then a wait that doubles with each wrong one up to a
-// minute, during which nothing is checked. Failures are forgotten after a
-// quiet quarter of an hour or a success.
+// backoff is one limit on wrong passwords and setup codes: a few free tries,
+// then a wait that doubles with each wrong one up to a minute, during which
+// nothing is checked. Failures are forgotten after a quiet quarter of an hour
+// or a success.
 type backoff struct {
 	failures int
 	last     time.Time // the last failure
@@ -172,14 +172,10 @@ const (
 	maxWait      = time.Minute
 	forgetAfter  = 15 * time.Minute
 
-	// L8: plan A kept one global backoff, so any anonymous client could make
-	// the owner wait up to a minute. Now each client (remote address) has its
-	// own backoff, and a global one, with globalFreeFailures free tries
-	// instead of freeFailures, bounds the guesses of all clients together.
-	// Once it has tripped, all sources together get what plan A gave
-	// everyone: at most one check a minute. Before that it allows a burst of
-	// globalFreeFailures-freeFailures more guesses than plan A, once per
-	// quiet quarter of an hour.
+	// Each client (remote address) has its own backoff so one anonymous client
+	// can't lock out the owner, while a global backoff with globalFreeFailures
+	// free tries bounds guesses across all clients together. Once tripped, all
+	// sources together get at most one check a minute.
 	globalFreeFailures = 30
 	// maxClients bounds the per-client table; the oldest entry goes first.
 	maxClients = 4096

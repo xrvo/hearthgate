@@ -67,8 +67,8 @@ func acquireBackupCrypto(ctx context.Context) (func(), error) {
 // project.OutDir (tests).
 var backupOut string
 
-// backupFile is a file a backup holds. Web files are in web-data (s.state),
-// the others in the data directory (s.dir); in the container both are /data.
+// backupFile is a file a backup holds. Web files live under s.state, the
+// others under s.dir; in the container both are /data.
 type backupFile struct {
 	Name, What    string
 	Web, Required bool

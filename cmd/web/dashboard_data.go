@@ -1,8 +1,8 @@
 package main
 
-// Ticket P5: what the dashboard and the hostname page read from the store
-// for one range (24 h / 7 d / 30 d): series on a fixed grid, combined across
-// hostnames, and the numbers and charts made from them. Nothing here writes.
+// What the dashboard and the hostname page read from the store for one range
+// (24 h / 7 d / 30 d): series on a fixed grid, combined across hostnames, and
+// the numbers and charts made from them. Nothing here writes.
 
 import (
 	"context"
@@ -21,16 +21,15 @@ type rangeSpec struct {
 	Key   string // the ?range= value
 	Short string // the button
 	Label string // in sentences: "24 hours"
-	Cell  string // what one strip cell covers
 	N     int    // points per series
 	Step  time.Duration
 	K     int // points per strip cell
 }
 
 var rangeSpecs = []rangeSpec{
-	{"24h", "24 h", "24 hours", "30 minutes", 96, 15 * time.Minute, 2},
-	{"7d", "7 d", "7 days", "3 hours", 168, time.Hour, 3},
-	{"30d", "30 d", "30 days", "12 hours", 120, 6 * time.Hour, 2},
+	{"24h", "24 h", "24 hours", 96, 15 * time.Minute, 2},
+	{"7d", "7 d", "7 days", 168, time.Hour, 3},
+	{"30d", "30 d", "30 days", 120, 6 * time.Hour, 2},
 }
 
 // parseRange returns the range named v; anything else is 24 hours, so a bad
@@ -58,8 +57,8 @@ func rangeLinks(cur rangeSpec) []rangeLink {
 	return out
 }
 
-// noStore stands in for the store until monitoring is wired (tests that
-// build a server with newServer): it knows nothing.
+// noStore stands in for the store in tests that build a server with
+// newServer (without monitoring): it knows nothing.
 type noStore struct{}
 
 func (noStore) LatestProbe(string) (monitor.ProbeSample, bool) { return monitor.ProbeSample{}, false }
@@ -94,15 +93,14 @@ func (s *server) monitorSettings() monitor.Settings {
 // window is a range laid out on the store's grid, ending with the step that
 // holds now.
 type window struct {
-	rg       rangeSpec
-	from, to time.Time
-	now      time.Time
-	r        monitor.Reader
+	rg   rangeSpec
+	from time.Time
+	r    monitor.Reader
 }
 
 func newWindow(r monitor.Reader, rg rangeSpec, now time.Time) window {
 	to := now.UTC().Truncate(rg.Step).Add(rg.Step)
-	return window{rg: rg, from: to.Add(-time.Duration(rg.N) * rg.Step), to: to, now: now, r: r}
+	return window{rg: rg, from: to.Add(-time.Duration(rg.N) * rg.Step), r: r}
 }
 
 // pts returns the metric on the window's grid: always rg.N points, steps with

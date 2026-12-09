@@ -1,5 +1,5 @@
-// Ticket W2: the server core. Plan A step 2 (server.go) with plan B's headers
-// and /live (plan B step 2, § Security model changes, Decision B8).
+// The server core: HTTP dispatch, headers, session auth, CSRF/Origin checks,
+// template rendering and /live routing.
 //
 // The route table is fixed when newServer runs: exact paths only, no
 // patterns, and no route takes a path or a file name (arguments travel in
@@ -42,28 +42,27 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor"
 )
 
-// The three values every ticket in cmd/web shares (C0, cmd/web/view's
-// "Wiring in cmd/web").
+// Shared live-update registries used across cmd/web.
 var (
 	// views holds every live view; pages register in init(). /live takes
 	// only a name registered here.
 	views view.Registry[*server]
 	// topics carries the page topics (view.TopicProgress, ...): producers
-	// Notify, L1 Watches.
+	// Notify, live.go watches.
 	topics monitor.Notifier
 	// sessionEnds is told about every session that ends, after it is gone:
 	// sign-out, a password change or reset (every other session) and expiry.
-	// L1 listens.
+	// live.go listens.
 	sessionEnds view.SessionEnds
 )
 
 // maxBodyBytes caps every request body. Forms are small; the one upload,
-// a backup to restore (CX2), is capped lower by backup.MaxSize. A body over
-// this gets parseTooLarge's message, not the CSRF refusal (CX5). The HTTP
-// server's own limits and timeouts are W1's (newHTTPServer).
+// a backup to restore, is capped lower by backup.MaxSize. A body over
+// this gets parseTooLarge's message, not the CSRF refusal. The HTTP
+// server's own limits and timeouts are in main.go (newHTTPServer).
 const maxBodyBytes = 1 << 20
 
-// csp is plan B's Content-Security-Policy (§ Security model changes).
+// csp is the UI's Content-Security-Policy.
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; " +
 	"connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; " +
 	"require-trusted-types-for 'script'; trusted-types hg-swap"
@@ -73,25 +72,26 @@ func init() { newUI = newMonitoredServer } // monitoring.go
 // server is the web UI. Pages are methods on it.
 type server struct {
 	ctx   context.Context // ends with Close or the process's shutdown
-	state *os.Root        // web-data: the password hash is filePassword in it
-	dir   string          // the project; its config is dir/generated/hearthgate.yml
-	out   string          // CB8: the home volumes Apply writes into (Startup.Out)
+	state *os.Root        // Hearthgate's data volume (/data): password, TLS cert, UI state
+	dir   string          // Hearthgate's data directory (/data): hearthgate.yml and state.json
+	out   string          // home volumes Apply writes into (Startup.Out)
 	code  *SetupCode
 	log   *log.Logger
 	hsts  bool // send Strict-Transport-Security (Startup.OwnCert)
 
-	// Monitoring, for the pages. store and control stay nil until M7 wires
-	// them; pages test against internal/monitor/fake. opLock is the one
-	// operation lock, shared with the edge poll (M6).
+	// Monitoring, for the pages. store and control are wired by
+	// newMonitoredServer (nil in lightweight unit tests; pages test against
+	// internal/monitor/fake). opLock is the one operation lock, shared with
+	// the edge poll.
 	store   monitor.Reader
 	control monitor.Control
 	opLock  *monitor.OpLock
-	ops     *opsState // P1: the operations runner, the tray and Apply
-	hub     liveHub   // L1: the SSE hub (live.go)
-	// CX4: the opt-in update check (updatecheck.go).
+	ops     *opsState // operations runner, pending tray and Apply
+	hub     liveHub   // SSE hub (live.go)
+	// Opt-in update check (updatecheck.go).
 	updates   *updateCheck
-	uireach   *monitor.UIReachWatch // CX1: the UI-reachable-from-apps check (uireach.go); nil without monitoring
-	addrwatch *monitor.AddressWatch // CR1: the changed VPS address (tunnelstatus.go); nil without monitoring
+	uireach   *monitor.UIReachWatch // UI-reachable-from-apps check (uireach.go); nil without monitoring
+	addrwatch *monitor.AddressWatch // changed VPS address watch (tunnelstatus.go); nil without monitoring
 	// monitored closes once the sampler and the store have stopped
 	// (monitoring.go); nil without monitoring.
 	monitored <-chan struct{}
@@ -103,7 +103,7 @@ type server struct {
 	table   map[string]map[string]route // path, then method
 
 	authMu   sync.Mutex // serialises password and code checks, and the backoff
-	limit    limiter    // L8: per-client plus global backoff
+	limit    limiter    // per-client plus global backoff
 	sessions *sessionStore
 
 	pages map[string]*template.Template
@@ -113,13 +113,13 @@ type server struct {
 	cancel context.CancelFunc
 }
 
-// newServer builds the UI main.go serves (W1's newUI): *server is an
-// http.Handler, and Close stops its background work. It parses every
-// template, so a broken one fails start-up, and starts the session expiry
-// sweep, which stops with st.Context or Close.
+// newServer builds the UI main.go serves: *server is an http.Handler, and
+// Close stops its background work. It parses every template, so a broken one
+// fails start-up, and starts the session expiry sweep, which stops with
+// st.Context or Close.
 func newServer(st Startup) (*server, error) {
 	if st.State == nil {
-		return nil, errors.New("no web-data directory")
+		return nil, errors.New("no data directory")
 	}
 	if st.Context == nil {
 		st.Context = context.Background()
@@ -130,10 +130,10 @@ func newServer(st Startup) (*server, error) {
 	s := &server{
 		state:  st.State,
 		dir:    st.Dir,
-		out:    st.Out, // CB8
+		out:    st.Out,
 		code:   st.Code,
 		hsts:   st.OwnCert,
-		log:    log.New(st.Log, "web: ", 0),
+		log:    log.New(st.Log, "hearthgate: ", 0),
 		opLock: new(monitor.OpLock),
 		now:    time.Now,
 		views:  &views,
@@ -198,12 +198,11 @@ type route struct {
 	h      handler
 }
 
-// publicPaths is the auth allowlist (plan A step 2). /claim's handlers
-// serve the form only while the claim is open and send everyone to /login
-// or / otherwise.
+// publicPaths is the auth allowlist. /claim's handlers serve the form only
+// while the claim is open and send everyone to /login or / otherwise.
 var publicPaths = map[string]bool{"/login": true, "/claim": true, "/static/app.css": true}
 
-// coreRoutes is W2's part of the table.
+// coreRoutes is the server core's part of the route table.
 func coreRoutes() []route {
 	return []route{
 		{"GET", "/claim", public, (*server).claimPage},
@@ -259,7 +258,7 @@ func addPageRoute(r route) {
 	case !routePath.MatchString(r.path):
 		panic(fmt.Sprintf("web: route %s %q: not an exact lower-case path", r.method, r.path))
 	case reservedPath(r.path):
-		panic(fmt.Sprintf("web: route %s %s is W2's", r.method, r.path))
+		panic(fmt.Sprintf("hearthgate: route %s %s is reserved", r.method, r.path))
 	case r.h == nil:
 		panic(fmt.Sprintf("web: route %s %s has no handler", r.method, r.path))
 	}
@@ -307,8 +306,7 @@ func buildTable(core, pages []route) (map[string]map[string]route, error) {
 			return nil, err
 		}
 	}
-	// Until the dashboard (P5) registers /, a plain page stands in for it,
-	// so signing in lands somewhere.
+	// Fallback for tests that build a route table without the dashboard's / route.
 	if t["/"]["GET"].h == nil {
 		if err := add(route{"GET", "/", signedIn, (*server).placeholderHome}); err != nil {
 			return nil, err
@@ -507,9 +505,9 @@ func (s *server) readEdgeSSH() bool {
 }
 
 // ---------------------------------------------------------------------------
-// /live (L1's stream, behind W2's checks)
+// /live (SSE stream behind session and view checks)
 
-// liveRequest is what /live hands L1 once the session and the view check out.
+// liveRequest is what /live hands serveLive once the session and view check out.
 type liveRequest struct {
 	View view.View[*server]
 	// Input.Params holds only the view's declared parameters, first value
@@ -518,11 +516,10 @@ type liveRequest struct {
 	Session view.SessionID
 }
 
-// serveLive is L1's stream handler; live.go sets it in init(). Until then
-// /live answers 404. r's query has been cut down to view and the view's
-// declared parameters. The handler must listen on s.ends before it checks
-// s.sessionAlive(lr.Session), so an ending session can't slip between, and
-// end its stream when s.ctx ends.
+// serveLive is the SSE stream handler; live.go sets it in init(). r's query
+// has been cut down to view and the view's declared parameters. The handler
+// must listen on s.ends before it checks s.sessionAlive(lr.Session), so an
+// ending session can't slip between, and end its stream when s.ctx ends.
 var serveLive func(s *server, w http.ResponseWriter, r *http.Request, lr liveRequest)
 
 func (s *server) live(w http.ResponseWriter, r *http.Request) {
@@ -533,7 +530,7 @@ func (s *server) live(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such view", http.StatusNotFound)
 		return
 	}
-	v = withOps(v) // P1: every page shows the strip and the tray
+	v = withOps(v) // every page shows the strip and the tray
 	if serveLive == nil {
 		http.Error(w, "live updates are not available", http.StatusNotFound)
 		return
@@ -585,21 +582,19 @@ type page struct {
 
 	CSRF     string  // the session's token; {{template "csrf" .}} writes the hidden field
 	SignedIn bool    // a session: show the navigation and load app.js
-	SSH      bool    // edge.ssh is set
-	Ops      *opsBar // P1: the pending tray and the progress strip
+	Ops      *opsBar // the pending tray and the progress strip
 	// EdgeStale is the count on the Edge nav item's badge (edge files the VPS
 	// doesn't have yet), set by decorate: as fresh as the page load.
 	EdgeStale int
-	Update    *updateView  // CX4: the update check, for the Dashboard's and Settings' notice
-	UIReach   *uiReachView // CX1: apps can reach the UI through the host (uireach.go)
-	Tunnel    *tunnelView  // CR1: the tunnel's status messages, on the Dashboard and the Edge page (tunnelstatus.go)
+	Update    *updateView  // update check, for the Dashboard's and Settings' notice
+	UIReach   *uiReachView // apps can reach the UI through the host (uireach.go)
+	Tunnel    *tunnelView  // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
 }
 
 type navItem struct{ Key, Label, Path string }
 
-// navItems is the top bar, in order (plan B Decision "Navigation"): the
-// account's settings sit under Settings. The pending-changes tray beside it
-// is P1's.
+// navItems is the top bar, in order: the account's settings sit under
+// Settings, with the pending-changes tray beside it.
 var navItems = []navItem{
 	{"dashboard", "Dashboard", "/"},
 	{"hostnames", "Hostnames", "/hostnames"},
@@ -625,8 +620,8 @@ func (s *server) liveOn(name string, params map[string]string) *liveMain {
 	return &liveMain{View: v.Name, Query: v.Query(params)}
 }
 
-// W2's own pages, rendered through the same layout as the others; their
-// bodies are in templates/layout-auth.tmpl.
+// Core auth/message pages, rendered through the same layout as the others;
+// their bodies are in templates/layout-auth.tmpl.
 var corePages = map[string]string{
 	"claim":    "claim-form",
 	"signin":   "signin-form",
@@ -674,7 +669,7 @@ func parsePages(fsys fs.FS) (map[string]*template.Template, error) {
 	for _, p := range pageFiles {
 		name := strings.TrimSuffix(strings.TrimPrefix(p, "templates/"), ".tmpl")
 		if _, dup := pages[name]; dup {
-			return nil, fmt.Errorf("web: page template %s is W2's", p)
+			return nil, fmt.Errorf("hearthgate: page template %s is reserved", p)
 		}
 		t, err := base.Clone()
 		if err != nil {
@@ -700,12 +695,12 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 		return
 	}
 	if sess, ok := sessionOf(r); ok {
-		p.CSRF, p.SignedIn, p.SSH = sess.csrf, true, s.edgeSSH()
+		p.CSRF, p.SignedIn = sess.csrf, true
 		s.decorate(r, &p)
-		p.Update = s.updates.view() // CX4
-		p.UIReach = s.uiReachView() // CX1
+		p.Update = s.updates.view()
+		p.UIReach = s.uiReachView()
 		if name == dashPage || name == "edge/index" {
-			p.Tunnel = s.tunnelView(p.CSRF) // CR1
+			p.Tunnel = s.tunnelView(p.CSRF)
 		}
 	}
 	var buf bytes.Buffer

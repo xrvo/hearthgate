@@ -1,11 +1,10 @@
-// Ticket P1: the operations runner and the progress strip (plan B Decisions
-// "Progress" and "Navigation"; plan A's defaults: one operation at a time,
-// shown on a page that refreshes itself without JS).
+// The operations runner and the progress strip: one operation at a time,
+// shown on a page that refreshes itself without JS.
 //
 // One operation runs at a time. It holds monitor.OpLock, the lock the edge
-// poll (M6) takes around each SSH use, for as long as it runs, so a poll
-// never interleaves with a push or a restart. A second operation is refused
-// while one runs, never queued.
+// poll takes around each SSH use, for as long as it runs, so a poll never
+// interleaves with a push or a restart. A second operation is refused while
+// one runs, never queued.
 //
 // An operation reports through project.Progress. The runner turns its
 // Events into steps across the strip and a capped log, and notifies
@@ -45,7 +44,7 @@ const (
 	opMaxLines    = 2000 // the oldest lines go first
 	opMaxLineRune = 400  // runes per line
 	// opRefreshSeconds is how often a page refreshes itself without JS
-	// while an operation runs (plan A's self-refreshing progress page).
+	// while an operation runs.
 	opRefreshSeconds = 3
 )
 
@@ -130,10 +129,9 @@ type opsState struct {
 	now  func() time.Time
 	// notify tells the live layer what changed: topics.Notify.
 	notify func(view.Topic)
-	// pending is what Apply applies: P0's source, or hearthgate.yml as saved.
+	// pending is what Apply applies (from configedit_store.go).
 	pending PendingSource
-	// keys is where the SSH client finds its key: the deploy key in web-data
-	// until P4's SSH setup says otherwise.
+	// keys is where the SSH client finds Hearthgate's deploy key and known_hosts.
 	keys func() project.KeySource
 	// apply holds the steps Apply takes that leave the process; tests
 	// replace them.
@@ -157,14 +155,9 @@ func newOpsState(s *server) *opsState {
 		if s.state == nil {
 			return project.KeySource{}
 		}
-		// CH1: the key and known_hosts are in the data folder.
 		return project.KeySource{KeyDir: s.state.Name(), KeyDirName: "Hearthgate's data folder", KnownHosts: s.knownHostsPath()}
 	}
-	if newPendingSource != nil {
-		o.pending = newPendingSource(s)
-	} else {
-		o.pending = savedConfig{s}
-	}
+	o.pending = newPendingSource(s)
 	return o
 }
 
@@ -328,7 +321,7 @@ func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 	o.notify(view.TopicProgress)
 }
 
-// record adds an event to the activity log, once the store (M7) is wired.
+// record adds an event to the activity log when monitoring is wired.
 func (o *opsState) record(e monitor.Event) {
 	if rec, ok := o.s.store.(interface{ AddEvent(monitor.Event) }); ok {
 		rec.AddEvent(e)
@@ -483,7 +476,7 @@ type opsView struct {
 	OK      bool
 	ID      string
 	Title   string
-	Started string // RFC 3339, for view.AttrSince
+	Started string // RFC 3339, for data-since
 	Ago     string // "12 s ago"
 	Steps   []stepView
 	Last    string // the latest line, while it runs
@@ -575,7 +568,7 @@ func (s *server) decorate(r *http.Request, p *page) {
 // ---------------------------------------------------------------------------
 // Live regions
 
-// The ids of P1's regions. Every view carries the first two (withOps).
+// The ids of the operations regions. Every view carries the first two (withOps).
 const (
 	regionStrip = "ops-strip"
 	regionTray  = "ops-tray"

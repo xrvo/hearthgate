@@ -1,13 +1,13 @@
-// Ticket P6: Settings → Monitoring (plan B step 6). P3's Settings page links
-// here from its "settings-monitoring" block.
+// Settings → Monitoring: the Settings page links here from its
+// "settings-monitoring" block.
 //
 //	GET  /settings/monitoring          the page
 //	POST /settings/monitoring/save     probe, edge, history: the UI's own settings, applied at once
 //	GET  /settings/monitoring/reset    asks for confirmation
 //	POST /settings/monitoring/reset    confirm=yes: empties the history
 //
-// The first group is monitor.Control (M7: validated, saved in web-data and
-// applied from the next tick).
+// The first group is monitor.Control (validated, saved in Hearthgate's data
+// volume and applied from the next tick).
 // Reset history is two steps with no script: a page that says what goes, and
 // a form on it.
 package main

@@ -1,7 +1,6 @@
-// Ticket P3: the Agents page (plan A Decisions 11 and 16: agents are added by
-// hand), through P0's core like the Hostnames page. CM1 (plan C decision 10):
-// an agent is a name, a target on hearthgate-edge (or host:<port>, the VPS
-// host) and a port in config.AgentPortFirst..AgentPortLast that hubs dial at
+// The Agents page, through configedit.go like the Hostnames page. An agent
+// is a name, a target on hearthgate-edge (or host:<port>, the VPS host) and
+// a port in config.AgentPortFirst..AgentPortLast that hubs dial at
 // gateway:<port>.
 //
 //	GET  /agents                 the list, with each agent's compose lines

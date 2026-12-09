@@ -1,12 +1,11 @@
-// Ticket P4: what the Edge page runs (plan A § Steps 4 and Decision 17):
-// start, stop and restart the edge, install its files ("Install the edge
-// files", "Update the edge to match"), ask it for its status, read its logs,
-// and run the checks.
+// What the Edge page runs: start, stop and restart the edge, install its
+// files ("Install the edge files", "Update the edge to match"), ask it for
+// its status, read its logs, and run the checks.
 //
-// Every one of them is a P1 operation: it holds the OpLock the edge poll
-// waits on, shows in the progress strip, and builds its own SSH client
-// (R3: a remote.Client is never shared by concurrent operations). Output
-// from the edge is attacker-controlled: it reaches the page only cleaned
+// Every one of them is an operation: it holds the OpLock the edge poll waits
+// on, shows in the progress strip, and builds its own SSH client (a
+// remote.Client is never shared by concurrent operations). Output from the
+// edge is attacker-controlled: it reaches the page only cleaned
 // (remote.Clean, ANSI colours stripped), capped (capLine) and escaped
 // (html/template), and is never parsed into an action.
 package main
@@ -61,8 +60,7 @@ type edgeSteps struct {
 	// capture is the connection test's first contact (CH1): the host key
 	// the VPS presents, without signing in.
 	capture func(ctx context.Context, c *remote.Client) (*remote.HostKey, error)
-	// public runs the checks that need no SSH: DNS and the public
-	// endpoints, as P1's runChecks without a client.
+	// public runs the checks that need no SSH: DNS and the public endpoints.
 	public func(ctx context.Context, cfg *config.Config, p project.Progress)
 }
 
@@ -236,8 +234,8 @@ func (s *server) client(cfg *config.Config) *remote.Client {
 	return s.ops.project().Client(cfg, s.ops.keys(), nil)
 }
 
-// kickEdgePoll asks the sampler (M7) for a fresh edge poll after an
-// operation changed the edge.
+// kickEdgePoll asks the sampler for a fresh edge poll after an operation
+// changed the edge.
 func (s *server) kickEdgePoll() {
 	if s.control != nil {
 		s.control.Kick(monitor.SourceEdge)
@@ -730,8 +728,8 @@ func statusWord(st project.Status) string {
 		project.StatusFail: "failed", project.StatusSkip: "skipped"}[st]
 }
 
-// outdatedImages compares the images the edge poll (M6, through M7's store)
-// saw with the ones home names (Decision 18). Empty without a poll.
+// outdatedImages compares the images the edge poll saw with the ones home
+// names. Empty without a poll.
 func (s *server) outdatedImages() []imageRow {
 	if s.store == nil {
 		return nil

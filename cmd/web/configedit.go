@@ -1,11 +1,10 @@
-// Ticket P0: the config editing core (plan A step 3, last bullet, and
-// Decision 9; spikes/S3.md).
+// The config editing core.
 //
 // The UI owns hearthgate.yml. A page edits it as a configDoc: it reads the
 // posted form with a configForm, changes the doc in configEditor.save, and
 // save checks the result with config.Parse, attaching each problem to the
 // field it names, writes the canonical YAML with the "managed by" header in
-// place, and records its hash in web-data (configedit_store.go).
+// place, and records its hash in Hearthgate's data volume (configedit_store.go).
 //
 // The YAML is built as a yaml.Node tree and encoded by yaml.v3, never by
 // printing values into text; the bytes are then decoded again and must give
@@ -44,7 +43,7 @@ const configHeader = `# Managed by the Hearthgate web UI. It rewrites this file 
 // holds only what was chosen.
 type configDoc struct {
 	EdgeAddress   string
-	SSH           string // set only by the SSH setup (P4) or a new file (P2)
+	SSH           string // set only by SSH setup or a new file
 	SSHPort       int
 	EdgeDir       string
 	WireGuardPort int

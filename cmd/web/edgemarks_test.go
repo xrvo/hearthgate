@@ -16,6 +16,8 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
 )
 
+const pathCompose = "compose.yml"
+
 // marksHarness is an edge harness over a fake store, with every edge file
 // marked copied and the marker's memory seeded from that state.
 type marksHarness struct {

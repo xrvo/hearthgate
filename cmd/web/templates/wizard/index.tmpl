@@ -1,10 +1,9 @@
-{{/* Ticket P2: the setup wizard (plan A Decisions 19-22, plan B § Steps 6 →
-Wizard). Data: wizPage. Plain forms, POST-redirect-GET, no script. Steps 1-4
-fill in a draft held by the server; Generate writes hearthgate.yml and the
-keys; the install step watches for the edge by itself. The map beside every
-step is V2's. Regions (setup-status, setup-ssh, setup-watch, setup-map) are
-the install step's live view; text from the VPS (host key fingerprints) is
-cleaned before it gets here and escaped like everything else. */}}
+{{/* The setup wizard. Data: wizPage. Plain forms, POST-redirect-GET, no
+script. Steps 1-4 fill in a draft held by the server; Generate writes
+hearthgate.yml and the keys; the install step watches for the edge by itself.
+Regions (setup-status, setup-ssh, setup-watch, setup-map) are the install
+step's live view; text from the VPS (host key fingerprints) is cleaned before
+it gets here and escaped like everything else. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol wizard">
 <div><p class="eyebrow">Set up</p><h1 class="h1">Connect your VPS and publish a first service</h1></div>
 {{- with .Note}}
@@ -143,7 +142,7 @@ networks:
 <div class="wsnip"><strong>Authorise Hearthgate’s own key on the VPS</strong>
 <p class="hint">From a computer that can already log in to it, run:</p>
 <pre class="term wrap">{{.AuthCmd}}</pre>
-<p class="hint">The private key stays in the UI’s own volume, and the UI can’t use any other key. Fingerprint: <span class="mono wrap">{{.Key.Fingerprint}}</span></p></div>
+<p class="hint">The private key stays in Hearthgate’s data volume, and the UI can’t use any other key. Fingerprint: <span class="mono wrap">{{.Key.Fingerprint}}</span></p></div>
 <details{{if or $.Install.DirErrs $.Install.PortErrs}} open{{end}}>
 <summary>Advanced: where on the VPS, the SSH host and port</summary>
 <div class="wgrid">
@@ -253,13 +252,13 @@ the page moves on by itself. */}}
 <li class="cp {{.State}}"><span class="sb">{{template "wizard-icon" .State}}</span><span class="ctext"><span class="cl">{{.Label}}</span><span class="cs">{{.Sub}}</span></span></li>
 {{- end}}
 </ol>
-<p class="hint">{{if eq .How "ssh"}}The install runs over SSH. The rest is measured from home, exactly as the dashboard will keep measuring it.{{else}}Hearthgate never connects to the VPS. It probes {{.HTTPSPort}} the way a visitor would, and reads the tunnel’s handshake from the home gateway, so it sees the edge come up by itself.{{end}}</p>
+<p class="hint">{{if eq .How "ssh"}}The install runs over SSH. The rest is measured from home, exactly as the dashboard will keep measuring it.{{else}}Hearthgate never connects to the VPS. It probes {{.HTTPSPort}} the way a visitor would, and checks the tunnel from home, so it sees the edge come up by itself.{{end}}</p>
 {{- if .Watch.Done}}
 <div class="note ok wcol" role="status"><strong>Hearthgate is running</strong><span>{{.Watch.Body}}</span>
 <form method="post" action="/setup/finish">{{template "csrf" $}}<button class="btn" type="submit">Open the dashboard</button></form></div>
 {{- else if .Watch.Failed}}
 <div class="note bad wcol" role="alert"><strong>Home hasn’t connected to the edge</strong>
-<span>The edge answers on {{.HTTPSPort}}, so it is installed and running. No tunnel handshake has arrived, so the problem is the path from home to it:</span>
+<span>The edge answers on {{.HTTPSPort}}, so it is installed and running. The tunnel is not up yet, so the problem is the path from home to it:</span>
 <ul class="wlist">
 {{- range .Watch.Hints}}
 <li>{{template "hint-text" .}}</li>
@@ -278,7 +277,7 @@ so a screen reader gets it too. Data: the state. */}}
 {{- else if eq . "run"}}<path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5"/>
 {{- else}}<path d="M3.5 8h9"/>{{end}}</svg><span class="sr">{{if eq . "ok"}}done{{else if eq . "warn"}}done, with a warning{{else if eq . "fail"}}failed{{else if eq . "run"}}running{{else}}waiting{{end}}: </span>{{end}}
 
-{{/* wizard-map: V2's map, and what to know about the keys. A live region
-(setup-map). */}}
+{{/* wizard-map: the status map, and what to know about the keys. A live
+region (setup-map). */}}
 {{define "wizard-map"}}{{template "map" .Map}}
 <p class="hint">{{.MapFoot}}</p>{{end}}

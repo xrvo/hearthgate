@@ -1,7 +1,7 @@
-{{/* Ticket P0: hearthgate.yml as the web UI edits it. Data: *configPageData. */}}
+{{/* hearthgate.yml as the web UI edits it. Data: *configPageData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">hearthgate.yml</h1>
-<p class="ink2">The configuration the web UI edits, <span class="mono">generated/hearthgate.yml</span>, behind the link at the top of the project.</p></div>
+<p class="ink2">The configuration the web UI edits, <span class="mono">/data/hearthgate.yml</span>, stored in Hearthgate’s data volume.</p></div>
 {{- with .Msg}}
 <p class="notice" role="status">{{.}}</p>
 {{- end}}

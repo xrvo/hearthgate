@@ -1,15 +1,13 @@
-// Ticket P1: pending changes, the tray, Review and Apply (plan B Decision
-// "Navigation"; plan A § Steps 4, Apply), moved onto plan C's pipeline by
-// CB8 (S3-step2-ssh.md § Decided 1).
+// Pending changes, the tray, Review and Apply.
 //
-// Config edits are saved to hearthgate.yml as they are made (P0). What is
-// pending is what Prepare renders from it that isn't in place yet: home's
-// files against the volumes, the edge's against the edge files the last
+// Config edits are saved to hearthgate.yml as they are made (configedit.go).
+// What is pending is what Prepare renders from it that isn't in place yet:
+// home's files against the volumes, the edge's against the edge files the last
 // Apply handed over (edge-applied.json, edge.go). The tray counts it and
 // opens Review, which lists the home and edge files, the command each change
 // needs, and warns when one restarts a tunnel. Apply writes the home files
 // (ApplyPlan), keeps the edge files, then gives the edge part to
-// sendEdgeOverSSH (CH2: edge_ops.go) when SSH is on; without SSH Apply ends
+// sendEdgeOverSSH (edge_ops.go) when SSH is on; without SSH Apply ends
 // with the files and the commands to run on the VPS, and the Edge page says
 // the edge needs updating until the user marks it done.
 package main
@@ -40,9 +38,8 @@ func init() {
 	addRoute("POST", "/apply", (*server).applyChanges)
 }
 
-// PendingSource is how operations learn what is pending. P0 (config editing)
-// provides one by setting newPendingSource from its init(); until then the
-// UI reads hearthgate.yml as saved and has no list of edits.
+// PendingSource is how operations learn what is pending; configedit_store.go
+// provides one by setting newPendingSource from its init().
 type PendingSource interface {
 	// Config returns hearthgate.yml as saved, parsed and validated: what
 	// Review compares with the files in place and Apply renders.
@@ -55,29 +52,22 @@ type PendingSource interface {
 	Applied(cfg *config.Config)
 }
 
-// PendingEdit is one saved edit not yet applied, as P0 describes it.
+// PendingEdit is one saved edit not yet applied.
 type PendingEdit struct {
 	Title string // "Publish wiki.example.com", "Change the HTTPS port to 8443"
 	// Hash, on the last edit only, is the hearthgate.yml it wrote: the form
-	// hash for P0's /config/undo and /config/discard. Undo says whether the
+	// hash for /config/undo and /config/discard. Undo says whether the
 	// last edit can be undone.
 	Hash string
 	Undo bool
 }
 
-// newPendingSource, when set (by P0, from init()), makes the server's
-// PendingSource.
+// newPendingSource is set by configedit_store.go's init() to make the
+// server's PendingSource.
 var newPendingSource func(s *server) PendingSource
 
-// savedConfig is the PendingSource until P0 provides one.
-type savedConfig struct{ s *server }
-
-func (c savedConfig) Config() (*config.Config, error) { return readConfig(c.s.dir) }
-func (savedConfig) Edits() []PendingEdit              { return nil }
-func (savedConfig) Applied(*config.Config)            {}
-
 // readConfig reads dir/hearthgate.yml through dir, so no link leads it
-// elsewhere. CB6: the settings are in the data directory.
+// elsewhere.
 func readConfig(dir string) (*config.Config, error) {
 	f, err := os.OpenInRoot(dir, project.ConfigName)
 	if err != nil {
@@ -124,8 +114,8 @@ func settingsOf(cfg *config.Config) (*config.Settings, error) {
 	return config.ParseSettings(data)
 }
 
-// errNotSetUp: there are no keys yet, so nothing can be applied (the wizard,
-// P2, sets the project up).
+// errNotSetUp: there are no keys yet, so nothing can be applied (the wizard
+// sets the project up).
 var errNotSetUp = errors.New("not set up: there are no tunnel keys in state.json")
 
 // pending is what applying hearthgate.yml would change.
@@ -276,7 +266,7 @@ type trayView struct {
 	Text  string // "3 changes not applied"
 }
 
-// tray counts what is pending: the saved edits when P0 lists them, else the
+// tray counts what is pending: the saved edits when listed, else the
 // files to write. It is empty when nothing is pending or nothing can be
 // worked out (Review says why).
 func (o *opsState) tray() trayView {

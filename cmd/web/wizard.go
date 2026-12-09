@@ -1,26 +1,23 @@
-// Ticket P2: the setup wizard (plan A § Steps 3 and Decisions 19-22, plan B
-// § Steps 6 → Wizard and Decision B4), on plan C's pipeline since CB8
-// (decisions 6 and 7).
+// The setup wizard: five steps (Your VPS, First hostname, Certificates,
+// Review / Generate, Install the edge).
 //
-// Five steps: Your VPS (its address, a hostname or an IP), First hostname,
-// Certificates, Review (Generate), then Install the edge. The first four only
-// fill in a draft that lives in memory: nothing is written until Generate,
-// which saves hearthgate.yml through P0's editor (the one save allowed to
-// start from no file), then runs project.Setup as a P1 operation: both key
-// pairs, the VPS address resolved into home's Endpoint, home's files written
-// into the volumes and the edge files kept (edge-applied.json). Home's
-// WireGuard idles until it finds wg0.conf at start, so Generate ends with
-// `docker compose restart wireguard`, and says why. The draft's values are checked step by step with
-// P0's own checkDoc, so the messages are config.Parse's, shown by field.
+// The first four steps fill in a draft held in memory: nothing is written
+// until Generate, which saves hearthgate.yml through configedit_store.go (the
+// one save allowed to start from no file), then runs project.Setup as an
+// operation: both key pairs, the VPS address resolved into home's Endpoint,
+// home's files written into the volumes and the edge files kept
+// (edge-applied.json). Home's WireGuard idles until it finds wg0.conf at
+// start, so Generate ends with `docker compose restart wireguard`, and says
+// why. The draft's values are checked step by step with checkDoc, so the
+// messages are config.Parse's, shown by field.
 //
 // Once a config exists the wizard refuses to run (a redirect to /), except to
 // finish the install step of the run that created it: Generate leaves a
-// marker in web-data (wizard-run) that "Open the dashboard" and "Skip for
-// now" remove. The install step watches for the edge by itself: it reads the
-// store's latest probe and gateway samples and kicks the sampler while it
-// waits (wizard_install.go). Beside every step the map (V2) fills in.
-//
-// setupNeeded is the coordinator's hook: GET / redirects here while it is true.
+// marker in Hearthgate's data volume (wizard-run) that "Open the dashboard"
+// and "Skip for now" remove. The install step watches for the edge by itself:
+// it reads the store's latest probe and gateway samples and kicks the sampler
+// while it waits (wizard_install.go). Beside every step the status map fills
+// in.
 package main
 
 import (
@@ -55,13 +52,13 @@ func init() {
 	views.Register(wizardLiveView())
 }
 
-// fileWizardRun, in web-data, marks the run that generated this project: the
-// wizard may finish its install step while it exists.
+// fileWizardRun, in Hearthgate's data volume, marks the run that generated
+// this project: the wizard may finish its install step while it exists.
 const fileWizardRun = "wizard-run"
 
-// setupNeeded reports whether the project has no generated/hearthgate.yml
-// yet, so the wizard has to run. The coordinator's GET / redirects to /setup
-// while it is true. A config that can't be read counts as a config.
+// setupNeeded reports whether Hearthgate's data directory has no
+// hearthgate.yml yet, so the dashboard offers a link to the wizard. A config
+// that can't be read counts as a config.
 func (s *server) setupNeeded() bool {
 	f, err := s.configEdit().load()
 	return err == nil && f.Missing()
@@ -406,16 +403,15 @@ var wizMessages = map[string]wizNote{
 
 // wizStepView is one dot of the step list.
 type wizStepView struct {
-	Key, Label, Class, Aria, Href string
-	Num                           int
-	Done                          bool
+	Label, Class, Aria, Href string
+	Num                      int
+	Done                     bool
 }
 
 // wizPage is what templates/wizard/index.tmpl renders, for every step and for
 // the install step's live regions.
 type wizPage struct {
 	CSRF  string
-	Phase string // "draft", "generate" or "install"
 	Step  string
 	Steps []wizStepView
 	Note  *wizNote
@@ -444,7 +440,7 @@ type wizPage struct {
 func wizStepViews(cur int, links bool) []wizStepView {
 	out := make([]wizStepView, len(wizSteps))
 	for i, st := range wizSteps {
-		v := wizStepView{Key: st.Key, Label: st.Label, Num: i + 1, Done: i < cur}
+		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur}
 		state := ""
 		switch {
 		case i < cur:
@@ -507,7 +503,7 @@ func (s *server) renderWizard(w http.ResponseWriter, r *http.Request, status int
 func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 	d := &wz.d
 	pg := &wizPage{
-		CSRF: csrf, Phase: "draft", Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
+		CSRF: csrf, Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
 		Addr: d.Addr, WG: d.WG, Host: d.Host, Target: d.Target,
 		Email: d.Email, Errs: errs,
 		MapFoot: "Nothing is written until you press Generate on the Review step.",
@@ -537,7 +533,7 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 	return pg
 }
 
-// wizardMap is the V2 map for cfg, from the store's samples.
+// wizardMap is the status map for cfg, from the store's samples.
 func (s *server) wizardMap(cfg *config.Config) monitor.MapState {
 	var r monitor.Reader = nopReader{}
 	if s.store != nil {
@@ -689,7 +685,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 
 		if err := writeFileAtomic(s.state, fileWizardRun, []byte("1\n"), 0o600); err != nil {
 			s.log.Printf("setup: %v", err)
-			s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("Hearthgate couldn't write to the web-data volume: "+err.Error()))
+			s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("Hearthgate couldn't write to Hearthgate's data volume: "+err.Error()))
 			return
 		}
 		f := readConfigForm(r)
@@ -835,7 +831,7 @@ func (s *server) generateProject(ctx context.Context, cfg *config.Config, progre
 // The edge's directory and SSH port (the install step's Advanced toggles)
 
 // wizardSaveOptions saves the install step's Advanced fields that the form
-// has: edge.dir and, on the SSH path, edge.ssh_port, through P0's editor.
+// has: edge.dir and, on the SSH path, edge.ssh_port, through configedit.go.
 func (s *server) wizardSaveOptions(r *http.Request) (*configForm, error) {
 	f := readConfigForm(r)
 	hasDir, hasPort := r.PostForm.Has("dir"), r.PostForm.Has("ssh-port")
