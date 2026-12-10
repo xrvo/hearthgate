@@ -33,7 +33,7 @@ bash tests/e2e/run.sh
 
 `go test ./...` also runs the UI's tests, which cover its security properties (the Content-Security-Policy, sign-in and CSRF, secrets in live updates and the support bundle) as well as its pages, and the renderers' goldens and hostile-input tables. The end-to-end test needs Docker with Compose, a kernel with WireGuard, curl and tar, and host ports 443, 80, 8484 and 51820 free. It creates the real `hearthgate-*` networks, so don't run it on a machine hosting a live deployment. `KEEP=1` leaves everything running for inspection, and `CASES='10-*'` runs only the matching cases. The script builds its image with `--build-arg GO_TAGS=e2e`, which makes the UI's own waits ten times shorter and shows "Test timing" in the footer; release and compose builds never set the tag.
 
-The end-to-end test runs on a Linux engine with the iptables firewall backend and, via `tests/e2e/dind.sh`, with Docker's nftables firewall backend and a Docker daemon restart (inside a Docker-in-Docker sandbox that leaves your host's Docker daemon, firewall and containers untouched: `bash tests/e2e/dind.sh` or `bash tests/e2e/dind.sh nftables`). Docker Desktop and rootless Docker are untested.
+The end-to-end test runs on a Linux engine with the iptables firewall backend and, via `tests/e2e/dind.sh`, with Docker's nftables firewall backend and a Docker daemon restart (inside a Docker-in-Docker sandbox that leaves your host's Docker daemon, firewall and containers untouched: `bash tests/e2e/dind.sh` or `bash tests/e2e/dind.sh nftables`). It also passes on Docker Desktop for Mac on Apple Silicon, with Homebrew's bash (`run.sh` needs bash 4.4 or later and says so). Docker Desktop on Windows or Intel Macs and rootless Docker are untested.
 
 ## Rules for changes
 
