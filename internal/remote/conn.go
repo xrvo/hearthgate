@@ -516,7 +516,7 @@ func (c *Client) acquire(ctx context.Context, l *login) (*ssh.Client, func(), er
 			return nil, nil, err
 		}
 		s.client, s.inputs, s.busy = cl, l.sum, 0
-		go s.watch(cl)
+		go s.watch(cl, timing.keepalive, timing.misses)
 	}
 	s.busy++
 	if s.idle != nil {
@@ -579,15 +579,17 @@ func (s *shared) closeLocked() {
 	s.client, s.busy = nil, 0
 }
 
-// watch sends keepalive@openssh.com every timing.keepalive and drops cl
-// after timing.misses unanswered ones, or when the connection ends.
-func (s *shared) watch(cl *ssh.Client) {
+// watch sends keepalive@openssh.com every interval and drops cl after
+// maxMisses unanswered ones, or when the connection ends. acquire passes
+// timing's values, read under its lock, so a test restoring timing doesn't
+// race this goroutine.
+func (s *shared) watch(cl *ssh.Client, interval time.Duration, maxMisses int) {
 	ended := make(chan struct{})
 	go func() {
 		cl.Wait()
 		close(ended)
 	}()
-	tick := time.NewTicker(timing.keepalive)
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	var pending chan error
 	misses := 0
@@ -608,7 +610,7 @@ func (s *shared) watch(cl *ssh.Client) {
 				pending, misses = nil, 0
 			default:
 				misses++
-				if misses >= timing.misses {
+				if misses >= maxMisses {
 					s.drop(cl)
 					return
 				}
