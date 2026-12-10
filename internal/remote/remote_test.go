@@ -85,10 +85,11 @@ func TestCommandsShareOneConnection(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
+		// A Client is one operation's; parallel ones have their own, copied
+		// here, before c's own command below writes to it.
+		cc := *c
 		go func() {
 			defer wg.Done()
-			// A Client is one operation's; parallel ones have their own.
-			cc := *c
 			if out, err := cc.Run(ctx, "parallel", nil); err != nil || string(out) != "parallel\n" {
 				t.Errorf("parallel Run = %q, %v", out, err)
 			}
