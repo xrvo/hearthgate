@@ -39,16 +39,21 @@ jobs:
       - name: Load WireGuard
         run: sudo modprobe wireguard
       # Home's compose file needs Docker Engine 28.1 or later (interface_name).
-      # ubuntu-24.04-arm ships 28.0, pinned from Docker's apt repository, and
-      # there is no newer arm64 runner yet: upgrade from that repository.
+      # ubuntu-24.04-arm ships 28.0 and there is no newer arm64 runner yet:
+      # upgrade from Docker's apt repository, which the runner image doesn't
+      # keep configured.
       - name: Docker 28.1 or later
         run: |
-          v=$(docker version --format '{{.Server.Version}}')
-          if [ "$(printf '%s\n' 28.1 "$v" | sort -V | head -1)" != 28.1 ]; then
+          atleast() { [ "$(printf '%s\n' 28.1 "$(docker version --format '{{.Server.Version}}')" | sort -V | head -1)" = 28.1 ]; }
+          if ! atleast; then
+            sudo install -m 0755 -d /etc/apt/keyrings
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
             sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends --allow-change-held-packages docker-ce docker-ce-cli
           fi
           docker version --format 'Docker {{.Server.Version}}'
           docker compose version
+          atleast || { echo "::error::Docker Engine is older than 28.1"; exit 1; }
       - name: End-to-end test
         run: bash tests/e2e/run.sh
