@@ -39,12 +39,12 @@ For the details, see [How it works](https://hearthgate.io/docs/concepts/how-it-w
 
 ## Requirements
 
-- **Home:** Linux with kernel 5.6+ (built-in WireGuard) and Docker 28.1+ with Compose v2.
+- **Home:** Linux with kernel 5.6+ (built-in WireGuard) and Docker 25 or later with Compose 2.29 or later (`docker version`, `docker compose version`).
 - **VPS:** a public IP, kernel 5.6+, Docker with Compose 2.17+, and `443/tcp`, `80/tcp` and `51820/udp` open in its firewall and at the provider.
 - **DNS:** a record for each hostname you publish, pointing at the VPS.
 - **Optional:** an SSH user on the VPS that can run `docker`, so the UI installs and updates the edge for you.
 
-**Tested** end to end on a Linux Docker engine 29.10.1 (iptables and nftables backends, including a daemon restart) and on Docker Desktop 4.102 for Mac on Apple Silicon. **Not yet tested:** Docker Desktop on Windows or Intel Macs, rootless Docker, a real VPS provider's port publishing, and a host reboot. Reports are welcome.
+**Tested** end to end on a Linux Docker engine 29.10.1 (iptables and nftables backends, including a daemon restart) and on Docker Desktop 4.102 for Mac on Apple Silicon; the home stack also on Docker 25.0 with Compose 2.29. **Not yet tested:** Docker Desktop on Windows or Intel Macs, rootless Docker, a real VPS provider's port publishing, and a host reboot. Reports are welcome.
 
 ## Quick start
 
