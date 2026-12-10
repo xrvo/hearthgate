@@ -43,13 +43,13 @@ func init() {
 type PendingSource interface {
 	// Config returns hearthgate.yml as saved, parsed and validated: what
 	// Review compares with the files in place and Apply renders.
-	Config() (*config.Config, error)
+	Config() (*config.Settings, error)
 	// Edits lists the edits saved since the last apply, oldest first, for
 	// Review and the tray; nil when there is no record of them.
 	Edits() []PendingEdit
 	// Applied is called once Apply has written the files rendered from cfg:
 	// the edits made up to cfg are in effect now.
-	Applied(cfg *config.Config)
+	Applied(cfg *config.Settings)
 }
 
 // PendingEdit is one saved edit not yet applied.
@@ -68,46 +68,13 @@ var newPendingSource func(s *server) PendingSource
 
 // readConfig reads dir/hearthgate.yml through dir, so no link leads it
 // elsewhere.
-func readConfig(dir string) (*config.Config, error) {
+func readConfig(dir string) (*config.Settings, error) {
 	f, err := os.OpenInRoot(dir, project.ConfigName)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	return config.Parse(data)
-}
-
-// settingsOf is the stored hearthgate.yml as the S3 settings RenderAll
-// takes. The pages still edit the older document (config.Config), so this
-// carries it over: edge.ssh's user@host becomes ssh.user and ssh.host (empty
-// when it is edge.address), edge.dir ssh.dir, and each agent's listen its
-// port (CM1). It goes through Encode and ParseSettings, so every value
-// passes plan C's grammar before anything renders it; an agent port outside
-// 45800–45898 from an older file is refused here with ParseSettings' words.
-func settingsOf(cfg *config.Config) (*config.Settings, error) {
-	if cfg.HTTPSPort != config.DefaultHTTPSPort || cfg.HTTPPort != config.DefaultHTTPPort {
-		return nil, errors.New("edge.https_port and edge.http_port can't be changed any more: the edge always serves 443 and 80. Remove them from hearthgate.yml")
-	}
-	s := &config.Settings{
-		Edge:    config.EdgeSettings{Address: cfg.EdgeAddress, WireGuardPort: cfg.WireGuardPort},
-		Publish: cfg.Publish,
-		TLS:     config.TLSSettings{CA: cfg.TLSCA, Email: cfg.TLSEmail},
-	}
-	if cfg.SSH != "" {
-		user, host, _ := strings.Cut(cfg.SSH, "@")
-		if host == cfg.EdgeAddress {
-			host = ""
-		}
-		s.Edge.SSH = &config.SSHSettings{Host: host, Port: cfg.SSHPort, User: user, Dir: cfg.EdgeDir}
-	}
-	for _, a := range cfg.Agents {
-		s.Agents = append(s.Agents, config.EdgeAgent{Name: a.Name, Target: a.Target, Port: a.Listen})
-	}
-	data, err := s.Encode()
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +87,7 @@ var errNotSetUp = errors.New("not set up: there are no tunnel keys in state.json
 
 // pending is what applying hearthgate.yml would change.
 type pending struct {
-	cfg     *config.Config
+	cfg     *config.Settings
 	plan    *project.Plan // the settings, keys, resolved VPS address and seven files
 	edits   []PendingEdit
 	changes project.Changes // of plan.Files: home against the volumes, edge against edge-applied.json
@@ -176,10 +143,6 @@ func (o *opsState) compute() (*pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := settingsOf(cfg)
-	if err != nil {
-		return nil, err
-	}
 	p := o.project()
 	if !p.HasState() {
 		return nil, errNotSetUp
@@ -188,7 +151,7 @@ func (o *opsState) compute() (*pending, error) {
 	if err != nil {
 		return nil, err
 	}
-	plan, err := p.Prepare(o.s.ctx, settings, st)
+	plan, err := p.Prepare(o.s.ctx, cfg, st)
 	if err != nil {
 		return nil, err
 	}
@@ -338,8 +301,8 @@ func (s *server) reviewPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		d.Err = reviewError(err)
 	} else {
-		d.Edits, d.SSH, d.Hash = pd.edits, pd.cfg.SSH != "", pd.hash
-		d.EdgeDir = edgeDirShown(pd.cfg)
+		d.Edits, d.SSH, d.Hash = pd.edits, pd.cfg.Edge.SSH != nil, pd.hash
+		d.EdgeDir = edgeDirShown(pd.cfg.SSHDir())
 		home, edge := pd.home(), pd.edge()
 		d.HomeNext, d.EdgeNext = commands(home), commands(edge)
 		d.Tunnel = needs(home, render.ActionHomeRestartWireGuard) || needs(edge, render.ActionEdgeRestartWireGuard) ||
@@ -418,7 +381,7 @@ type applySteps struct {
 	// the manual path without (CH2); tests set a fake.
 	sendEdge func(ctx context.Context, o *opsState, pd *pending, p project.Progress) (sent bool, err error)
 	// checks runs the checks; c is nil without SSH.
-	checks func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress)
+	checks func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
 }
 
 // Apply's waits.
@@ -473,7 +436,7 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 
 // runChecks runs the checks Apply ends with: DNS and the public endpoints,
 // and with SSH the home firewall probed from the edge (as the full checks do).
-func runChecks(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) {
+func runChecks(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) {
 	p.Emit(project.Event{Kind: project.EventStep, Step: "dns", Title: "DNS"})
 	project.CheckDNS(ctx, net.DefaultResolver.LookupHost, cfg, project.FindingsTo(p, "dns"))
 	p.Emit(project.Event{Kind: project.EventStep, Step: "endpoints", Title: "Public endpoints"})
@@ -502,7 +465,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	restartHome := needs(home, render.ActionHomeRestartWireGuard)
 	caddy := needs(home, render.ActionNone)
 	send := o.apply.sendEdge
-	if send == nil && cfg.SSH != "" { // CH2
+	if send == nil && cfg.Edge.SSH != nil { // CH2
 		send = sendEdgeOverSSH
 	}
 
@@ -603,7 +566,7 @@ func (o *opsState) handOverEdge(pd *pending, edge project.Changes, p project.Pro
 	p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: "Changed: " + strings.Join(paths, ", ")})
 	o.record(monitor.Event{At: o.now(), Kind: monitor.EventEdgeFilesChanged, Files: paths})
 	o.notify(view.TopicPending)
-	res.EdgeNext, res.EdgeDir, res.Link = commands(edge), edgeDirShown(pd.cfg), "/edge"
+	res.EdgeNext, res.EdgeDir, res.Link = commands(edge), edgeDirShown(pd.cfg.SSHDir()), "/edge"
 	res.Text = "Home has its new files. The edge needs updating: copy " + plural(len(paths), "changed file") +
 		" to the VPS (each one, or all as one .tar.gz, from the Edge page), run the commands below there, then mark it done on the Edge page."
 }

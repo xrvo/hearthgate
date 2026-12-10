@@ -30,7 +30,7 @@ type SamplerOptions struct {
 	Store Store
 	// Config returns the current hearthgate.yml, read on every run of every
 	// source; required. While it fails (not set up yet) nothing is sampled.
-	Config func() (*config.Config, error)
+	Config func() (*config.Settings, error)
 
 	// The sources. A nil one is not run.
 	Probe   Probe
@@ -72,9 +72,9 @@ type Sampler struct {
 	gen       uint64            // counts settings changes
 	armed     map[Source]uint64 // per running loop, the gen its timer was last armed under (tests wait on it)
 	published []string          // hostnames last seen in the config, for Retain
-	ssh       string            // cfg.SSH last seen
+	ssh       string            // cfg.SSHTarget() last seen
 	sawConfig bool
-	cfg       *config.Config    // the config last read
+	cfg       *config.Settings  // the config last read
 	errs      map[string]string // the last error logged per source, so a streak logs once
 
 	wg sync.WaitGroup // background work started outside the loops (closing the shared SSH connection)
@@ -213,7 +213,7 @@ func (s *Sampler) AgentPorts() []int {
 	}
 	ports := make([]int, 0, len(cfg.Agents))
 	for _, a := range cfg.Agents {
-		ports = append(ports, a.Listen)
+		ports = append(ports, a.Port)
 	}
 	return ports
 }
@@ -329,7 +329,7 @@ func (s *Sampler) interval(src Source) time.Duration {
 // change of edge.ssh closes the shared SSH connection (switching SSH off
 // leaves Poll running nothing, and a different login must not reuse the old
 // connection).
-func (s *Sampler) config(ctx context.Context) *config.Config {
+func (s *Sampler) config(ctx context.Context) *config.Settings {
 	cfg, err := s.o.Config()
 	if err != nil || cfg == nil {
 		if err == nil {
@@ -345,10 +345,11 @@ func (s *Sampler) config(ctx context.Context) *config.Config {
 	for _, p := range cfg.Publish {
 		published = append(published, p.Hostname)
 	}
+	ssh := cfg.SSHTarget()
 	s.mu.Lock()
 	retain := s.sawConfig && !slices.Equal(published, s.published)
-	sshChanged := s.sawConfig && cfg.SSH != s.ssh
-	s.published, s.ssh, s.sawConfig, s.cfg = published, cfg.SSH, true, cfg
+	sshChanged := s.sawConfig && ssh != s.ssh
+	s.published, s.ssh, s.sawConfig, s.cfg = published, ssh, true, cfg
 	s.pruneHandshakeOnly(published)
 	s.mu.Unlock()
 	if retain {

@@ -225,7 +225,7 @@ func (c *Client) sshCommand() string {
 func (c *Client) explain(p problem, output string) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	settings := fmt.Sprintf("edge.ssh (%s) and edge.ssh_port (%d) in hearthgate.yml", c.Target, c.Port)
+	settings := fmt.Sprintf("edge.ssh (%s, port %d) in hearthgate.yml", c.Target, c.Port)
 
 	switch p {
 	case problemAuth:
@@ -293,7 +293,7 @@ func (c *Client) explain(p problem, output string) string {
 		line("Signed in to %s, but user %q is not allowed to use Docker there.", c.host(), c.user())
 		line("What to try, on the VPS:")
 		line("  - sudo usermod -aG docker %s    (then sign out and in again for it to take effect)", c.user())
-		line("  - or set edge.ssh in hearthgate.yml to a user who can already run `docker ps`")
+		line("  - or set edge.ssh.user in hearthgate.yml to a user who can already run `docker ps`")
 
 	case problemDockerDown:
 		line("Signed in to %s, but the Docker daemon is not running there.", c.host())
@@ -304,7 +304,7 @@ func (c *Client) explain(p problem, output string) string {
 		line("The edge is not installed on %s yet: there is no bundle in %s there.", c.host(), c.Dir)
 		line("What to try:")
 		line("  - install it from the Edge page")
-		line("  - if it is installed somewhere else, set the edge directory (edge.dir) to that directory")
+		line("  - if it is installed somewhere else, set the edge directory (edge.ssh.dir) to that directory")
 
 	case problemUnhealthy:
 		line("The edge's wireguard container did not come up on %s, so the rest of the stack was not started.", c.host())

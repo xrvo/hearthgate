@@ -133,7 +133,7 @@ func TestClockBlockUntilDrivesALoop(t *testing.T) {
 func TestProbe(t *testing.T) {
 	clk := fake.NewClock(t0)
 	p := &fake.Probe{Clock: clk}
-	cfg := &config.Config{}
+	cfg := &config.Settings{}
 	if s := p.Probe(ctx(t), cfg, monitor.ProbeTarget{Hostname: "a.example.com"}); !s.Up || s.Hostname != "a.example.com" || !s.At.Equal(t0) {
 		t.Fatalf("default sample = %+v", s)
 	}
@@ -170,10 +170,10 @@ func TestGatewayStatus(t *testing.T) {
 func TestEdgePoll(t *testing.T) {
 	lock := &monitor.OpLock{}
 	e := &fake.EdgePoll{Lock: lock}
-	if _, err := e.Poll(ctx(t), &config.Config{}, nil); !errors.Is(err, monitor.ErrNoSSH) {
+	if _, err := e.Poll(ctx(t), &config.Settings{}, nil); !errors.Is(err, monitor.ErrNoSSH) {
 		t.Fatalf("Poll without SSH: %v", err)
 	}
-	cfg := &config.Config{SSH: "deploy@203.0.113.5"}
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: "203.0.113.5", SSH: &config.SSHSettings{User: "deploy"}}}
 	e.Set(monitor.EdgeSample{Installed: true, Files: map[string]string{"tunnel/wg0.conf": "ab"}}, nil)
 	s, err := e.Poll(ctx(t), cfg, []string{"tunnel/wg0.conf"})
 	if err != nil || !s.Installed || s.Files["tunnel/wg0.conf"] != "ab" {

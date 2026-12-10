@@ -27,7 +27,7 @@ func (f *fakeRemote) Compose(_ context.Context, args string) ([]byte, error) {
 	return []byte(f.out), f.err
 }
 
-const sshConfig = "edge: {address: 198.51.100.7, ssh: me@198.51.100.7}\npublish: {photos.example.net: app:80}\nagents: {beszel: beszel-agent:45876}\n"
+const sshConfig = "edge:\n  address: 198.51.100.7\n  ssh:\n    user: me\npublish:\n  photos.example.net: app:80\nagents:\n  beszel:\n    target: beszel-agent:45876\n    port: 45876\n"
 
 func messages(fs []Finding) string {
 	var b strings.Builder
@@ -104,7 +104,7 @@ func TestPreflightEdge(t *testing.T) {
 func TestPreflightEdgeRefusesABadDir(t *testing.T) {
 	cfg := parse(t, sshConfig)
 	for _, dir := range []string{`x"; rm -rf ~; "`, "$(id)", "../etc", "-rf", "a b", "a`b`", ""} {
-		cfg.EdgeDir = dir
+		cfg.Edge.SSH.Dir = dir
 		r := &fakeRemote{out: "::docker\n29.9.3\n"}
 		fs := PreflightEdge(context.Background(), r, cfg, nil)
 		if len(r.called) != 0 || len(fs) != 1 || fs[0].Status != StatusFail {
@@ -178,9 +178,9 @@ func TestProbeHome(t *testing.T) {
 	// An agent port outside 1–65535 (config refuses it; this keeps an
 	// unchecked one off the shell line) is not probed.
 	bad := parse(t, sshConfig)
-	bad.Agents[0].Listen = -1
+	bad.Agents[0].Port = -1
 	bad.Agents = append(bad.Agents, bad.Agents[0])
-	bad.Agents[1].Listen = 70000
+	bad.Agents[1].Port = 70000
 	r := &fakeRemote{}
 	ProbeHome(context.Background(), r, bad, nil)
 	if len(r.called) != 1 || !strings.Contains(r.called[0], "for p in 22 53 80 443 2019 45899;") {

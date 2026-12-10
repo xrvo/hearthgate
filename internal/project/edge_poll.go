@@ -2,7 +2,7 @@ package project
 
 // This file extends the edge-state query with the sections the web UI's edge
 // poll needs (plan B, Decision B5; ticket M6): each container's state, the
-// VPS's load, memory and the disk holding edge.dir. Everything is parsed
+// VPS's load, memory and the disk holding edge.ssh.dir. Everything is parsed
 // into numbers and enums; the edge's text is never kept, because the edge is
 // not trusted.
 
@@ -40,7 +40,7 @@ const (
 )
 
 // pollSections are the shell lines EdgePollScript adds to EdgeStateScript.
-// They run in edge.dir, after the tunnel section. The docker inspect format
+// They run in edge.ssh.dir, after the tunnel section. The docker inspect format
 // prints one line per container: service, running, start time, restart
 // count, image.
 const pollSections = `echo ::containers
@@ -64,11 +64,11 @@ func EdgePollScript(dir string, paths []string) (string, error) {
 // PollEdge is QueryEdge with EdgePollScript: in one connection, what is
 // installed and running, each container's state, and the VPS's load, memory
 // and disk.
-func PollEdge(ctx context.Context, c CheckRemote, cfg *config.Config, paths []string) (*EdgeState, error) {
-	if cfg.SSH == "" {
+func PollEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, paths []string) (*EdgeState, error) {
+	if cfg.Edge.SSH == nil {
 		return nil, errEdgeNoSSH
 	}
-	script, err := EdgePollScript(cfg.EdgeDir, paths)
+	script, err := EdgePollScript(cfg.SSHDir(), paths)
 	if err != nil {
 		return nil, err
 	}

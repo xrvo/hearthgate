@@ -68,9 +68,9 @@ type configFile struct {
 	Raw []byte
 	// Hash is Raw's SHA-256, the form hash; "" when there is no file.
 	Hash string
-	Cfg  *config.Config // nil when Raw doesn't parse
-	Err  error          // why it doesn't parse
-	Doc  configDoc      // docOf(Cfg)
+	Cfg  *config.Settings // nil when Raw doesn't parse
+	Err  error            // why it doesn't parse
+	Doc  configDoc        // docOf(Cfg)
 }
 
 func (f *configFile) Missing() bool { return f.Status == configMissing }
@@ -86,7 +86,7 @@ type configEdit struct {
 	title  string
 	before []byte // the file before it; nil when it can't be undone
 	hash   string // of the file after it
-	cfg    *config.Config
+	cfg    *config.Settings
 }
 
 // configEditor edits one server's hearthgate.yml. Every read-check-write is
@@ -137,7 +137,7 @@ func (e *configEditor) read() (*configFile, error) {
 	if last, err := readRegularLimit(e.s.state, lastWriteName, lastWriteMax); err == nil && strings.TrimSpace(string(last)) == f.Hash {
 		f.Status = configManaged
 	}
-	f.Cfg, f.Err = config.Parse(raw)
+	f.Cfg, f.Err = config.ParseSettings(raw)
 	return f.parsed(), nil
 }
 
@@ -236,7 +236,7 @@ func (e *configEditor) put(out []byte, create bool) error {
 // starts from an empty doc and f's hash must be "" (the wizard).
 //
 // It returns errConfigInvalid when f.Errs has problems, those f had and
-// config.Parse's, by field, and writes nothing; errConfigStale,
+// config.ParseSettings's, by field, and writes nothing; errConfigStale,
 // errConfigOutside when the file can't be saved over
 // (configRefusal says why); or edit's own error. It refuses a new edge.ssh
 // on an existing file (errConfigSSH): only the SSH setup sets it.
@@ -254,11 +254,17 @@ func (e *configEditor) save(f *configForm, title string, edit func(d *configDoc)
 		return errConfigOutside
 	}
 	doc := cur.Doc
+	if cur.Doc.SSH != nil {
+		cp := *cur.Doc.SSH
+		doc.SSH = &cp
+	}
 	if err := edit(&doc); err != nil {
 		return err
 	}
-	if !cur.Missing() && doc.SSH != "" && doc.SSH != cur.Doc.SSH {
-		return errConfigSSH
+	if !cur.Missing() && doc.SSH != nil {
+		if cur.Doc.SSH == nil || doc.SSH.User != cur.Doc.SSH.User || doc.SSH.Host != cur.Doc.SSH.Host {
+			return errConfigSSH
+		}
 	}
 	out, cfg, fe, err := checkDoc(doc)
 	if err != nil {
@@ -285,7 +291,7 @@ func (e *configEditor) save(f *configForm, title string, edit func(d *configDoc)
 
 // adoption returns what adopting cur writes: its config in the UI's form,
 // which must parse to exactly the same config.
-func adoption(cur *configFile) ([]byte, *config.Config, error) {
+func adoption(cur *configFile) ([]byte, *config.Settings, error) {
 	if cur.Cfg == nil {
 		return nil, nil, cur.Err
 	}
@@ -365,11 +371,11 @@ func (e *configEditor) revert(hash string, all bool) error {
 	if before == nil {
 		return errConfigNoUndo
 	}
-	cfg, err := config.Parse(before)
+	cfg, err := config.ParseSettings(before)
 	if err != nil {
 		return err
 	}
-	if cfg.SSH != cur.Doc.SSH {
+	if cur.Cfg == nil || cfg.SSHTarget() != cur.Cfg.SSHTarget() {
 		return errConfigSSH
 	}
 	if err := e.put(before, false); err != nil {
@@ -399,7 +405,7 @@ func (e *configEditor) rewrite(change func(doc []byte) ([]byte, error)) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Parse(out)
+	cfg, err := config.ParseSettings(out)
 	if err != nil {
 		return err
 	}
@@ -446,7 +452,7 @@ func configRefusal(err error) string {
 type configPending struct{ s *server }
 
 // Config is hearthgate.yml as saved.
-func (c configPending) Config() (*config.Config, error) {
+func (c configPending) Config() (*config.Settings, error) {
 	f, err := c.s.configEdit().load()
 	switch {
 	case err != nil:
@@ -489,7 +495,7 @@ func (c configPending) Edits() []PendingEdit {
 
 // Applied drops the edits up to the one that made cfg: all of them when cfg
 // is the file as it is now.
-func (c configPending) Applied(cfg *config.Config) {
+func (c configPending) Applied(cfg *config.Settings) {
 	e := c.s.configEdit()
 	e.mu.Lock()
 	defer e.mu.Unlock()

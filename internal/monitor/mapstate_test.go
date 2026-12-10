@@ -277,7 +277,7 @@ func TestMapStale(t *testing.T) {
 }
 
 func TestMapEmptyAndNoSSH(t *testing.T) {
-	m := monitor.NewMapState(&fake.Store{}, monitor.MapInput{Config: &config.Config{EdgeAddress: "203.0.113.5", HTTPSPort: 443}, Now: mapNow})
+	m := monitor.NewMapState(&fake.Store{}, monitor.MapInput{Config: &config.Settings{Edge: config.EdgeSettings{Address: "203.0.113.5"}}, Now: mapNow})
 	if !m.Waiting || m.Broken != nil || m.Warning != nil || len(m.Apps) != 0 || len(m.Agents) != 0 {
 		t.Errorf("empty map %+v", m)
 	}
@@ -293,7 +293,7 @@ func TestMapEmptyAndNoSSH(t *testing.T) {
 	sc := fake.MapScenarios()[5] // edge-stopped
 	sc.Fill(st, mapNow)
 	cfg := *sc.Config
-	cfg.SSH = ""
+	cfg.Edge.SSH = nil
 	m = monitor.NewMapState(st, monitor.MapInput{Config: &cfg, Settings: monitor.DefaultSettings(), Now: mapNow})
 	if m.Edge.State != monitor.MapBad || m.Edge.Line != "Refuses connections on 443" || m.Broken == nil || m.Broken.Hop != project.HopEdge {
 		t.Errorf("edge without SSH %+v, broken %+v", m.Edge, m.Broken)

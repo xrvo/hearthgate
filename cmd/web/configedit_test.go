@@ -25,12 +25,13 @@ edge:
 publish:
   photos.example.net: immich-server:2283
 agents:
-  beszel: beszel-agent:45876
+  beszel:
+    target: beszel-agent:45876
+    port: 45876
 `
 
 // configHarness is a signed-in harness with a project directory holding
-// generated/ and, when doc isn't "", hearthgate.yml (CB6: in the data
-// directory itself).
+// hearthgate.yml when doc isn't "".
 type configHarness struct {
 	*harness
 	token, csrfToken string
@@ -39,9 +40,6 @@ type configHarness struct {
 func newConfigHarness(t *testing.T, doc string) *configHarness {
 	t.Helper()
 	h := newHarness(t)
-	if err := os.MkdirAll(filepath.Join(h.s.dir, "generated"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	c := &configHarness{harness: h}
 	if doc != "" {
 		c.writeConfig(doc)
@@ -104,9 +102,9 @@ func (c *configHarness) post(path string, form url.Values) *httptest.ResponseRec
 	return c.request("POST", path, c.token, form)
 }
 
-func parseOK(t *testing.T, doc string) *config.Config {
+func parseOK(t *testing.T, doc string) *config.Settings {
 	t.Helper()
-	cfg, err := config.Parse([]byte(doc))
+	cfg, err := config.ParseSettings([]byte(doc))
 	if err != nil {
 		t.Fatalf("%v\n%s", err, doc)
 	}
@@ -125,9 +123,11 @@ var hostileValues = []string{
 func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
 	for _, v := range hostileValues {
 		d := configDoc{
-			EdgeAddress: v, EdgeDir: v, TLSEmail: v, TLSCA: v,
+			EdgeAddress: v,
+			SSH:         &docSSH{Host: v, User: v, Dir: v},
+			TLSEmail:    v, TLSCA: v,
 			Publish: []docHost{{Hostname: v, Target: v}},
-			Agents:  []docAgent{{Name: v, Target: v, Listen: 9}},
+			Agents:  []docAgent{{Name: v, Target: v, Port: 45800}},
 		}
 		out, err := encodeDoc(d)
 		if err != nil {
@@ -140,9 +140,9 @@ func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
 			continue
 		}
 		want := map[string]any{
-			"edge":    map[string]any{"address": v, "dir": v},
+			"edge":    map[string]any{"address": v, "ssh": map[string]any{"host": v, "user": v, "dir": v}},
 			"publish": map[string]any{v: v},
-			"agents":  map[string]any{v: map[string]any{"target": v, "listen": 9}},
+			"agents":  map[string]any{v: map[string]any{"target": v, "port": 45800}},
 			"tls":     map[string]any{"ca": v, "email": v},
 		}
 		if !reflect.DeepEqual(m, want) {
@@ -151,7 +151,7 @@ func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
 		if !strings.HasPrefix(string(out), configHeader) {
 			t.Errorf("%q: no header:\n%s", v, out)
 		}
-		// And config.Parse refuses every one of them in every place.
+		// And config.ParseSettings refuses every one of them in every place.
 		if _, _, fe, err := checkDoc(d); err != nil || len(fe) == 0 {
 			t.Errorf("%q: checkDoc accepted it: %v", v, err)
 		}
@@ -166,16 +166,17 @@ func TestConfigEncodeKeepsHostileValuesInPlace(t *testing.T) {
 func TestConfigCanonicalDropsDefaults(t *testing.T) {
 	cfg := parseOK(t, `edge:
   address: 198.51.100.7
-  ssh_port: 22
-  https_port: 8443
-  dir: hearthgate
+  wireguard_port: 51820
+  ssh:
+    port: 22
+    user: ubuntu
+    dir: hearthgate
 publish:
   B.example.net: b:80
   a.example.net: a:80
 agents:
-  short: s:9100
-  long: {target: l:80, listen: 18080}
-  same: {target: x:9200, listen: 9200}
+  long: {target: l:80, port: 45800}
+  same: {target: x:9200, port: 45801}
 tls:
   ca: letsencrypt
 `)
@@ -185,16 +186,18 @@ tls:
 	}
 	want := configHeader + `edge:
   address: 198.51.100.7
-  https_port: 8443
+  ssh:
+    user: ubuntu
 publish:
   a.example.net: a:80
   b.example.net: b:80
 agents:
   long:
     target: l:80
-    listen: 18080
-  same: x:9200
-  short: s:9100
+    port: 45800
+  same:
+    target: x:9200
+    port: 45801
 `
 	if string(out) != want {
 		t.Errorf("got\n%s\nwant\n%s", out, want)
@@ -206,9 +209,11 @@ agents:
 
 func TestConfigParseErrorsByField(t *testing.T) {
 	d := configDoc{
-		EdgeAddress: "not an address", HTTPSPort: 8080, HTTPPort: 8080, TLSEmail: "nope", TLSCA: "acme",
+		EdgeAddress: "not an address", WireGuardPort: 70000,
+		SSH:      &docSSH{Host: "bad host", Port: 70000, User: "a;b", Dir: "../etc"},
+		TLSEmail: "nope", TLSCA: "acme",
 		Publish: []docHost{{"good.example.net", "app"}, {"bad_host", "app:80"}, {"Dup.example.net", "a:1"}, {"dup.example.net", "a:1"}},
-		Agents:  []docAgent{{Name: "Bad", Target: "x:1"}, {Name: "web", Target: "x:80"}},
+		Agents:  []docAgent{{Name: "Bad", Target: "x:1", Port: 45800}, {Name: "web", Target: "x:80", Port: 80}},
 	}
 	_, _, fe, err := checkDoc(d)
 	if err != nil {
@@ -220,8 +225,8 @@ func TestConfigParseErrorsByField(t *testing.T) {
 	}
 	d.Publish = d.Publish[:2]
 	_, _, fe, _ = checkDoc(d)
-	for _, key := range []string{"edge.address", "edge.https_port", "tls.email", "tls.ca",
-		"publish.good.example.net", "publish.bad_host", "agents.Bad", "agents.web"} {
+	for _, key := range []string{"edge.address", "edge.wireguard_port", "edge.ssh.host", "edge.ssh.port", "edge.ssh.user", "edge.ssh.dir",
+		"tls.email", "tls.ca", "publish.good.example.net", "publish.bad_host", "agents.Bad", "agents.web"} {
 		if !fe.Has(key) {
 			t.Errorf("no problem for %s in %v", key, fe)
 		}
@@ -322,8 +327,8 @@ func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 		t.Errorf("after a hand edit:\n%s", body)
 	}
 	c.adopt()
-	if cfg := parseOK(t, c.readConfig()); cfg.TLSEmail != "hand@example.net" {
-		t.Errorf("adopted %q", cfg.TLSEmail)
+	if cfg := parseOK(t, c.readConfig()); cfg.TLS.Email != "hand@example.net" {
+		t.Errorf("adopted %q", cfg.TLS.Email)
 	}
 
 	// A hand edit that isn't valid can't be adopted, and says why.
@@ -456,10 +461,10 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 
 	// P4's SSH switch keeps the file the UI's, and can't be undone.
 	save("Set the email to six", "six@example.net")
-	if err := c.s.setEdgeSSH("ubuntu@198.51.100.7", 0); err != nil {
+	if err := c.s.setEdgeSSH(&config.SSHSettings{User: "ubuntu"}); err != nil {
 		t.Fatal(err)
 	}
-	if f, _ := e.load(); !f.Managed() || f.Cfg.SSH != "ubuntu@198.51.100.7" {
+	if f, _ := e.load(); !f.Managed() || f.Cfg.SSHTarget() != "ubuntu@198.51.100.7" {
 		t.Errorf("after setEdgeSSH: %v", f.Status)
 	}
 	if got := pend.Edits(); len(got) != 1 || got[0].Undo {
@@ -469,13 +474,13 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 
 	// Discard doesn't undo the SSH switch by restoring the file before it.
 	wantStatus(t, c.post("/config/discard", url.Values{configHashField: {c.hash()}}), http.StatusConflict)
-	if f, _ := e.load(); f.Cfg.SSH != "ubuntu@198.51.100.7" {
-		t.Errorf("after discard: ssh = %q", f.Cfg.SSH)
+	if f, _ := e.load(); f.Cfg.SSHTarget() != "ubuntu@198.51.100.7" {
+		t.Errorf("after discard: ssh = %q", f.Cfg.SSHTarget())
 	}
 
 	// A form can't set edge.ssh.
 	f := readConfigForm(postForm(url.Values{configHashField: {c.hash()}}))
-	if err := e.save(f, "x", func(d *configDoc) error { d.SSH = "root@198.51.100.7"; return nil }); !errors.Is(err, errConfigSSH) {
+	if err := e.save(f, "x", func(d *configDoc) error { d.SSH = &docSSH{User: "root"}; return nil }); !errors.Is(err, errConfigSSH) {
 		t.Errorf("setting edge.ssh: %v", err)
 	}
 }
@@ -491,7 +496,7 @@ func TestConfigSaveCreatesMissingFile(t *testing.T) {
 	e := c.s.configEdit()
 	f := readConfigForm(postForm(url.Values{}))
 	err := e.save(f, "Set up Hearthgate", func(d *configDoc) error {
-		d.EdgeAddress, d.SSH = "198.51.100.7", "ubuntu@198.51.100.7"
+		d.EdgeAddress, d.SSH = "198.51.100.7", &docSSH{User: "ubuntu"}
 		d.Publish = []docHost{{"photos.example.net", "immich-server:2283"}}
 		return nil
 	})
@@ -499,7 +504,7 @@ func TestConfigSaveCreatesMissingFile(t *testing.T) {
 		t.Fatal(err, f.Errs)
 	}
 	cfg := parseOK(t, c.readConfig())
-	if cfg.SSH != "ubuntu@198.51.100.7" || len(cfg.Publish) != 1 {
+	if cfg.SSHTarget() != "ubuntu@198.51.100.7" || len(cfg.Publish) != 1 {
 		t.Errorf("created %+v", cfg)
 	}
 	if fl, _ := e.load(); !fl.Managed() {
@@ -512,13 +517,13 @@ func TestConfigSaveCreatesMissingFile(t *testing.T) {
 }
 
 func TestConfigFormPort(t *testing.T) {
-	f := readConfigForm(postForm(url.Values{"a": {""}, "b": {" 8443 "}, "c": {"x"}, "d": {"70000"}}))
-	if f.Port("a", "edge.ssh_port") != 0 || f.Port("b", "edge.https_port") != 8443 {
+	f := readConfigForm(postForm(url.Values{"a": {""}, "b": {" 2222 "}, "c": {"x"}, "d": {"70000"}}))
+	if f.Port("a", "edge.ssh.port") != 0 || f.Port("b", "edge.ssh.port") != 2222 {
 		t.Error("ports")
 	}
-	f.Port("c", "edge.http_port")
+	f.Port("c", "edge.ssh.port")
 	f.Port("d", "edge.wireguard_port")
-	if !f.Errs.Has("edge.http_port") || !f.Errs.Has("edge.wireguard_port") || len(f.Errs) != 2 {
+	if !f.Errs.Has("edge.ssh.port") || !f.Errs.Has("edge.wireguard_port") || len(f.Errs) != 2 {
 		t.Errorf("errs: %v", f.Errs)
 	}
 }
@@ -527,31 +532,6 @@ func postForm(form url.Values) *http.Request {
 	r, _ := http.NewRequest("POST", "https://"+testHost+"/", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return r
-}
-
-// Traffic stats were removed (plan C decision 12): a file that still has
-// monitoring.traffic loads, and saving it from the editor drops the key.
-func TestConfigDropsMonitoringTraffic(t *testing.T) {
-	const withTraffic = `# written by hand
-edge:
-  address: 198.51.100.7
-publish:
-  photos.example.net: immich-server:2283
-monitoring:
-  traffic: true
-`
-	out, _, fe, err := checkDoc(docOf(parseOK(t, withTraffic)))
-	if err != nil || fe != nil {
-		t.Fatal(fe, err)
-	}
-	want := configHeader + `edge:
-  address: 198.51.100.7
-publish:
-  photos.example.net: immich-server:2283
-`
-	if string(out) != want {
-		t.Errorf("got\n%s\nwant\n%s", out, want)
-	}
 }
 
 // Plan C decision 8: the subnets are fixed. A file with networks: can't be

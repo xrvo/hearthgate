@@ -18,7 +18,7 @@ func kicked(t *testing.T, ctl *fake.Control, want ...monitor.Source) {
 }
 
 func TestApplyKicksTheSamplers(t *testing.T) {
-	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
+	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
 
 	t.Run("success without ssh kicks the probe only", func(t *testing.T) {
 		o := newOpsHarness(t)

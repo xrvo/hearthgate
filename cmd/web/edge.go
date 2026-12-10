@@ -307,8 +307,8 @@ func (s *server) edgeStale(bundle render.Files) []string {
 // staleEdgeCount is how many edge files wait for the user to copy them: the
 // stale-files banner's and the nav badge's number. Zero with edge.ssh set
 // (a push installs them), without files, or without a readable config.
-func (s *server) staleEdgeCount(cfg *config.Config) int {
-	if cfg == nil || cfg.SSH != "" {
+func (s *server) staleEdgeCount(cfg *config.Settings) int {
+	if cfg == nil || cfg.Edge.SSH != nil {
 		return 0
 	}
 	// A render asks several times (the banner, the nav badge) and every live
@@ -422,7 +422,7 @@ type edgeFileView struct {
 
 // edgeCommands are the manual path's commands, run on the VPS.
 type edgeCommands struct {
-	Dir     string   // the edge directory: ~/edge.dir, or edge.dir when absolute
+	Dir     string   // the edge directory: ~/edge.ssh.dir, or edge.ssh.dir when absolute
 	Mkdir   string   // the directories at their modes, before copying by hand
 	Chmod   string   // the modes again, after copying by hand
 	Extract string   // with the download
@@ -443,7 +443,7 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v})
 		return
 	}
-	v.Address, v.SSH, v.SSHOn = cfg.EdgeAddress, cfg.SSH, cfg.SSH != ""
+	v.Address, v.SSH, v.SSHOn = cfg.Edge.Address, cfg.SSHTarget(), cfg.Edge.SSH != nil
 	for _, p := range cfg.Publish {
 		v.Hosts = append(v.Hosts, p.Hostname)
 	}
@@ -452,12 +452,12 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 		v.FilesErr = edgeFilesError(err)
 	} else {
 		v.Stale = s.edgeStale(bundle)
-		v.Commands = manualCommands(cfg, v.Stale)
+		v.Commands = manualCommands(cfg.SSHDir(), v.Stale)
 		v.Hash = bundle.Hash()
 		open := q.Get("file")
 		showKeys := q.Get("keys") == "1"
 		for _, f := range edgeFiles {
-			fv := edgeFileView{Path: f.Path, VPSPath: edgeDirShown(cfg) + "/" + f.Path, What: f.What, Secret: f.Secret}
+			fv := edgeFileView{Path: f.Path, VPSPath: edgeDirShown(cfg.SSHDir()) + "/" + f.Path, What: f.What, Secret: f.Secret}
 			fv.Changed = contains(v.Stale, f.Path)
 			if open == f.Path {
 				fv.Open = true
@@ -505,13 +505,16 @@ func edgeFilesError(err error) string {
 }
 
 // edgeDirShown is the edge directory as the commands on the VPS name it:
-// edge.dir under the user's home, or as is when absolute. edge.dir is
-// validated by config.Parse; it is only shown, never run.
-func edgeDirShown(cfg *config.Config) string {
-	if strings.HasPrefix(cfg.EdgeDir, "/") {
-		return cfg.EdgeDir
+// dir under the user's home, or as is when absolute. dir is validated by
+// config.ParseSettings / ValidSSHDir; it is only shown, never run.
+func edgeDirShown(dir string) string {
+	if dir == "" {
+		dir = config.DefaultSSHDir
 	}
-	return "~/" + cfg.EdgeDir
+	if strings.HasPrefix(dir, "/") {
+		return dir
+	}
+	return "~/" + dir
 }
 
 // manualCommands are the commands for the manual path, run on the VPS, with
@@ -519,8 +522,8 @@ func edgeDirShown(cfg *config.Config) string {
 // (render.FileAction, each action once), or `up -d` when none waits, as for
 // an install, which `up -d` covers whole. The modes are render's: the
 // directory 0700, its subdirectories 0755, every file 0644.
-func manualCommands(cfg *config.Config, stale []string) edgeCommands {
-	dir := edgeDirShown(cfg)
+func manualCommands(dir string, stale []string) edgeCommands {
+	dir = edgeDirShown(dir)
 	var cs project.Changes
 	for _, p := range stale {
 		cs = append(cs, project.Change{Path: render.EdgePrefix + p, Action: render.FileAction[render.EdgePrefix+p]})

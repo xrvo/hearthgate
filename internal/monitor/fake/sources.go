@@ -35,7 +35,7 @@ func (p *Probe) Set(s monitor.ProbeSample) {
 
 // Probe returns the sample set for t.Hostname, with Hostname and
 // HandshakeOnly taken from t.
-func (p *Probe) Probe(ctx context.Context, cfg *config.Config, t monitor.ProbeTarget) monitor.ProbeSample {
+func (p *Probe) Probe(ctx context.Context, cfg *config.Settings, t monitor.ProbeTarget) monitor.ProbeSample {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, t)
@@ -123,8 +123,8 @@ func (e *EdgePoll) Set(s monitor.EdgeSample, err error) {
 }
 
 // Poll returns what Set gave it.
-func (e *EdgePoll) Poll(ctx context.Context, cfg *config.Config, paths []string) (monitor.EdgeSample, error) {
-	if cfg == nil || cfg.SSH == "" {
+func (e *EdgePoll) Poll(ctx context.Context, cfg *config.Settings, paths []string) (monitor.EdgeSample, error) {
+	if cfg == nil || cfg.Edge.SSH == nil {
 		return monitor.EdgeSample{}, monitor.ErrNoSSH
 	}
 	if e.Lock != nil {

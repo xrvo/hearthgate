@@ -492,8 +492,8 @@ func (s *server) readEdgeSSH() bool {
 	if err != nil {
 		return false
 	}
-	cfg, err := config.Parse(data)
-	return err == nil && cfg.SSH != ""
+	cfg, err := config.ParseSettings(data)
+	return err == nil && cfg.Edge.SSH != nil
 }
 
 // ---------------------------------------------------------------------------

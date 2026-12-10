@@ -109,15 +109,6 @@ func (r AgentCheckResult) UFWRule() string {
 	return fmt.Sprintf("sudo ufw allow from %s to any port %d proto tcp", config.EdgeSubnet, r.TPort)
 }
 
-// EdgeAgents returns cfg's agents in the settings' shape.
-func EdgeAgents(cfg *config.Config) []config.EdgeAgent {
-	out := make([]config.EdgeAgent, 0, len(cfg.Agents))
-	for _, a := range cfg.Agents {
-		out = append(out, config.EdgeAgent{Name: a.Name, Target: a.Target, Port: a.Listen})
-	}
-	return out
-}
-
 // dial is the host and port the edge connects to for a.
 func dial(a config.EdgeAgent) (host string, port int) {
 	if a.Target.Host == config.HostTarget {
@@ -205,11 +196,11 @@ func ParseAgentCheck(out string, agents []config.EdgeAgent) []AgentCheckResult {
 // nothing runs. It always bounds the call with AgentCheckTimeout and, for a
 // *remote.Client, caps output at AgentCheckMaxOutput so callers such as
 // PreflightAgents cannot run uncapped (SR1).
-func CheckAgentsOnEdge(ctx context.Context, c CheckRemote, cfg *config.Config) ([]AgentCheckResult, error) {
-	if cfg.SSH == "" {
+func CheckAgentsOnEdge(ctx context.Context, c CheckRemote, cfg *config.Settings) ([]AgentCheckResult, error) {
+	if cfg.Edge.SSH == nil {
 		return nil, errEdgeNoSSH
 	}
-	agents := EdgeAgents(cfg)
+	agents := cfg.Agents
 	args, err := AgentCheckArgs(agents)
 	if err != nil {
 		return nil, err
@@ -274,7 +265,7 @@ func AgentFindings(results []AgentCheckResult) []Finding {
 
 // PreflightAgents runs the agent check as part of preflight: each agent's
 // result as a finding, the INPUT rule under a host agent that timed out.
-func PreflightAgents(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding func(Finding)) []Finding {
+func PreflightAgents(ctx context.Context, c CheckRemote, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
 	res, err := CheckAgentsOnEdge(ctx, c, cfg)
 	if err != nil {
@@ -354,8 +345,8 @@ func (a *AgentChecker) due(now time.Time) bool {
 // Run checks cfg's agents on the edge if a check is due at now, and reports
 // whether it ran. Without SSH nothing runs. ctx should carry the caller's
 // deadline; Run adds AgentCheckTimeout.
-func (a *AgentChecker) Run(ctx context.Context, c CheckRemote, cfg *config.Config, now time.Time) bool {
-	if cfg == nil || cfg.SSH == "" || len(cfg.Agents) == 0 {
+func (a *AgentChecker) Run(ctx context.Context, c CheckRemote, cfg *config.Settings, now time.Time) bool {
+	if cfg == nil || cfg.Edge.SSH == nil || len(cfg.Agents) == 0 {
 		return false
 	}
 	a.mu.Lock()

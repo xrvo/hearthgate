@@ -218,7 +218,7 @@ func TestValidEndpointIP(t *testing.T) {
 }
 
 // SR3: publish targets refuse IP literals, FQDNs, integer IPs and Hearthgate's
-// own service names in both ParseSettings and Parse.
+// own service names in ParseSettings.
 func TestPublishRefusesIPFQDNAndReservedTargets(t *testing.T) {
 	const base = "edge:\n  address: 203.0.113.7\npublish:\n  a.example.com: "
 	for _, bad := range []string{
@@ -240,9 +240,6 @@ func TestPublishRefusesIPFQDNAndReservedTargets(t *testing.T) {
 		doc := []byte(base + bad + "\n")
 		if _, err := ParseSettings(doc); err == nil {
 			t.Errorf("ParseSettings accepted publish target %s", bad)
-		}
-		if _, err := Parse(doc); err == nil {
-			t.Errorf("Parse accepted publish target %s", bad)
 		}
 	}
 }

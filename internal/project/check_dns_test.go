@@ -19,9 +19,9 @@ func stubLookup(records map[string][]string) Lookup {
 	}
 }
 
-func parse(t *testing.T, text string) *config.Config {
+func parse(t *testing.T, text string) *config.Settings {
 	t.Helper()
-	cfg, err := config.Parse([]byte(text))
+	cfg, err := config.ParseSettings([]byte(text))
 	if err != nil {
 		t.Fatal(err)
 	}

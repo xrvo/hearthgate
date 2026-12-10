@@ -139,7 +139,7 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // config reads hearthgate.yml; cfg is nil with a reason when it can't.
-func (s *server) dashConfig() (*config.Config, string) {
+func (s *server) dashConfig() (*config.Settings, string) {
 	cfg, err := readConfig(s.dir)
 	if err != nil {
 		return nil, edgeConfigError(err)
@@ -151,14 +151,14 @@ func (s *server) hostHref(h string) string { return "/hostname?name=" + url.Quer
 
 // dashMap is the map partial's data: the latest samples, hostnames linking
 // to their pages.
-func (s *server) dashMap(cfg *config.Config) monitor.MapState {
+func (s *server) dashMap(cfg *config.Settings) monitor.MapState {
 	return monitor.NewMapState(s.reader(), monitor.MapInput{
 		Config: cfg, Settings: s.monitorSettings(), Now: s.now(),
 		HostnameHref: s.hostHref,
 	})
 }
 
-func (s *server) dashStatus(cfg *config.Config, why string) dashStatusData {
+func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 	m := s.dashMap(cfg)
 	d := dashStatusData{ConfigErr: why}
 	published := 0
@@ -187,7 +187,7 @@ func (s *server) dashStatus(cfg *config.Config, why string) dashStatusData {
 		d.State, d.Title, d.Sub = monitor.MapWarn, m.Warning.Where+" needs a look", m.Warning.Message
 	default:
 		d.State, d.Title = monitor.MapOK, "Everything is reachable"
-		d.Sub = plural(published, "hostname") + " answering through " + cfg.EdgeAddress
+		d.Sub = plural(published, "hostname") + " answering through " + cfg.Edge.Address
 		if !latest.IsZero() {
 			d.Sub += " · probed " + agoSince(s.now(), latest)
 		}
@@ -198,7 +198,7 @@ func (s *server) dashStatus(cfg *config.Config, why string) dashStatusData {
 	return d
 }
 
-func (s *server) dashBody(rg rangeSpec, cfg *config.Config) dashBodyData {
+func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 	now := s.now()
 	r := s.reader()
 	w := newWindow(r, rg, now)

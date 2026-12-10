@@ -15,8 +15,8 @@ import (
 const evHost = "app.example.com"
 
 var (
-	leCfg       = &config.Config{TLSCA: config.CALetsEncrypt}
-	internalCfg = &config.Config{TLSCA: config.CAInternal}
+	leCfg       = &config.Settings{TLS: config.TLSSettings{CA: config.CALetsEncrypt}}
+	internalCfg = &config.Settings{TLS: config.TLSSettings{CA: config.CAInternal}}
 	evExpiry    = t0.Add(60 * 24 * time.Hour)
 )
 
@@ -56,7 +56,7 @@ func probe(i int, up bool) monitor.ProbeSample {
 	return s
 }
 
-func feed(d *monitor.EventDetector, cfg *config.Config, ups ...bool) {
+func feed(d *monitor.EventDetector, cfg *config.Settings, ups ...bool) {
 	for i, up := range ups {
 		d.Probe(cfg, probe(i, up))
 	}
@@ -220,7 +220,7 @@ func TestEventsCertificateNotRenewing(t *testing.T) {
 	}
 
 	// Certificate checks don't warn for staging or internal certificates.
-	for _, cfg := range []*config.Config{internalCfg, {TLSCA: config.CALetsEncryptStaging}} {
+	for _, cfg := range []*config.Settings{internalCfg, {TLS: config.TLSSettings{CA: config.CALetsEncryptStaging}}} {
 		d, st := newDetector()
 		for i := range 3 {
 			s := probe(i, true)
@@ -228,7 +228,7 @@ func TestEventsCertificateNotRenewing(t *testing.T) {
 			d.Probe(cfg, s)
 		}
 		if ev := allEvents(st); len(ev) != 0 {
-			t.Errorf("%s: events %s", cfg.TLSCA, kinds(ev))
+			t.Errorf("%s: events %s", cfg.TLS.CA, kinds(ev))
 		}
 	}
 }

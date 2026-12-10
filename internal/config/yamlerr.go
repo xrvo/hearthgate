@@ -11,13 +11,11 @@ import (
 )
 
 // settings are the keys hearthgate.yml accepts at any level, used to suggest
-// a correction for a misspelled one: the current settings (ParseSettings)
-// and the keys Config still reads. The removed sections (networks, tunnel,
+// a correction for a misspelled one. The removed sections (networks, tunnel,
 // monitoring) are never suggested.
 var settings = []string{
 	"edge", "address", "wireguard_port", "ssh", "host", "port", "user", "dir",
 	"publish", "agents", "target", "tls", "ca", "email",
-	"ssh_port", "https_port", "http_port", "listen",
 }
 
 var (

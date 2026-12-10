@@ -172,7 +172,7 @@ func (s *server) hostnameMethod(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/hostname?name="+url.QueryEscape(name)+"&msg=method", http.StatusSeeOther)
 }
 
-func hostEntry(cfg *config.Config, name string) int {
+func hostEntry(cfg *config.Settings, name string) int {
 	for i, p := range cfg.Publish {
 		if strings.EqualFold(p.Hostname, name) {
 			return i
@@ -183,7 +183,7 @@ func hostEntry(cfg *config.Config, name string) int {
 
 // hostStatus is the status region: the pill and the hop checklist, from the
 // latest probe.
-func (s *server) hostStatus(name string, cfg *config.Config) hostStatusData {
+func (s *server) hostStatus(name string, cfg *config.Settings) hostStatusData {
 	d := hostStatusData{Name: name}
 	if cfg == nil || hostEntry(cfg, name) < 0 {
 		return d
@@ -213,7 +213,7 @@ func (s *server) hostStatus(name string, cfg *config.Config) hostStatusData {
 		how = "and nothing more (a TLS-only probe)"
 	}
 	d.Note = "Probed from home every " + spanText(set.Cadence(monitor.SourceProbe)) + ", the way a visitor arrives: a DNS lookup, a TLS handshake with " +
-		cfg.EdgeAddress + ":" + strconv.Itoa(cfg.HTTPSPort) + " for this hostname, " + how + ". The first hop that fails is where to look."
+		cfg.Edge.Address + ":" + strconv.Itoa(config.PublicHTTPSPort) + " for this hostname, " + how + ". The first hop that fails is where to look."
 	if ok {
 		d.Note += " Last probe " + agoSince(now, p.At) + "."
 	}
@@ -232,10 +232,10 @@ func spanText(d time.Duration) string {
 
 // hopRows is the checklist: the hops in path order, with the first failure
 // where the probe stopped and the hops after it not checked.
-func hopRows(cfg *config.Config, p monitor.ProbeSample, have, stale, handshake bool) []hostHop {
+func hopRows(cfg *config.Settings, p monitor.ProbeSample, have, stale, handshake bool) []hostHop {
 	rows := []hostHop{
 		{Label: "DNS"},
-		{Label: "Edge, port " + strconv.Itoa(cfg.HTTPSPort)},
+		{Label: "Edge, port " + strconv.Itoa(config.PublicHTTPSPort)},
 		{Label: "Tunnel"},
 		{Label: "Gateway and certificate"},
 		{Label: "App"},
@@ -316,7 +316,7 @@ func hopRows(cfg *config.Config, p monitor.ProbeSample, have, stale, handshake b
 }
 
 // hostBody is the body region: availability, the tiles and the charts.
-func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBodyData {
+func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostBodyData {
 	d := hostBodyData{Range: rg}
 	i := -1
 	if cfg != nil {
@@ -351,7 +351,7 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Config) hostBod
 	if p, ok := r.LatestProbe(name); ok && !p.CertExpiry.IsZero() {
 		days := certDays(p.CertExpiry, now)
 		cert.Value, cert.Warn = plural(days, "day"), days < 14
-		cert.Sub = caLabel(cfg.TLSCA) + " · Caddy renews it with 30 days left"
+		cert.Sub = caLabel(cfg.TLS.CA) + " · Caddy renews it with 30 days left"
 		switch {
 		case days < 0:
 			cert.Value, cert.Sub = "expired", "and not renewed: docker compose logs caddy"

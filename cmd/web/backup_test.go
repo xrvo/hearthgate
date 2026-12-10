@@ -339,8 +339,8 @@ func TestCheckRestoreReadsTheStoredDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Files[project.SettingsFile] = []byte("edge:\n  address: 198.51.100.7\n  ssh: hearthgate@198.51.100.7\npublish:\n  photos.example.net: immich-server:2283\n" +
-		"agents:\n  beszel:\n    target: beszel-agent:45876\n    listen: 45801\n")
+	c.Files[project.SettingsFile] = []byte("edge:\n  address: 198.51.100.7\n  ssh:\n    user: hearthgate\npublish:\n  photos.example.net: immich-server:2283\n" +
+		"agents:\n  beszel:\n    target: beszel-agent:45876\n    port: 45801\n")
 	rs, err := checkRestore(c)
 	if err != nil {
 		t.Fatal(err)

@@ -17,8 +17,8 @@ import (
 	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
 
-const agentsConfig = "edge: {address: 198.51.100.7, ssh: me@198.51.100.7}\npublish: {photos.example.net: app:80}\n" +
-	"agents:\n  beszel: {target: beszel-agent:45876, listen: 45800}\n  node: {target: host:9100, listen: 45801}\n"
+const agentsConfig = "edge:\n  address: 198.51.100.7\n  ssh:\n    user: me\npublish:\n  photos.example.net: app:80\n" +
+	"agents:\n  beszel: {target: beszel-agent:45876, port: 45800}\n  node: {target: host:9100, port: 45801}\n"
 
 const wantAgentArgs = `exec -T nginx sh -c '` +
 	`c() { if [ "$4" = name ] && ! timeout 3 getent hosts "$2" >/dev/null 2>&1; then echo "$1 noname"; return; fi; ` +
@@ -28,7 +28,7 @@ const wantAgentArgs = `exec -T nginx sh -c '` +
 
 func TestAgentCheckArgs(t *testing.T) {
 	cfg := parse(t, agentsConfig)
-	got, err := AgentCheckArgs(EdgeAgents(cfg))
+	got, err := AgentCheckArgs(cfg.Agents)
 	if err != nil || got != wantAgentArgs {
 		t.Errorf("args (%v):\n got %s\nwant %s", err, got, wantAgentArgs)
 	}
@@ -56,7 +56,10 @@ func TestAgentCheckRefusesHostile(t *testing.T) {
 		t.Error("a duplicate port accepted")
 	}
 
-	cfg := &config.Config{SSH: "me@198.51.100.7", Agents: []config.Agent{{Name: "a", Target: config.Target{Host: "x';reboot", Port: 80}, Listen: 45800}}}
+	cfg := &config.Settings{
+		Edge:   config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me", Dir: config.DefaultSSHDir}},
+		Agents: []config.EdgeAgent{{Name: "a", Target: config.Target{Host: "x';reboot", Port: 80}, Port: 45800}},
+	}
 	r := &fakeRemote{}
 	if _, err := CheckAgentsOnEdge(context.Background(), r, cfg); err == nil || len(r.called) != 0 {
 		t.Errorf("hostile config ran %q (%v)", r.called, err)
@@ -64,7 +67,7 @@ func TestAgentCheckRefusesHostile(t *testing.T) {
 }
 
 func TestParseAgentCheck(t *testing.T) {
-	agents := EdgeAgents(parse(t, agentsConfig))
+	agents := parse(t, agentsConfig).Agents
 	out := "45801 timeout\n45800 \x1b[2Jopen\n45800 closed\n45800 open\n45802 open\n045801 open\nnc: bad address\n45801 open\n"
 	res := ParseAgentCheck(out, agents)
 	if len(res) != 2 || res[0].Reach != AgentPortClosed || res[1].Reach != AgentTimedOut || !res[1].Host ||
@@ -77,7 +80,7 @@ func TestParseAgentCheck(t *testing.T) {
 }
 
 func TestAgentWhyAndFindings(t *testing.T) {
-	agents := EdgeAgents(parse(t, agentsConfig))
+	agents := parse(t, agentsConfig).Agents
 	res := ParseAgentCheck("45800 noname\n45801 timeout\n", agents)
 	if w := res[0].Why(); !strings.Contains(w, "no container named beszel-agent") || !strings.Contains(w, "hearthgate-edge") {
 		t.Errorf("noname: %s", w)
@@ -181,7 +184,7 @@ func TestAgentCheckerOncePerMinute(t *testing.T) {
 	}
 
 	// Without SSH nothing runs.
-	noSSH := parse(t, "edge: {address: 198.51.100.7}\npublish: {photos.example.net: app:80}\nagents: {beszel: {target: beszel-agent:1, listen: 45800}}\n")
+	noSSH := parse(t, "edge: {address: 198.51.100.7}\npublish: {photos.example.net: app:80}\nagents: {beszel: {target: beszel-agent:1, port: 45800}}\n")
 	r = &fakeRemote{}
 	var b AgentChecker
 	if b.Run(context.Background(), r, noSSH, t0) || len(r.called) != 0 {
@@ -203,7 +206,8 @@ func TestAgentCheckOverSSH(t *testing.T) {
 	}, remotetest.Options{})
 	srv.WriteKnownHosts(t, known, nil)
 	cfg := parse(t, agentsConfig)
-	cfg.SSH, cfg.SSHPort, cfg.EdgeDir = srv.Target("me"), srv.Port, "hearthgate-edge"
+	_, host, _ := strings.Cut(srv.Target("me"), "@")
+	cfg.Edge.SSH = &config.SSHSettings{User: "me", Host: host, Port: srv.Port, Dir: "hearthgate-edge"}
 	c := (&Project{Dir: t.TempDir()}).Client(cfg, KeySource{KeyDir: keys, KnownHosts: known}, nil)
 	c.MaxOutput = AgentCheckMaxOutput
 	t.Cleanup(c.Disconnect)
@@ -274,7 +278,8 @@ func TestCheckAgentsOnEdgeCapsMaxOutput(t *testing.T) {
 	}, remotetest.Options{})
 	srv.WriteKnownHosts(t, known, nil)
 	cfg := parse(t, agentsConfig)
-	cfg.SSH, cfg.SSHPort, cfg.EdgeDir = srv.Target("me"), srv.Port, "hearthgate-edge"
+	_, host, _ := strings.Cut(srv.Target("me"), "@")
+	cfg.Edge.SSH = &config.SSHSettings{User: "me", Host: host, Port: srv.Port, Dir: "hearthgate-edge"}
 	c := (&Project{Dir: t.TempDir()}).Client(cfg, KeySource{KeyDir: keys, KnownHosts: known}, nil)
 	t.Cleanup(c.Disconnect)
 	if c.MaxOutput != 0 {

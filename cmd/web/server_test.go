@@ -579,10 +579,6 @@ func TestSSHRoutesRefuseWithoutEdgeSSH(t *testing.T) {
 	)
 	token := h.claim()
 	csrf := h.csrf(token)
-	gen := filepath.Join(h.s.dir, "generated")
-	if err := os.MkdirAll(gen, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgPath := filepath.Join(h.s.dir, "hearthgate.yml")
 	write := func(path, content string) {
 		t.Helper()
@@ -613,15 +609,15 @@ func TestSSHRoutesRefuseWithoutEdgeSSH(t *testing.T) {
 	try("no config", false)
 	write(cfgPath, strings.Replace(base, "%s", "", 1))
 	try("no edge.ssh", false)
-	write(cfgPath, strings.Replace(base, "%s", ", ssh: 'root@host -oProxyCommand=x'", 1))
+	write(cfgPath, strings.Replace(base, "%s", ", ssh: {user: root, host: 'host -oProxyCommand=x'}", 1))
 	try("an invalid edge.ssh", false)
-	outside := filepath.Join(h.s.dir, "elsewhere.yml")
-	write(outside, strings.Replace(base, "%s", ", ssh: root@host", 1))
+	outside := filepath.Join(t.TempDir(), "elsewhere.yml")
+	write(outside, strings.Replace(base, "%s", ", ssh: {user: root}", 1))
 	os.Remove(cfgPath)
-	if err := os.Symlink("../elsewhere.yml", cfgPath); err == nil {
-		try("a link out of generated/", false)
+	if err := os.Symlink(outside, cfgPath); err == nil {
+		try("a link out of the data directory", false)
 	}
-	write(cfgPath, strings.Replace(base, "%s", ", ssh: root@host", 1))
+	write(cfgPath, strings.Replace(base, "%s", ", ssh: {user: root}", 1))
 	try("edge.ssh set", true)
 }
 

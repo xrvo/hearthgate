@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"regexp"
 	"sort"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -79,11 +80,12 @@ type PublicProbe struct {
 	jitter time.Duration
 
 	// Fixed in production; tests change them through probe_export_test.go.
-	timeout time.Duration       // bounds each step
-	randN   func(n int64) int64 // a jitter in [0, n)
-	roots   *x509.CertPool      // nil: the system's roots
-	onStep  func(step string)   // called once a step's timeout is armed
-	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	timeout   time.Duration       // bounds each step
+	randN     func(n int64) int64 // a jitter in [0, n)
+	roots     *x509.CertPool      // nil: the system's roots
+	onStep    func(step string)   // called once a step's timeout is armed
+	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	httpsPort int // 0: project.EdgeHTTPS(cfg)
 
 	mu  sync.Mutex          // guards dns
 	dns map[dnsKey]dnsEntry // good DNS answers, kept for DNSCacheTTL
@@ -146,7 +148,7 @@ func checkProbeEndpoint(_, address string, _ syscall.RawConn) error {
 // the Probe interface. The sample's Finding is the hop that took the
 // hostname down when it is down; when it is up, the first hop that warned
 // (DNS elsewhere or missing, a certificate close to expiry), or nil.
-func (p *PublicProbe) Probe(ctx context.Context, cfg *config.Config, t ProbeTarget) ProbeSample {
+func (p *PublicProbe) Probe(ctx context.Context, cfg *config.Settings, t ProbeTarget) ProbeSample {
 	if d := p.jitterDelay(); d > 0 {
 		timer := p.clock.NewTimer(d)
 		select {
@@ -185,8 +187,11 @@ func (p *PublicProbe) Probe(ctx context.Context, cfg *config.Config, t ProbeTarg
 // path runs the connect, TLS and HEAD steps. fail is the hop that took the
 // hostname down, nil when it is up; warn is a certificate that works but
 // fails the checks (close to expiry).
-func (p *PublicProbe) path(ctx context.Context, cfg *config.Config, t ProbeTarget, s *ProbeSample) (fail, warn *project.Finding) {
+func (p *PublicProbe) path(ctx context.Context, cfg *config.Settings, t ProbeTarget, s *ProbeSample) (fail, warn *project.Finding) {
 	hostname, addr := t.Hostname, project.EdgeHTTPS(cfg)
+	if p.httpsPort != 0 {
+		addr = net.JoinHostPort(cfg.Edge.Address, strconv.Itoa(p.httpsPort))
+	}
 	failed := func(f project.Finding) (*project.Finding, *project.Finding) { return &f, warn }
 
 	// TCP to the edge's public port.
@@ -300,7 +305,7 @@ func (p *PublicProbe) head(ctx context.Context, conn *tls.Conn, hostname string)
 // probe through home WireGuard, still fresh, says the tunnel is down: from
 // the edge's port, a dead tunnel and a dead gateway look the same
 // (TLSFailure).
-func (p *PublicProbe) blameTunnel(cfg *config.Config, gateway project.Finding) project.Finding {
+func (p *PublicProbe) blameTunnel(cfg *config.Settings, gateway project.Finding) project.Finding {
 	if p.tunnel == nil {
 		return gateway
 	}
@@ -325,8 +330,8 @@ func (p *PublicProbe) blameTunnel(cfg *config.Config, gateway project.Finding) p
 // checkDNS returns hostname's DNS answer and finding for it, from the
 // cache when a good answer for the same edge is under DNSCacheTTL old.
 // Failed lookups aren't cached, so a new record shows on the next probe.
-func (p *PublicProbe) checkDNS(ctx context.Context, cfg *config.Config, hostname string) (project.DNSAnswer, project.Finding) {
-	key := dnsKey{hostname, cfg.EdgeAddress, cfg.TLSCA}
+func (p *PublicProbe) checkDNS(ctx context.Context, cfg *config.Settings, hostname string) (project.DNSAnswer, project.Finding) {
+	key := dnsKey{hostname, cfg.Edge.Address, cfg.TLS.CA}
 	now := p.clock.Now()
 	p.mu.Lock()
 	e, ok := p.dns[key]
@@ -336,7 +341,7 @@ func (p *PublicProbe) checkDNS(ctx context.Context, cfg *config.Config, hostname
 	}
 
 	stepCtx, done := p.step(ctx, "dns")
-	answer, finding := project.CheckHostnameDNS(stepCtx, p.lookup, cfg.EdgeAddress, cfg.TLSCA, hostname)
+	answer, finding := project.CheckHostnameDNS(stepCtx, p.lookup, cfg.Edge.Address, cfg.TLS.CA, hostname)
 	timedOut := done()
 	if answer.Err != nil || len(answer.Edge) == 0 || timedOut || ctx.Err() != nil {
 		return answer, finding
@@ -390,7 +395,7 @@ func usable(certs []*x509.Certificate, hostname string, now time.Time) bool {
 	return len(certs) > 0 && certs[0].VerifyHostname(hostname) == nil && now.Before(certs[0].NotAfter)
 }
 
-func published(cfg *config.Config, hostname string) bool {
+func published(cfg *config.Settings, hostname string) bool {
 	for _, p := range cfg.Publish {
 		if p.Hostname == hostname {
 			return true

@@ -14,11 +14,13 @@ edge:
 publish:
   photos.example.net: immich-server:2283
 agents:
-  beszel: beszel-agent:45876
+  beszel:
+    target: beszel-agent:45876
+    port: 45876
 `
 
 // applyTestProject is a project directory holding applyTestConfig, with the edge images set.
-func applyTestProject(t *testing.T) (*Project, *config.Config) {
+func applyTestProject(t *testing.T) (*Project, *config.Settings) {
 	t.Helper()
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
@@ -26,7 +28,7 @@ func applyTestProject(t *testing.T) (*Project, *config.Config) {
 	if err := p.writeData(ConfigName, []byte(applyTestConfig), DataFileMode); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Parse([]byte(applyTestConfig))
+	cfg, err := config.ParseSettings([]byte(applyTestConfig))
 	if err != nil {
 		t.Fatal(err)
 	}

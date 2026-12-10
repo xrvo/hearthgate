@@ -42,7 +42,7 @@ type edgePollEnv struct {
 	known   string
 	lock    *monitor.OpLock
 	poller  *monitor.EdgePoller
-	cfg     *config.Config
+	cfg     *config.Settings
 	started time.Time
 	mode    string        // ok, fail, hang or flood; read by the handler
 	hang    chan struct{} // a hanging command waits for this, closed when the test ends
@@ -85,7 +85,8 @@ func newEdgePollEnv(t *testing.T, mode string) *edgePollEnv {
 	t.Cleanup(func() { close(e.hang) })
 	e.srv = remotetest.New(t, e.handler(edgePollAnswer), remotetest.Options{})
 	e.srv.WriteKnownHosts(t, e.known, nil)
-	e.cfg = &config.Config{SSH: e.srv.Target("me"), SSHPort: e.srv.Port, EdgeDir: "hearthgate"}
+	_, host, _ := strings.Cut(e.srv.Target("me"), "@")
+	e.cfg = &config.Settings{Edge: config.EdgeSettings{Address: host, SSH: &config.SSHSettings{User: "me", Port: e.srv.Port, Dir: "hearthgate"}}}
 	e.poller = monitor.NewEdgePoller(monitor.EdgePollConfig{
 		Project: e.proj,
 		Keys:    project.KeySource{KeyDir: keys, KnownHosts: e.known},
@@ -171,7 +172,7 @@ func TestEdgePollNotInstalled(t *testing.T) {
 
 func TestEdgePollNeedsSSH(t *testing.T) {
 	e := newEdgePollEnv(t, "ok")
-	if _, err := e.poller.Poll(context.Background(), &config.Config{EdgeDir: "hearthgate"}, nil); !errors.Is(err, monitor.ErrNoSSH) {
+	if _, err := e.poller.Poll(context.Background(), &config.Settings{Edge: config.EdgeSettings{Address: "127.0.0.1"}}, nil); !errors.Is(err, monitor.ErrNoSSH) {
 		t.Errorf("err = %v", err)
 	}
 	if _, err := e.poller.Poll(context.Background(), nil, nil); !errors.Is(err, monitor.ErrNoSSH) {
@@ -277,7 +278,8 @@ func TestEdgePollLoginChangeEndsConnection(t *testing.T) {
 	os.WriteFile(e.known, append(data, other.KnownHostsLine(nil)+"\n"...), 0o600)
 	logins(5) // known_hosts changed
 	first := e.cfg
-	e.cfg = &config.Config{SSH: other.Target("me"), SSHPort: other.Port, EdgeDir: "hearthgate"}
+	_, otherHost, _ := strings.Cut(other.Target("me"), "@")
+	e.cfg = &config.Settings{Edge: config.EdgeSettings{Address: otherHost, SSH: &config.SSHSettings{User: "me", Port: other.Port, Dir: "hearthgate"}}}
 	if _, err := e.poll(t); err != nil || other.Logins() != 1 {
 		t.Fatalf("poll of the new address: %v, %d logins", err, other.Logins())
 	}

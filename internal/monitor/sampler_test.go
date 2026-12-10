@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -49,7 +50,7 @@ type testEdge struct {
 	mu     sync.Mutex
 }
 
-func (e *testEdge) Poll(ctx context.Context, cfg *config.Config, paths []string) (monitor.EdgeSample, error) {
+func (e *testEdge) Poll(ctx context.Context, cfg *config.Settings, paths []string) (monitor.EdgeSample, error) {
 	s, err := e.EdgePoll.Poll(ctx, cfg, paths)
 	if err == nil {
 		s.At = e.clk.Now()
@@ -73,7 +74,7 @@ type rig struct {
 	ctx   context.Context
 	clk   *fake.Clock
 	store *monitor.HistoryStore
-	cfg   atomic.Pointer[config.Config]
+	cfg   atomic.Pointer[config.Settings]
 	probe *fake.Probe
 	gw    *testGateway
 	edge  *testEdge
@@ -84,8 +85,16 @@ type rig struct {
 	loops int
 }
 
-func testConfig(ssh string, hosts ...string) *config.Config {
-	cfg := &config.Config{SSH: ssh, TLSCA: "letsencrypt", Agents: []config.Agent{{Name: "hub", Listen: 51821}}}
+func testConfig(ssh string, hosts ...string) *config.Settings {
+	cfg := &config.Settings{
+		TLS:    config.TLSSettings{CA: "letsencrypt"},
+		Agents: []config.EdgeAgent{{Name: "hub", Port: 45800}},
+	}
+	if ssh != "" {
+		user, host, _ := strings.Cut(ssh, "@")
+		cfg.Edge.Address = host
+		cfg.Edge.SSH = &config.SSHSettings{User: user, Port: config.DefaultSSHPort, Dir: config.DefaultSSHDir}
+	}
 	for _, h := range hosts {
 		cfg.Publish = append(cfg.Publish, config.Published{Hostname: h})
 	}
@@ -107,7 +116,7 @@ func newRig(t *testing.T, root bool) *rig {
 	r.edge.Set(monitor.EdgeSample{Installed: true, Load1: 0.5}, nil)
 	opts := monitor.SamplerOptions{
 		Store: r.store,
-		Config: func() (*config.Config, error) {
+		Config: func() (*config.Settings, error) {
 			if c := r.cfg.Load(); c != nil {
 				return c, nil
 			}
@@ -298,7 +307,7 @@ func TestSamplerSettingsApplyAndPersist(t *testing.T) {
 	store := monitor.NewHistoryStore(monitor.StoreOptions{Clock: clk, Logf: t.Logf})
 	// An event 60 days old survives with 90 days of history, not with 30.
 	store.AddEvent(monitor.Event{At: dayStart.Add(-60 * 24 * time.Hour), Kind: monitor.EventApplied})
-	cfg := func() (*config.Config, error) { return testConfig(""), nil }
+	cfg := func() (*config.Settings, error) { return testConfig(""), nil }
 	smp, err := monitor.NewSampler(monitor.SamplerOptions{Store: store, Config: cfg, SettingsRoot: root, Clock: clk, Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +348,7 @@ func TestSamplerBadSettingsFileStartsFromDefaults(t *testing.T) {
 	f.Close()
 	var logged []string
 	smp, err := monitor.NewSampler(monitor.SamplerOptions{Store: &fake.Store{}, SettingsRoot: root,
-		Config: func() (*config.Config, error) { return nil, errors.New("no") },
+		Config: func() (*config.Settings, error) { return nil, errors.New("no") },
 		Logf:   func(f string, a ...any) { logged = append(logged, f) }})
 	if err != nil {
 		t.Fatal(err)

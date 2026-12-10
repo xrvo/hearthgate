@@ -16,7 +16,7 @@ import (
 // show the same six setups.
 type MapScenario struct {
 	Name   string // healthy, tunnel-down, app-down, dns-elsewhere, cert-expiring, edge-stopped
-	Config *config.Config
+	Config *config.Settings
 	// Fill records the scenario's latest samples into r, each taken a few
 	// seconds before now, as a running sampler would have.
 	Fill func(r monitor.Recorder, now time.Time)
@@ -31,29 +31,27 @@ const (
 )
 
 // MapScenarioConfig is the configuration every MapScenario uses.
-func MapScenarioConfig() *config.Config {
-	return &config.Config{
-		EdgeAddress:   scenarioEdge,
-		SSH:           "ubuntu@" + scenarioEdge,
-		SSHPort:       22,
-		EdgeDir:       "hearthgate",
-		WireGuardPort: 51820,
-		HTTPSPort:     443,
-		HTTPPort:      80,
+func MapScenarioConfig() *config.Settings {
+	return &config.Settings{
+		Edge: config.EdgeSettings{
+			Address:       scenarioEdge,
+			WireGuardPort: config.DefaultWireGuardPort,
+			SSH:           &config.SSHSettings{User: "ubuntu", Port: config.DefaultSSHPort, Dir: config.DefaultSSHDir},
+		},
 		Publish: []config.Published{
 			{Hostname: scenarioDocs, Target: config.Target{Host: "paperless", Port: 8000}},
 			{Hostname: scenarioPhotos, Target: config.Target{Host: "immich", Port: 2283}},
 			{Hostname: scenarioVault, Target: config.Target{Host: "vaultwarden", Port: 80}},
 		},
-		Agents: []config.Agent{{Name: "beszel", Target: config.Target{Host: "beszel-agent", Port: 45876}, Listen: 45876}},
-		TLSCA:  config.CALetsEncrypt,
+		Agents: []config.EdgeAgent{{Name: "beszel", Target: config.Target{Host: "beszel-agent", Port: 45876}, Port: 45876}},
+		TLS:    config.TLSSettings{CA: config.CALetsEncrypt},
 	}
 }
 
 // MapScenarios returns the six test scenarios, healthy first.
 func MapScenarios() []MapScenario {
 	cfg := MapScenarioConfig()
-	addr := net.JoinHostPort(cfg.EdgeAddress, "443")
+	addr := net.JoinHostPort(cfg.Edge.Address, "443")
 
 	// Each scenario starts from the healthy one and changes what it breaks.
 	type world struct {
@@ -139,7 +137,7 @@ func MapScenarios() []MapScenario {
 	}
 	dnsElsewhere := func(w *world, now time.Time) {
 		p := w.probes[scenarioVault]
-		f := project.DNSAnswer{Hostname: scenarioVault, Addrs: []string{"198.51.100.24"}, Edge: []string{scenarioEdge}, Stray: []string{"198.51.100.24"}}.Finding(cfg.TLSCA)
+		f := project.DNSAnswer{Hostname: scenarioVault, Addrs: []string{"198.51.100.24"}, Edge: []string{scenarioEdge}, Stray: []string{"198.51.100.24"}}.Finding(cfg.TLS.CA)
 		p.Finding, p.DNS, p.DNSAddrs = &f, monitor.DNSElsewhere, []string{"198.51.100.24"}
 		w.probes[scenarioVault] = p
 	}

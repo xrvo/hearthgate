@@ -141,8 +141,8 @@ func TestWizardSSHPath(t *testing.T) {
 		t.Errorf("calls %v", c)
 	}
 	cfg := parseOK(t, w.configText())
-	if cfg.SSH != "ubuntu@"+wizAddr {
-		t.Errorf("edge.ssh %q", cfg.SSH)
+	if cfg.SSHTarget() != "ubuntu@"+wizAddr {
+		t.Errorf("edge.ssh %q", cfg.SSHTarget())
 	}
 	if f, _ := w.s.configEdit().load(); !f.Managed() {
 		t.Error("turning SSH on made the file someone else's")
@@ -201,32 +201,40 @@ func TestWizardAdvancedOptions(t *testing.T) {
 	// Invalid values come back on the page, and nothing is saved.
 	r := w.post("/setup/ssh/test", url.Values{"user": {"ubuntu"}, "dir": {"../etc"}, "ssh-port": {"99999"}, configHashField: {w.configHash()}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
-	for _, want := range []string{"edge.dir", "edge.ssh_port must be a port number", "<details open>"} {
+	for _, want := range []string{"edge.ssh.dir", "edge.ssh.port must be a port number", "<details open>"} {
 		if !strings.Contains(r.Body.String(), want) {
 			t.Errorf("no %q:\n%s", want, r.Body)
 		}
 	}
-	if strings.Contains(w.configText(), "dir:") || strings.Contains(w.configText(), "ssh_port") {
+	if strings.Contains(w.configText(), "dir:") || strings.Contains(w.configText(), "port:") {
 		t.Errorf("an invalid value was saved:\n%s", w.configText())
 	}
 	if len(w.callList()) != 0 {
 		t.Errorf("a test ran: %v", w.callList())
 	}
-	// Valid ones are saved with the test, and the test follows them.
+	// Valid ones are kept for the test, and the test and deploy follow them.
 	w.testSSH("ubuntu", url.Values{"dir": {"edge2"}, "ssh-port": {"2222"}})
-	cfg := parseOK(t, w.configText())
-	if cfg.EdgeDir != "edge2" || cfg.SSHPort != 2222 {
-		t.Errorf("dir %q, ssh port %d", cfg.EdgeDir, cfg.SSHPort)
-	}
 	p := w.page("?step=install&how=ssh&user=ubuntu")
-	if !strings.Contains(p, "ssh -p 2222 ubuntu@"+wizAddr) {
-		t.Errorf("the authorising command ignores the port:\n%s", p)
+	if !strings.Contains(p, "ssh -p 2222 ubuntu@"+wizAddr) || !strings.Contains(p, `value="edge2"`) {
+		t.Errorf("the authorising command ignores the port or dir:\n%s", p)
 	}
 	// A stale form is refused, like every P0 save.
 	r = w.post("/setup/ssh/test", url.Values{"user": {"ubuntu"}, "dir": {"edge3"}, configHashField: {strings.Repeat("0", 64)}})
 	wantStatus(t, r, http.StatusConflict)
-	if parseOK(t, w.configText()).EdgeDir != "edge2" {
-		t.Error("a stale form saved")
+	if dir, port := w.s.wizard().installOptions(parseOK(t, w.configText())); dir != "edge2" || port != 2222 {
+		t.Errorf("a stale form changed options: dir=%q port=%d", dir, port)
+	}
+	// Trusting and deploying persists dir and port into edge.ssh.
+	wantRedirect(t, w.post("/setup/ssh/trust", url.Values{"test": {trustToken(t, w.page("?step=install&how=ssh&user=ubuntu"))}}),
+		"/setup?how=ssh&msg=trusted&step=install")
+	w.testSSH("ubuntu", url.Values{"dir": {"edge2"}, "ssh-port": {"2222"}})
+	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&step=install")
+	if run := w.lastOp(); !run.OK {
+		t.Fatalf("deploy: %+v", run.Result)
+	}
+	cfg := parseOK(t, w.configText())
+	if cfg.SSHDir() != "edge2" || cfg.SSHPort() != 2222 {
+		t.Errorf("deployed dir %q, ssh port %d", cfg.SSHDir(), cfg.SSHPort())
 	}
 }
 
@@ -262,11 +270,11 @@ func TestWizardManualPath(t *testing.T) {
 	wantRedirect(t, w.post("/setup/options", url.Values{"dir": {"edge2"}, configHashField: {w.configHash()}}),
 		"/setup?how=manual&msg=saved&step=install")
 	if p := w.page("?step=install&how=manual"); !strings.Contains(p, "mkdir -p ~/edge2 &amp;&amp; chmod 700 ~/edge2") {
-		t.Errorf("the commands ignore edge.dir:\n%s", p)
+		t.Errorf("the commands ignore edge.ssh.dir:\n%s", p)
 	}
 	r := w.post("/setup/options", url.Values{"dir": {"a b"}, configHashField: {w.configHash()}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
-	if !strings.Contains(r.Body.String(), "edge.dir") {
+	if !strings.Contains(r.Body.String(), "edge.ssh.dir") {
 		t.Errorf("no message:\n%s", r.Body)
 	}
 	// None of it used SSH.
@@ -283,7 +291,7 @@ func TestWizardManualPath(t *testing.T) {
 
 func TestWatchItems(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	cfg := &config.Config{EdgeAddress: wizAddr, HTTPSPort: 443, EdgeDir: "hearthgate", TLSCA: config.CALetsEncrypt}
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: wizAddr}, TLS: config.TLSSettings{CA: config.CALetsEncrypt}}
 	up := monitor.GatewaySample{At: now.Add(-4 * time.Second), Status: monitor.TunnelUp}
 	answering := monitor.ProbeSample{Hostname: wizHost, Connect: 38 * time.Millisecond, DNS: monitor.DNSEdge}
 	served := answering
@@ -325,7 +333,7 @@ func TestWatchItems(t *testing.T) {
 			"edge=ok tunnel=ok cert=run", map[string]string{"tunnel": "the edge answered through the tunnel 4 s ago", "cert": "the first visit: Caddy is getting one"}},
 		{"all done", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up}, "edge=ok tunnel=ok cert=ok",
 			map[string]string{"cert": "issued by Let’s Encrypt, expires in 60 days"}},
-		{"all done, self-signed", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up, Cfg: &config.Config{EdgeAddress: wizAddr, HTTPSPort: 443, EdgeDir: "x", TLSCA: config.CAInternal}},
+		{"all done, self-signed", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up, Cfg: &config.Settings{Edge: config.EdgeSettings{Address: wizAddr}, TLS: config.TLSSettings{CA: config.CAInternal}}},
 			"edge=ok tunnel=ok cert=ok", map[string]string{"cert": "self-signed by Caddy’s own certificate authority, expires in 60 days"}},
 		{"no certificate, DNS elsewhere", watchInput{HasPro: true, Probe: func() monitor.ProbeSample {
 			p := answering

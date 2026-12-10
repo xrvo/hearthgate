@@ -20,16 +20,16 @@ var lockWait = 30 * time.Second
 
 const lockPoll = 20 * time.Millisecond
 
-// Lock takes the project lock, an advisory flock on generated/.lock, and
+// Lock takes the project lock, an advisory flock on .lock in p.Dir, and
 // returns the function that releases it. The lock is between processes
 // and between callers in one process: it is not reentrant, so a caller that holds it must not call
 // Setup or ApplyPlan, which take it themselves. It waits up to 30 seconds, until ctx is done, and then
 // fails with ErrLocked. Where there are no flocks (not Unix) it never waits.
 //
-// The lock file is opened through an os.Root, so a link planted at
-// generated/.lock cannot point it out of generated/.
+// The lock file is opened through an os.Root on p.Dir (OpenDir, refusing
+// symlinks), so a link planted at p.Dir or p.Dir/.lock cannot point it out of p.Dir.
 func (p *Project) Lock(ctx context.Context) (unlock func(), err error) {
-	root, err := p.openGenerated(true)
+	root, err := OpenDir(p.Dir)
 	if err != nil {
 		return nil, err
 	}

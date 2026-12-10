@@ -23,14 +23,17 @@ import (
 
 const dashTestConfig = `edge:
   address: 203.0.113.5
-  ssh: ubuntu@203.0.113.5
-  dir: hearthgate
+  ssh:
+    user: ubuntu
+    dir: hearthgate
 publish:
   docs.example.com: paperless:8000
   photos.example.com: immich:2283
   vault.example.com: vaultwarden:80
 agents:
-  beszel: beszel-agent:45876
+  beszel:
+    target: beszel-agent:45876
+    port: 45876
 `
 
 type dashHarness struct {
@@ -48,17 +51,13 @@ func newDashHarness(t *testing.T, sc fake.MapScenario, series bool) *dashHarness
 	t.Helper()
 	h := newHarness(t)
 	d := &dashHarness{harness: h, now: h.clock}
-	gen := filepath.Join(h.s.dir, "generated")
-	if err := os.MkdirAll(gen, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(h.s.dir, "hearthgate.yml"), []byte(dashTestConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.s.state.WriteFile(lastWriteName, []byte(hashOf([]byte(dashTestConfig))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := config.Parse([]byte(dashTestConfig)); err != nil {
+	if _, err := config.ParseSettings([]byte(dashTestConfig)); err != nil {
 		t.Fatal(err)
 	}
 	d.store = &fake.Store{}

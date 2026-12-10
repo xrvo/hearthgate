@@ -55,7 +55,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
 		Store:   store,
-		Config:  func() (*config.Config, error) { return readConfig(s.dir) },
+		Config:  func() (*config.Settings, error) { return readConfig(s.dir) },
 		Probe:   probe,
 		Gateway: gateway,
 		Edge:    edge,

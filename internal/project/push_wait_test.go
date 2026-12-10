@@ -29,7 +29,7 @@ func TestWaitForTunnelSaysWhyTheEdgeWasUnreachable(t *testing.T) {
 	old := tunnelPoll
 	tunnelPoll = time.Millisecond
 	defer func() { tunnelPoll = old }()
-	cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: "hearthgate"}
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me", Dir: "hearthgate"}}}
 
 	f := &errRemote{err: errors.New("Could not reach 198.51.100.7 on port 22: no answer.")}
 	err := waitForTunnel(context.Background(), f, cfg, 20*time.Millisecond)

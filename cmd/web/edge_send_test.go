@@ -21,19 +21,19 @@ import (
 )
 
 func TestApplySendsTheEdgeOverSSH(t *testing.T) {
-	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
+	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
 	o := newOpsHarness(t)
 	var sent render.Files
 	var result *project.EdgeSend
 	var sendErr, waitErr error
 	o.s.edge().steps = edgeSteps{
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 			o.call("send " + step + " " + c.Target)
 			sent = edge
 			p.Emit(project.Event{Kind: project.EventStep, Step: step, Title: "Update the edge"})
 			return result, sendErr
 		},
-		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
+		waitTunnel: func(context.Context, *remote.Client, *config.Settings, time.Duration, project.Progress) error {
 			o.call("wait-tunnel")
 			return waitErr
 		},

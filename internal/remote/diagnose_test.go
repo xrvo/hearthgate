@@ -189,9 +189,9 @@ func TestExplainAuth(t *testing.T) {
 func TestExplainOtherProblems(t *testing.T) {
 	c := &Client{Target: "ubuntu@vps.example", Port: 2222, KnownHosts: "/data/known_hosts"}
 	cases := map[problem][]string{
-		problemTimeout:        {"Could not reach vps.example on port 2222", "edge.ssh_port (2222)", "security group"},
+		problemTimeout:        {"Could not reach vps.example on port 2222", "edge.ssh (ubuntu@vps.example, port 2222)", "security group"},
 		problemNoAnswer:       {"accepted a connection on port 2222 but sent no SSH greeting within 15 seconds", "not another service"},
-		problemRefused:        {"nothing accepts SSH connections on port 2222", "edge.ssh_port"},
+		problemRefused:        {"nothing accepts SSH connections on port 2222", "edge.ssh (ubuntu@vps.example, port 2222)"},
 		problemUnresolved:     {`"vps.example" could not be resolved`, "~/.ssh/config"},
 		problemHostKeyChanged: {"different host key from the one Hearthgate trusts", "turn SSH access", "intercepting"},
 		problemHostKeyUnknown: {"no trusted host key", "connection test on the Edge page"},

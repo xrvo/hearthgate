@@ -28,11 +28,11 @@ edge:
 publish:
   photos.example.net: immich-server:2283
 agents:
-  beszel: {target: beszel-agent:45876, listen: 45800}
+  beszel: {target: beszel-agent:45876, port: 45800}
 `
 
 // opsTestAgent adds a second agent: an edge-only change (nginx.conf).
-const opsTestAgent = "  exporter: {target: node-exporter:9100, listen: 45801}\n"
+const opsTestAgent = "  exporter: {target: node-exporter:9100, port: 45801}\n"
 
 // setUpS3 sets s up from doc as the wizard does (generateProject): both key
 // pairs, home's files under s.out and edge-applied.json.
@@ -49,13 +49,13 @@ type fakePending struct {
 	mu      sync.Mutex
 	doc     string
 	edits   []PendingEdit
-	applied []*config.Config
+	applied []*config.Settings
 }
 
-func (f *fakePending) Config() (*config.Config, error) {
+func (f *fakePending) Config() (*config.Settings, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return config.Parse([]byte(f.doc))
+	return config.ParseSettings([]byte(f.doc))
 }
 
 func (f *fakePending) Edits() []PendingEdit {
@@ -64,7 +64,7 @@ func (f *fakePending) Edits() []PendingEdit {
 	return slices.Clone(f.edits)
 }
 
-func (f *fakePending) Applied(cfg *config.Config) {
+func (f *fakePending) Applied(cfg *config.Settings) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, cfg)
@@ -117,7 +117,7 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	}
 	ops.apply = applySteps{
 		waitHome: func(ctx context.Context, _ *opsState, _ time.Time, p project.Progress) { o.call("wait-home") },
-		checks: func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) {
+		checks: func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) {
 			if c == nil {
 				o.call("checks")
 			} else {
@@ -552,25 +552,21 @@ func TestTrayAndReview(t *testing.T) {
 	}
 }
 
-// What the older document holds but plan C can't render is refused before
-// anything renders it, with words that say why (CM1's note: an agent's
-// listen becomes its port, 45800–45898).
+// Invalid settings (out-of-range agent port, removed https_port) are refused
+// before anything renders.
 func TestReviewRefusesWhatS3Cant(t *testing.T) {
 	o := newOpsHarness(t)
 	for doc, want := range map[string]string{
-		opsTestConfig + "  old: old-agent:9100\n": "45800",
-		strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  https_port: 8443\n", 1): "always serves 443 and 80",
+		opsTestConfig + "  old: {target: old-agent:9100, port: 9100}\n":                                                 "45800",
+		strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  https_port: 8443\n", 1): `unknown setting "https_port"`,
 	} {
 		o.pending.set(doc)
 		if _, err := o.s.ops.compute(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("compute: %v, want %q", err, want)
 		}
 	}
-	s, err := settingsOf(mustParse(t, strings.Replace(opsTestConfig, "  address: 198.51.100.7\n",
-		"  address: 198.51.100.7\n  ssh: deploy@vps.example.net\n  ssh_port: 2222\n  dir: edge\n", 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := mustParse(t, strings.Replace(opsTestConfig, "  address: 198.51.100.7\n",
+		"  address: 198.51.100.7\n  ssh:\n    host: vps.example.net\n    port: 2222\n    user: deploy\n    dir: edge\n", 1))
 	if a := s.Agents[0]; a.Name != "beszel" || a.Port != 45800 || a.Target.String() != "beszel-agent:45876" {
 		t.Errorf("agent: %+v", a)
 	}
@@ -579,9 +575,9 @@ func TestReviewRefusesWhatS3Cant(t *testing.T) {
 	}
 }
 
-func mustParse(t *testing.T, doc string) *config.Config {
+func mustParse(t *testing.T, doc string) *config.Settings {
 	t.Helper()
-	cfg, err := config.Parse([]byte(doc))
+	cfg, err := config.ParseSettings([]byte(doc))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -68,8 +68,8 @@ func NewEdgePoller(cfg EdgePollConfig) *EdgePoller {
 // Poll runs EdgePollScript on the edge and parses its answer. It takes the
 // OpLock first, waiting while an operation runs, and holds it while the
 // command runs. See EdgePoll.
-func (p *EdgePoller) Poll(ctx context.Context, cfg *config.Config, paths []string) (EdgeSample, error) {
-	if cfg == nil || cfg.SSH == "" {
+func (p *EdgePoller) Poll(ctx context.Context, cfg *config.Settings, paths []string) (EdgeSample, error) {
+	if cfg == nil || cfg.Edge.SSH == nil {
 		return EdgeSample{}, ErrNoSSH
 	}
 	if err := p.cfg.Lock.Lock(ctx); err != nil {

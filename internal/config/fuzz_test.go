@@ -94,7 +94,7 @@ tls:
 				if !ValidSSHUser(ssh.User) {
 					t.Fatalf("accepted invalid ssh.user %q", ssh.User)
 				}
-				if !validSSHDir(ssh.Dir) {
+				if !ValidSSHDir(ssh.Dir) {
 					t.Fatalf("accepted invalid ssh.dir %q", ssh.Dir)
 				}
 			}
@@ -128,28 +128,6 @@ tls:
 				}
 				if !reflect.DeepEqual(s, s2) {
 					t.Fatalf("Encode round-trip mismatch:\ngot:  %#v\nwant: %#v", s2, s)
-				}
-			}
-		}
-
-		// Bound Parse input to MaxSettingsSize so fuzzing does not OOM on huge YAML.
-		if len(data) <= MaxSettingsSize {
-			if c, err := Parse(data); err == nil {
-				if c == nil {
-					t.Fatal("Parse returned nil Config with nil error")
-				}
-				if !validAddress(c.EdgeAddress) {
-					t.Fatalf("Parse accepted invalid edge.address %q", c.EdgeAddress)
-				}
-				for _, p := range c.Publish {
-					if !ValidTargetHost(p.Target.Host) || !validPort(p.Target.Port) {
-						t.Fatalf("Parse accepted invalid publish target %q", p.Target.String())
-					}
-				}
-				for _, a := range c.Agents {
-					if !ValidTargetHost(a.Target.Host) || !validPort(a.Target.Port) {
-						t.Fatalf("Parse accepted invalid agent target %q", a.Target.String())
-					}
 				}
 			}
 		}

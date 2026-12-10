@@ -283,7 +283,7 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 	}
 
 	// An error ends it, and says so.
-	e.s.edge().steps.logs = func(context.Context, *remote.Client, *config.Config, string, int, project.Progress) error {
+	e.s.edge().steps.logs = func(context.Context, *remote.Client, *config.Settings, string, int, project.Progress) error {
 		return context.DeadlineExceeded
 	}
 	e.s.follow().start(e.s, "nginx", e.newSession())
@@ -328,7 +328,7 @@ func TestEdgeFollowRoundTimesOut(t *testing.T) {
 	followRound = 50 * time.Millisecond
 	t.Cleanup(func() { followRound = old })
 	e, _ := newMonHarness(t, true)
-	e.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Config, _ string, _ int, _ project.Progress) error {
+	e.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Settings, _ string, _ int, _ project.Progress) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -353,7 +353,7 @@ func TestEdgeFollowCutRoundIsNotStored(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
 	started := make(chan struct{})
-	e.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Config, _ string, _ int, p project.Progress) error {
+	e.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Settings, _ string, _ int, p project.Progress) error {
 		p(project.Event{Kind: project.EventLog, Edge: true, Text: "partial"})
 		close(started)
 		<-ctx.Done()

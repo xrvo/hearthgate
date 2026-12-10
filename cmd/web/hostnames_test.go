@@ -39,7 +39,7 @@ func (c *configHarness) body(path string) string {
 	return w.Body.String()
 }
 
-func (c *configHarness) cfg() *config.Config { return parseOK(c.t, c.readConfig()) }
+func (c *configHarness) cfg() *config.Settings { return parseOK(c.t, c.readConfig()) }
 
 func (c *configHarness) editTitles() []string {
 	var out []string
@@ -100,7 +100,7 @@ func TestHostnameFormsShowTheProblems(t *testing.T) {
 		{"/hostnames/add", []string{"hostname", "ok.example.net", "target", "nocolon"}, "ok.example.net"},
 		{"/hostnames/add", []string{"hostname", "photos.example.net", "target", "a:1"}, "already published"},
 		{"/hostnames/edit", []string{"hostname", "gone.example.net", "target", "a:1"}, "published any more"},
-		{"/hostnames/remove", []string{"hostname", "photos.example.net"}, "at least one"},
+		{"/hostnames/remove", []string{"hostname", "gone.example.net"}, "isn&#39;t published"},
 		{"/hostnames/add", []string{"hostname", "<script>x</script>.net", "target", "a:1"}, "&lt;script&gt;"},
 	} {
 		w := c.send(tc.path, tc.kv...)
@@ -180,8 +180,8 @@ func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 		t.Errorf("POST /settings/subnets: %d", w.Code)
 	}
 	wantRedirect(t, c.send("/settings/tls", "ca", config.CAInternal, "email", "me@example.net"), "/settings?msg=saved")
-	if cfg := c.cfg(); cfg.TLSCA != config.CAInternal || cfg.TLSEmail != "me@example.net" {
-		t.Errorf("tls = %q %q", cfg.TLSCA, cfg.TLSEmail)
+	if cfg := c.cfg(); cfg.TLS.CA != config.CAInternal || cfg.TLS.Email != "me@example.net" {
+		t.Errorf("tls = %q %q", cfg.TLS.CA, cfg.TLS.Email)
 	}
 	wantContains(t, "settings after save", c.body("/settings"), `value="me@example.net"`, `value="internal" checked`)
 	w := c.send("/settings/tls", "ca", "bogus", "email", "not an email")

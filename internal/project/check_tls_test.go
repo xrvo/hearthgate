@@ -62,7 +62,7 @@ func TestCertificateFinding(t *testing.T) {
 	day := 24 * time.Hour
 	for _, c := range []struct {
 		name   string
-		cfg    *config.Config
+		cfg    *config.Settings
 		certs  []*x509.Certificate
 		status Status
 		want   string
@@ -115,9 +115,12 @@ func TestTLSFailure(t *testing.T) {
 
 // edgeAt is a configuration whose edge is ln, with tls.ca internal so the
 // test certificate is not verified against the system's roots.
-func edgeAt(t *testing.T, ln net.Listener) *config.Config {
+func edgeAt(t *testing.T, ln net.Listener) *config.Settings {
+	t.Helper()
 	cfg := parse(t, "edge: {address: 127.0.0.1}\npublish: {"+host+": app:80}\ntls: {ca: internal}\n")
-	cfg.HTTPSPort = ln.Addr().(*net.TCPAddr).Port
+	orig := edgeHTTPSPort
+	edgeHTTPSPort = ln.Addr().(*net.TCPAddr).Port
+	t.Cleanup(func() { edgeHTTPSPort = orig })
 	return cfg
 }
 
@@ -186,12 +189,12 @@ func TestCheckTLS(t *testing.T) {
 	if got := CheckEndpoints(ctx, cfg, nil); len(got) != 1 || got[0].Message != want {
 		t.Errorf("CheckEndpoints = %+v", got)
 	}
-	if EdgeHTTPS(cfg) != "127.0.0.1:"+strconv.Itoa(cfg.HTTPSPort) {
+	if EdgeHTTPS(cfg) != "127.0.0.1:"+strconv.Itoa(edgeHTTPSPort) {
 		t.Errorf("EdgeHTTPS = %s", EdgeHTTPS(cfg))
 	}
 
 	// The same gateway, checked as the production CA: the chain fails.
-	cfg.TLSCA = config.CALetsEncrypt
+	cfg.TLS.CA = config.CALetsEncrypt
 	if f := CheckTLS(ctx, cfg, host); f.Hop != HopCertificate || f.Status != StatusFail || !strings.Contains(f.Message, "is not valid") {
 		t.Errorf("untrusted chain: %+v", f)
 	}
@@ -339,9 +342,12 @@ func TestCheckTLSRefusesBlockedEndpointIPs(t *testing.T) {
 	serve(ln, func(net.Conn) { accepted.Add(1) })
 	port := ln.Addr().(*net.TCPAddr).Port
 
+	origPort := edgeHTTPSPort
+	edgeHTTPSPort = port
+	t.Cleanup(func() { edgeHTTPSPort = origPort })
+
 	for _, addr := range []string{"127.0.0.1", "169.254.169.254", "10.210.1.3"} {
 		cfg := parse(t, "edge: {address: "+addr+"}\npublish: {"+host+": app:80}\ntls: {ca: internal}\n")
-		cfg.HTTPSPort = port
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		f := CheckTLS(ctx, cfg, host)
 		cancel()
