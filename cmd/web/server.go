@@ -89,6 +89,7 @@ type server struct {
 	// Opt-in update check (updatecheck.go).
 	updates   *updateCheck
 	uireach   *monitor.UIReachWatch // UI-reachable-from-apps check (uireach.go); nil without monitoring
+	route     *routeView            // DK3: the default route is wrong (routecheck.go); nil when fine
 	addrwatch *monitor.AddressWatch // changed VPS address watch (tunnelstatus.go); nil without monitoring
 	// monitored closes once the sampler and the store have stopped
 	// (monitoring.go); nil without monitoring.
@@ -131,6 +132,7 @@ func newServer(st Startup) (*server, error) {
 		out:    st.Out,
 		code:   st.Code,
 		hsts:   st.OwnCert,
+		route:  st.Route,
 		log:    log.New(st.Log, "hearthgate: ", 0),
 		opLock: new(monitor.OpLock),
 		now:    time.Now,
@@ -576,6 +578,7 @@ type page struct {
 	EdgeStale int
 	Update    *updateView  // update check, for the Dashboard's and Settings' notice
 	UIReach   *uiReachView // apps can reach the UI through the host (uireach.go)
+	Route     *routeView   // DK3: Hearthgate's default route is wrong (routecheck.go)
 	Tunnel    *tunnelView  // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
 }
 
@@ -687,6 +690,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 		s.decorate(r, &p)
 		p.Update = s.updates.view()
 		p.UIReach = s.uiReachView()
+		p.Route = s.route
 		if name == dashPage || name == "edge/index" {
 			p.Tunnel = s.tunnelView(p.CSRF)
 		}
