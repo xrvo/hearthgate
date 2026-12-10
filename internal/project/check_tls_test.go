@@ -70,8 +70,8 @@ func TestCertificateFinding(t *testing.T) {
 	}{
 		{"trusted", trusted, leaf(host, 61*day+time.Hour), StatusOK, host + ": trusted certificate, expires in 61 days", 0},
 		{"not verified", staging, leaf(host, 3*day), StatusOK, host + `: certificate from "Test CA" (letsencrypt-staging CA, chain not verified), expires in 3 days`, 0},
-		{"not renewed", trusted, leaf(host, 14*day-time.Minute), StatusFail, host + ": certificate expires in 13 days and has not been renewed", 2},
-		{"renewal window not reached", trusted, leaf(host, 14*day), StatusOK, host + ": trusted certificate, expires in 14 days", 0},
+		{"not renewed", trusted, leaf(host, 15*day-time.Minute), StatusFail, host + ": certificate expires in 14 days and has not been renewed", 2},
+		{"renewal window not reached", trusted, leaf(host, 15*day), StatusOK, host + ": trusted certificate, expires in 15 days", 0},
 		{"expired", staging, leaf(host, -time.Hour), StatusFail, host + ": certificate expired on 2026-11-24", 2},
 		{"different name", trusted, leaf("other.example.net", 60*day), StatusFail, host + ": certificate is for a different name", 2},
 		{"none", trusted, nil, StatusFail, host + ": no certificate presented", 0},

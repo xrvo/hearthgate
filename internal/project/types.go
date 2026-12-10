@@ -133,7 +133,21 @@ func (p Progress) Emit(e Event) {
 // keepalive flows.
 const MaxHandshakeAge = 3 * time.Minute
 
-// CertificateRenewalWarning is how close to expiry a trusted certificate must
-// be for the checks to fail it as "not renewed" (14 days), and for the monitor
-// to raise "certificate not renewing".
+// CertificateRenewalWarning is CertificateLate's fallback when a
+// certificate's start is unknown: 14 days left.
 const CertificateRenewalWarning = 14 * 24 * time.Hour
+
+// CertificateLate reports whether a certificate valid from notBefore to
+// notAfter is overdue for renewal at now. Caddy renews with a third of the
+// lifetime left, so less than a sixth left means renewal has been failing for
+// half of that window (a stopped Caddy, a failed challenge, a rate limit). The
+// rule fits any lifetime: Let's Encrypt's 90 (15 days left) or 6 days, Caddy's
+// own 12 hours (2 hours left). An expired certificate is late. Without a
+// usable notBefore it falls back to CertificateRenewalWarning.
+func CertificateLate(notBefore, notAfter, now time.Time) bool {
+	left, life := notAfter.Sub(now), notAfter.Sub(notBefore)
+	if notBefore.IsZero() || life <= 0 {
+		return left < CertificateRenewalWarning
+	}
+	return left < life/6
+}

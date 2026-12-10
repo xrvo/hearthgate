@@ -66,7 +66,7 @@ func MapScenarios() []MapScenario {
 				Hostname: p.Hostname, At: now.Add(-time.Duration(10+i*7) * time.Second), Up: true,
 				DNS: monitor.DNSEdge, DNSAddrs: []string{scenarioEdge},
 				Connect: 18 * time.Millisecond, TLS: time.Duration(38+i*3) * time.Millisecond, Request: 9 * time.Millisecond,
-				HTTPStatus: 200, CertExpiry: now.Add(61 * 24 * time.Hour),
+				HTTPStatus: 200, CertExpiry: now.Add(61 * 24 * time.Hour), CertIssued: now.Add(-29 * 24 * time.Hour),
 			}
 		}
 		agentAt := now.Add(-12 * time.Second)
@@ -144,6 +144,7 @@ func MapScenarios() []MapScenario {
 	certExpiring := func(w *world, now time.Time) {
 		p := w.probes[scenarioVault]
 		p.CertExpiry = now.Add(9*24*time.Hour + time.Hour)
+		p.CertIssued = p.CertExpiry.Add(-90 * 24 * time.Hour)
 		p.Finding = &project.Finding{
 			Hop: project.HopCertificate, Status: project.StatusFail, Hostname: scenarioVault,
 			Message: scenarioVault + ": certificate expires in 9 days and has not been renewed",

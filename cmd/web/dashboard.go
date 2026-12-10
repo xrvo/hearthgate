@@ -20,6 +20,7 @@ import (
 	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/web/chart"
 )
 
@@ -293,7 +294,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 		}
 		if p, ok := r.LatestProbe(h); ok && !p.CertExpiry.IsZero() {
 			days := certDays(p.CertExpiry, now)
-			row.CertTxt, row.CertWarn = daysLeft(days), days < 14
+			row.CertTxt, row.CertWarn = daysLeft(days), project.CertificateLate(p.CertIssued, p.CertExpiry, now)
 		}
 		d.Hosts = append(d.Hosts, row)
 	}

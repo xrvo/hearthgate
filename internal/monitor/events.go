@@ -32,7 +32,7 @@ const renewalJump = 24 * time.Hour
 //     by more than renewalJump (not for tls.ca internal, whose short-lived
 //     certificates renew several times a day);
 //   - certificate.not_renewing once per certificate, when it has under
-//     project.CertificateRenewalWarning left and tls.ca is letsencrypt (the
+//     project.CertificateLate and tls.ca is letsencrypt (the
 //     same rule as the checks);
 //   - dns.changed when a hostname's public DNS answer changes.
 //
@@ -180,7 +180,11 @@ func (h *hostEvents) certEvents(cfg *config.Settings, s ProbeSample) []Event {
 	if changed && had && ca != config.CAInternal && expiry.Sub(old) > renewalJump {
 		out = append(out, Event{At: at, Kind: EventCertRenewed, Hostname: s.Hostname, Expiry: expiry})
 	}
-	if ca == config.CALetsEncrypt && expiry.Sub(s.At) < project.CertificateRenewalWarning && !h.notified.Equal(expiry) {
+	issued := s.CertIssued // the debounced expiry may be an earlier sample's
+	if !s.CertExpiry.Equal(expiry) {
+		issued = time.Time{}
+	}
+	if ca == config.CALetsEncrypt && project.CertificateLate(issued, expiry, s.At) && !h.notified.Equal(expiry) {
 		h.notified = expiry
 		out = append(out, Event{At: s.At, Kind: EventCertNotRenewing, Hostname: s.Hostname, Expiry: expiry})
 	}

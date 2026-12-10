@@ -164,7 +164,7 @@ func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x5
 	case !verify:
 		f.Status = StatusOK
 		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLS.CA, days)
-	case left < CertificateRenewalWarning:
+	case CertificateLate(leaf.NotBefore, leaf.NotAfter, now):
 		f.Message = fmt.Sprintf("%s: certificate expires in %d days and has not been renewed", hostname, days)
 		f.Hints = notRenewing
 	default:

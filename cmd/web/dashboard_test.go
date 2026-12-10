@@ -330,6 +330,29 @@ func TestCertificateDaysRoundDownAndExpiredShows(t *testing.T) {
 	wantAll(t, "dashboard", d.page("/"), "expired")
 }
 
+// TestCertificateWarnFollowsLifetime: a healthy short-lived certificate (Caddy's
+// own, 12 hours) doesn't warn; one past a sixth of its lifetime does, on the
+// hostname page and the Dashboard.
+func TestCertificateWarnFollowsLifetime(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		issued, left time.Duration
+		warn         bool
+	}{
+		{"12 hours, 6 left", -6 * time.Hour, 6 * time.Hour, false},
+		{"12 hours, 1 left", -11 * time.Hour, time.Hour, true},
+	} {
+		d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
+		d.store.AddProbe(monitor.ProbeSample{Hostname: "docs.example.com", At: d.now, Up: true,
+			CertIssued: d.now.Add(c.issued), CertExpiry: d.now.Add(c.left)})
+		for page, body := range map[string]string{"hostname": d.page("/hostname?name=docs.example.com"), "dashboard": d.page("/")} {
+			if got := strings.Contains(body, "t-warn"); got != c.warn {
+				t.Errorf("%s: %s page warns = %v, want %v", c.name, page, got, c.warn)
+			}
+		}
+	}
+}
+
 func TestHostnameMethodSaveErrorIsNotEchoed(t *testing.T) {
 	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
 	d.control.Err = errors.New("open /srv/web-data/settings.json.tmp4242: permission denied")
