@@ -72,6 +72,9 @@ type Startup struct {
 	// trusted the self-signed one couldn't click past its renewal.
 	OwnCert bool
 	Version string
+	// Route is DK3's notice when Hearthgate's default route is wrong; nil when
+	// it's fine or can't be read.
+	Route *routeView
 	// Log is where the server writes its log lines (docker compose logs).
 	Log io.Writer
 }
@@ -214,6 +217,11 @@ func serve(ctx context.Context, o options) int {
 		return fail(err)
 	}
 
+	route := ownRoute() // DK3
+	if route != nil {
+		fmt.Fprintln(o.out, route.message())
+	}
+
 	stopping, stopUI := context.WithCancel(ctx)
 	defer stopUI()
 	build := o.newUI
@@ -222,7 +230,7 @@ func serve(ctx context.Context, o options) int {
 	}
 	ui, err := build(Startup{
 		Context: stopping, Dir: o.dir, Out: o.vol.Out, State: state, Code: code,
-		OwnCert: !madeByWeb(cert.Leaf), Version: version, Log: o.errw,
+		OwnCert: !madeByWeb(cert.Leaf), Version: version, Log: o.errw, Route: route,
 	})
 	if err != nil {
 		return fail(err)

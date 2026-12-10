@@ -1,0 +1,12 @@
+{{/* Ticket DK3: the wrong-default-route notice. "route-notice" (data:
+*routeView, may be nil) shows on the Dashboard when, at start, Hearthgate's
+default route wasn't on hearthgate-lan. Values come from the kernel's routing
+table and fixed names; html/template escapes them. */}}
+{{define "route-notice"}}{{with .}}
+<div class="notice warn" role="status"><div>
+{{if .None}}<p><strong>Hearthgate has no default route.</strong> It can't reach the VPS or check for updates. Recreate it on the Docker host:</p>
+{{else}}<p><strong>Hearthgate's default route is on {{.Mgmt}}, not {{.Lan}}.</strong> Docker chose its network {{.Iface}} ({{.Addr}}) for it, so replies to the UI's published port may leave the wrong way and some browsers may not connect. Recreate it on the Docker host:</p>
+{{end}}<pre class="term wrap cmds"><span>docker compose up -d --force-recreate hearthgate</span></pre>
+<p class="small ink2">Hearthgate checks once, when it starts. If the notice comes back, report it with the output of <code>docker version</code>.</p>
+</div></div>
+{{- end}}{{end}}
