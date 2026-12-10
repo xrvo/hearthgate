@@ -1,7 +1,5 @@
-// The hearthgate.yml page, which shows the file, adopts one changed outside
-// Hearthgate, undoes saved edits, and holds one small form (the certificate
-// settings) that goes through the whole core: the form, config.Parse's
-// problems by field, the canonical write.
+// The hearthgate.yml page: shows the file read-only, adopts one changed
+// outside Hearthgate, and undoes or discards pending edits.
 //
 // How a page uses the core:
 //
@@ -23,7 +21,6 @@
 package main
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/xrvo/hearthgate/internal/config"
@@ -31,7 +28,6 @@ import (
 
 func init() {
 	addRoute("GET", "/config", (*server).configPage)
-	addRoute("POST", "/config/tls", (*server).configTLS)
 	addRoute("POST", "/config/adopt", (*server).configAdopt)
 	addRoute("POST", "/config/undo", (*server).configUndo)
 	addRoute("POST", "/config/discard", (*server).configDiscard)
@@ -40,8 +36,6 @@ func init() {
 
 // configMessages are the notes /config?msg= shows; nothing else is.
 var configMessages = map[string]string{
-	"saved":     "Saved. Apply it from Review when you're ready.",
-	"unchanged": "Nothing changed.",
 	"adopted":   "Adopted: hearthgate.yml is the web UI's again.",
 	"undone":    "The last change was undone.",
 	"discarded": "The changes were discarded.",
@@ -55,8 +49,6 @@ type configPageData struct {
 	Adopt    string
 	AdoptErr []string
 	Edits    []PendingEdit
-	TLS      tlsForm
-	CAs      []caOption
 	Msg      string
 	Refusal  string // why the last action was refused
 	CSRF     string
@@ -79,8 +71,7 @@ func (s *server) configPage(w http.ResponseWriter, r *http.Request) {
 	s.renderConfig(w, r, http.StatusOK, &configPageData{Msg: configMessages[r.URL.Query().Get("msg")]})
 }
 
-// renderConfig renders /config with d, filling in the file as it is now and,
-// unless the form is being shown again, the form's values from it.
+// renderConfig renders /config with d, filling in the file as it is now.
 func (s *server) renderConfig(w http.ResponseWriter, r *http.Request, status int, d *configPageData) {
 	f, err := s.configEdit().load()
 	if err != nil {
@@ -88,7 +79,7 @@ func (s *server) renderConfig(w http.ResponseWriter, r *http.Request, status int
 		s.message(w, r, http.StatusInternalServerError, "hearthgate.yml can't be read", sentence(err.Error()))
 		return
 	}
-	d.File, d.Text, d.CAs, d.CSRF = f, string(f.Raw), caOptions, mustSession(r).csrf
+	d.File, d.Text, d.CSRF = f, string(f.Raw), mustSession(r).csrf
 	if f.Outside() {
 		if out, _, err := adoption(f); err != nil {
 			d.AdoptErr = parseErrors(err).Except()
@@ -97,13 +88,10 @@ func (s *server) renderConfig(w http.ResponseWriter, r *http.Request, status int
 		}
 	}
 	d.Edits = configPending{s}.Edits()
-	if d.TLS.Errs == nil && f.Cfg != nil {
-		d.TLS.CA, d.TLS.Email = f.Doc.TLSCA, f.Doc.TLSEmail
-	}
 	s.render(w, r, status, "configedit", page{Title: "hearthgate.yml", Nav: "settings", Data: d})
 }
 
-// configFailed answers a refused or failed save, adoption or undo.
+// configFailed answers a refused or failed adoption or undo.
 func (s *server) configFailed(w http.ResponseWriter, r *http.Request, err error, d *configPageData) {
 	if text := configRefusal(err); text != "" {
 		d.Refusal = text
@@ -112,23 +100,6 @@ func (s *server) configFailed(w http.ResponseWriter, r *http.Request, err error,
 	}
 	s.log.Printf("hearthgate.yml: %v", err)
 	s.message(w, r, http.StatusInternalServerError, "hearthgate.yml wasn't changed", sentence(err.Error()))
-}
-
-func (s *server) configTLS(w http.ResponseWriter, r *http.Request) {
-	f := readConfigForm(r)
-	ca, email := f.Text("ca"), f.Text("email")
-	err := s.configEdit().save(f, "Change the certificate settings", func(d *configDoc) error {
-		d.TLSCA, d.TLSEmail = ca, email
-		return nil
-	})
-	switch {
-	case err == nil:
-		http.Redirect(w, r, "/config?msg=saved", http.StatusSeeOther)
-	case errors.Is(err, errConfigInvalid):
-		s.renderConfig(w, r, http.StatusUnprocessableEntity, &configPageData{TLS: tlsForm{CA: ca, Email: email, Errs: f.Errs}})
-	default:
-		s.configFailed(w, r, err, &configPageData{})
-	}
 }
 
 func (s *server) configAdopt(w http.ResponseWriter, r *http.Request) {

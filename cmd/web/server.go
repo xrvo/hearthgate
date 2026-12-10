@@ -67,8 +67,6 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 's
 	"connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; " +
 	"require-trusted-types-for 'script'; trusted-types hg-swap"
 
-func init() { newUI = newMonitoredServer } // monitoring.go
-
 // server is the web UI. Pages are methods on it.
 type server struct {
 	ctx   context.Context // ends with Close or the process's shutdown
@@ -306,12 +304,6 @@ func buildTable(core, pages []route) (map[string]map[string]route, error) {
 			return nil, err
 		}
 	}
-	// Fallback for tests that build a route table without the dashboard's / route.
-	if t["/"]["GET"].h == nil {
-		if err := add(route{"GET", "/", signedIn, (*server).placeholderHome}); err != nil {
-			return nil, err
-		}
-	}
 	return t, nil
 }
 
@@ -516,11 +508,11 @@ type liveRequest struct {
 	Session view.SessionID
 }
 
-// serveLive is the SSE stream handler; live.go sets it in init(). r's query
-// has been cut down to view and the view's declared parameters. The handler
-// must listen on s.ends before it checks s.sessionAlive(lr.Session), so an
-// ending session can't slip between, and end its stream when s.ctx ends.
-var serveLive func(s *server, w http.ResponseWriter, r *http.Request, lr liveRequest)
+// serveLive is the SSE stream handler (live.go's serveStream; tests may replace
+// it). r's query has been cut down to view and the view's declared parameters.
+// The handler must listen on s.ends before it checks s.sessionAlive(lr.Session),
+// so an ending session can't slip between, and end its stream when s.ctx ends.
+var serveLive = (*server).serveStream
 
 func (s *server) live(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -531,10 +523,6 @@ func (s *server) live(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v = withOps(v) // every page shows the strip and the tray
-	if serveLive == nil {
-		http.Error(w, "live updates are not available", http.StatusNotFound)
-		return
-	}
 	params := v.Pick(q)
 	clean := url.Values{"view": {v.Name}}
 	for k, val := range params {
@@ -607,7 +595,7 @@ var navItems = []navItem{
 // NavItems is the navigation for the layout.
 func (page) NavItems() []navItem { return navItems }
 
-// liveMain is <main>'s view.AttrView and view.AttrQuery.
+// liveMain is <main>'s data-live-view and data-live-query attributes.
 type liveMain struct{ View, Query string }
 
 // liveOn returns the Live value for the registered view name with the page's
@@ -727,11 +715,6 @@ func (s *server) message(w http.ResponseWriter, r *http.Request, status int, tit
 		back = ""
 	}
 	s.render(w, r, status, "message", page{Title: title, Data: messageData{Text: text, Back: back}})
-}
-
-func (s *server) placeholderHome(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, http.StatusOK, "message", page{Title: "Signed in", Nav: "dashboard",
-		Data: messageData{Text: "You're signed in. The dashboard isn't part of this build yet."}})
 }
 
 func (s *server) appCSS(w http.ResponseWriter, r *http.Request) {

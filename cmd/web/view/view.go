@@ -28,8 +28,8 @@
 //
 // # Page markup
 //
-// The page's <main> element carries AttrView with the view's name and
-// AttrQuery with its parameters (View.Query). Each region is an element with
+// The page's <main> element carries data-live-view with the view's name and
+// data-live-query with its parameters (View.Query). Each region is an element with
 // id="<Region.ID>" and the data-live attribute, whose children are exactly
 // what Region.Render returns: app.js replaces the children, never the
 // element, so the id and attributes stay. Anything showing an age carries
@@ -136,7 +136,7 @@ func (v View[D]) Pick(q url.Values) map[string]string {
 	return out
 }
 
-// Query encodes the declared parameters in params for the page's AttrQuery,
+// Query encodes the declared parameters in params for the page's data-live-query,
 // sorted by name; undeclared ones are left out.
 func (v View[D]) Query(params map[string]string) string {
 	q := url.Values{}
@@ -231,12 +231,6 @@ type Message struct {
 	Region string `json:"region"`
 	HTML   string `json:"html"` // the region's inner HTML, as Render returned it
 }
-
-// Attributes on <main> that app.js reads to open the /live stream.
-const (
-	AttrView  = "data-live-view"  // on <main>: the view's name
-	AttrQuery = "data-live-query" // on <main>: View.Query's output, appended to /live?view=<name>&
-)
 
 // SessionID names a session to the live layer: an opaque value that is never
 // the cookie's secret (a hash of it, or a separate random id), so no listener

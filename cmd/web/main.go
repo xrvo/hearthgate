@@ -67,9 +67,6 @@ type Startup struct {
 	State *os.Root
 	// Code is the setup code that opens the claim. Claim with Code.Use.
 	Code *SetupCode
-	// Fingerprint is the SHA-256 fingerprint of the UI's certificate, as
-	// printed in the log (colon-separated hex), for display.
-	Fingerprint string
 	// OwnCert is set when the certificate is the user's own, not the
 	// self-signed one the UI makes. Only then is HSTS sent: a browser that
 	// trusted the self-signed one couldn't click past its renewal.
@@ -87,12 +84,8 @@ type UI interface {
 	Close() error
 }
 
-// newUI builds the server core. server.go sets it from an init function:
-//
-//	func init() { newUI = func(s Startup) (UI, error) { return newServer(s) } }
-//
-// Until then the process serves a page that says the UI is missing.
-var newUI func(Startup) (UI, error)
+// newUI builds the server core (monitoring.go). Tests override options.newUI.
+var newUI func(Startup) (UI, error) = newMonitoredServer
 
 // usage is printed when hearthgate gets unknown arguments, so a mistyped
 // command never starts the UI by accident.
@@ -225,11 +218,11 @@ func serve(ctx context.Context, o options) int {
 	defer stopUI()
 	build := o.newUI
 	if build == nil {
-		build = func(Startup) (UI, error) { return missingUI{}, nil }
+		build = newUI
 	}
 	ui, err := build(Startup{
 		Context: stopping, Dir: o.dir, Out: o.vol.Out, State: state, Code: code,
-		Fingerprint: fp, OwnCert: !madeByWeb(cert.Leaf), Version: version, Log: o.errw,
+		OwnCert: !madeByWeb(cert.Leaf), Version: version, Log: o.errw,
 	})
 	if err != nil {
 		return fail(err)
@@ -328,15 +321,6 @@ func portOf(a net.Addr) string {
 	}
 	return a.String()
 }
-
-// missingUI stands in for the server core in a build without it.
-type missingUI struct{}
-
-func (missingUI) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "This build of web has no user interface.", http.StatusServiceUnavailable)
-}
-
-func (missingUI) Close() error { return nil }
 
 func newErrorLog(w io.Writer) *log.Logger { return log.New(errorLog{w}, "hearthgate: ", 0) }
 

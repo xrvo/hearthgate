@@ -267,7 +267,7 @@ The WireGuard, Caddy and nginx images are pinned at the level where upstream shi
 
 ### Configuration
 
-The UI saves its settings as `hearthgate.yml` in the `hearthgate` volume. The Hostnames, Agents, Edge and Settings pages edit it; **Settings → See hearthgate.yml** shows the file read-only, along with Certificates, Undo/Discard for pending edits, and Adopt if the file was edited outside the UI. Ports 443 and 80 on the VPS are fixed, and so are the networks and addresses above.
+The UI saves its settings as `hearthgate.yml` in the `hearthgate` volume. The Hostnames, Agents, Edge and Settings pages edit it; **Settings → See hearthgate.yml** shows the file read-only, along with Undo/Discard for pending edits and Adopt if the file was edited outside the UI. Ports 443 and 80 on the VPS are fixed, and so are the networks and addresses above.
 
 | Key | Default | Description |
 |---|---|---|

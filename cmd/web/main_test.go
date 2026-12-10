@@ -58,6 +58,7 @@ func testOptions(t *testing.T) (options, *syncBuffer, *syncBuffer) {
 		dir: dir, state: state, addr: "127.0.0.1:0",
 		vol: project.Volumes{Data: state, Out: outDir},
 		out: out, errw: errw,
+		newUI: func(Startup) (UI, error) { return &fakeUI{closed: make(chan struct{})}, nil },
 	}, out, errw
 }
 
@@ -159,7 +160,7 @@ func TestServe(t *testing.T) {
 	if fp == nil || code == nil {
 		t.Fatalf("no fingerprint or code in %q", out.String())
 	}
-	if ui.got.Fingerprint != fp[1] || ui.got.Dir != o.dir || ui.got.State == nil || ui.got.Code == nil || ui.got.Context == nil {
+	if ui.got.Dir != o.dir || ui.got.State == nil || ui.got.Code == nil || ui.got.Context == nil {
 		t.Errorf("Startup %+v", ui.got)
 	}
 	if !ui.got.Code.Open() {
@@ -251,29 +252,6 @@ func startAndStop(t *testing.T, o options, out *syncBuffer) string {
 		t.Fatalf("exit %d", c)
 	}
 	return out.String()
-}
-
-func TestServeWithoutUIServesNotice(t *testing.T) {
-	o, _, _ := testOptions(t)
-	o.newUI = nil
-	addr := make(chan net.Addr, 1)
-	o.ready = func(a net.Addr) { addr <- a }
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan int, 1)
-	go func() { done <- run(ctx, nil, o) }()
-	a := <-addr
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	resp, err := client.Get("https://" + a.String() + "/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("status %d", resp.StatusCode)
-	}
-	cancel()
-	<-done
 }
 
 func TestErrorLogDropsHandshakeNoise(t *testing.T) {
