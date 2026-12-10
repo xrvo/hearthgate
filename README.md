@@ -49,7 +49,7 @@ Hearthgate is deliberately small. The web UI is for you, the owner, with one pas
 - Optional: an SSH user on the VPS that can run `docker`, so the UI installs and updates the edge for you. Without it you copy the edge's files yourself.
 - A browser on your home network, for the web UI.
 
-**Tested on:** a Linux Docker engine (29.10.1) with the iptables firewall backend and with Docker's nftables firewall backend, including a Docker daemon restart, by the end-to-end test (the nftables backend and the restart in a Docker-in-Docker sandbox, `tests/e2e/dind.sh`). **Not yet tested:** Docker Desktop, rootless Docker, a real VPS provider's port publishing, and a host reboot. Reports are welcome.
+**Tested on:** a Linux Docker engine (29.10.1) with the iptables firewall backend and with Docker's nftables firewall backend, including a Docker daemon restart, and on Docker Desktop 4.102 for Mac on Apple Silicon (engine 29.10.1), by the end-to-end test (the nftables backend and the restart in a Docker-in-Docker sandbox, `tests/e2e/dind.sh`). **Not yet tested:** Docker Desktop on Windows or Intel Macs, rootless Docker, a real VPS provider's port publishing, and a host reboot. Reports are welcome.
 
 ## Quick start
 
