@@ -34,25 +34,6 @@
 <p><a href="/review">Review and apply</a></p>
 </section>
 {{- end}}
-{{- if .File.Managed}}
-<section class="card cardp">
-<h2 class="h2">Certificates</h2>
-<form method="post" action="/config/tls" class="fld">{{template "csrf" .}}{{template "configedit-hash" .File}}
-{{- template "configedit-errors" (.TLS.Errs.Except "tls.ca" "tls.email")}}
-<label for="ca">Certificates from</label>
-<select id="ca" name="ca">
-{{- range .CAs}}
-<option value="{{.Value}}"{{if eq .Value $.Data.TLS.CA}} selected{{end}}>{{.Label}}</option>
-{{- end}}
-</select>
-{{- template "configedit-errors" (.TLS.Errs.For "tls.ca")}}
-<label for="email">Email for the certificate authority (optional)</label>
-<input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.TLS.Email}}">
-{{- template "configedit-errors" (.TLS.Errs.For "tls.email")}}
-<button class="btn" type="submit">Save</button>
-</form>
-</section>
-{{- end}}
 <section class="card cardp">
 <h2 class="h2">As it is now</h2>
 {{- if .File.Missing}}

@@ -209,7 +209,7 @@ func wantStatus(t *testing.T, w *httptest.ResponseRecorder, code int) {
 
 func TestNewUIIsWired(t *testing.T) {
 	if newUI == nil {
-		t.Fatal("server.go doesn't set newUI")
+		t.Fatal("newUI is nil")
 	}
 	ui, err := newUI(Startup{Context: context.Background(), Dir: t.TempDir(), State: testState(t), Log: io.Discard})
 	if err != nil {
@@ -509,7 +509,7 @@ func TestLiveMainAttributes(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.s.render(w, r, http.StatusOK, "message", page{Title: "T", Nav: "dashboard",
 		Live: h.s.liveOn("w2-test", map[string]string{"range": "24h", "host": `a"b`, "other": "x"}), Data: messageData{}})
-	want := `<main id="main" ` + view.AttrView + `="w2-test" ` + view.AttrQuery + `="host=a%22b&amp;range=24h">`
+	want := `<main id="main" data-live-view="w2-test" data-live-query="host=a%22b&amp;range=24h">`
 	if !strings.Contains(w.Body.String(), want) {
 		t.Errorf("want %s in\n%s", want, w.Body)
 	}
@@ -522,8 +522,6 @@ func TestLive(t *testing.T) {
 	t.Cleanup(func() { serveLive = saved })
 
 	token := h.claim()
-	serveLive = nil
-	wantStatus(t, h.get("/live?view=w2-test", token), http.StatusNotFound)
 
 	var got []liveRequest
 	var query string

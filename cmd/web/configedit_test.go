@@ -71,22 +71,23 @@ func (c *configHarness) readConfig() string {
 	return string(b)
 }
 
-// adopt makes the file the UI's, as a user would from /config.
+// adopt makes the file the UI's, as a user would from /config, and follows the redirect.
 func (c *configHarness) adopt() {
 	c.t.Helper()
 	wantRedirect(c.t, c.post("/config/adopt", url.Values{configHashField: {c.hash()}}), "/config?msg=adopted")
+	c.page()
 }
 
 var configHashInput = regexp.MustCompile(`name="config-hash" value="([0-9a-f]*)"`)
 
-// hash reads the form hash from /config.
+// hash returns the current config-hash for hearthgate.yml.
 func (c *configHarness) hash() string {
 	c.t.Helper()
-	m := configHashInput.FindStringSubmatch(c.page())
-	if m == nil {
-		c.t.Fatalf("no config-hash field:\n%s", c.page())
+	f, err := c.s.configEdit().load()
+	if err != nil {
+		c.t.Fatalf("load config: %v", err)
 	}
-	return m[1]
+	return f.Hash
 }
 
 func (c *configHarness) page() string {
@@ -240,7 +241,7 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	}
 	hash := c.hash()
 
-	wantRedirect(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}, "email": {"me@example.net"}}), "/config?msg=saved")
+	wantRedirect(t, c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"internal"}, "email": {"me@example.net"}}), "/settings?msg=saved")
 	doc := c.readConfig()
 	if !strings.HasPrefix(doc, configHeader) || !strings.Contains(doc, "tls:\n  ca: internal\n  email: me@example.net\n") {
 		t.Errorf("saved:\n%s", doc)
@@ -259,7 +260,7 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	}
 
 	// The form from before the save is stale now.
-	w := c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"letsencrypt"}, "email": {"other@example.net"}})
+	w := c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"letsencrypt"}, "email": {"other@example.net"}})
 	wantStatus(t, w, http.StatusConflict)
 	if !strings.Contains(w.Body.String(), "changed since this page was shown") {
 		t.Errorf("stale save:\n%s", w.Body)
@@ -268,10 +269,10 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 		t.Errorf("a stale save wrote:\n%s", c.readConfig())
 	}
 	// So is a form without a hash.
-	wantStatus(t, c.post("/config/tls", url.Values{"ca": {"letsencrypt"}}), http.StatusConflict)
+	wantStatus(t, c.post("/settings/tls", url.Values{"ca": {"letsencrypt"}}), http.StatusConflict)
 
 	// Problems come back by field, and nothing is written.
-	w = c.post("/config/tls", url.Values{configHashField: {c.hash()}, "ca": {"letsencrypt"}, "email": {"not-an-email"}})
+	w = c.post("/settings/tls", url.Values{configHashField: {c.hash()}, "ca": {"letsencrypt"}, "email": {"not-an-email"}})
 	wantStatus(t, w, http.StatusUnprocessableEntity)
 	if !strings.Contains(w.Body.String(), `tls.email &#34;not-an-email&#34; is not a valid email address`) ||
 		!strings.Contains(w.Body.String(), `value="not-an-email"`) {
@@ -287,11 +288,16 @@ func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 
 	// Never written by the UI: changed outside.
 	body := c.page()
+	hash := c.hash()
 	if !strings.Contains(body, `id="config-outside"`) || !strings.Contains(body, "Adopt this file") || strings.Contains(body, `action="/config/tls"`) {
 		t.Fatalf("before adopting:\n%s", body)
 	}
-	hash := c.hash()
-	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
+	if m := configHashInput.FindStringSubmatch(body); m == nil || m[1] != hash {
+		t.Fatalf("adopt form config-hash = %v, want %s", m, hash)
+	}
+	// POST /config/tls is removed (Certificates lives on /settings via /settings/tls).
+	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusNotFound)
+	wantStatus(t, c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
 	if c.readConfig() != configTestDoc {
 		t.Fatal("saved over a file changed outside")
 	}
@@ -305,9 +311,10 @@ func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 	if !reflect.DeepEqual(parseOK(t, doc), parseOK(t, configTestDoc)) {
 		t.Error("adopting changed a setting")
 	}
-	if body := c.page(); strings.Contains(body, `id="config-outside"`) || !strings.Contains(body, `action="/config/tls"`) {
+	if body := c.page(); strings.Contains(body, `id="config-outside"`) || strings.Contains(body, `action="/config/tls"`) || strings.Contains(body, "Certificates") {
 		t.Errorf("after adopting:\n%s", body)
 	}
+	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {c.hash()}, "ca": {"internal"}}), http.StatusNotFound)
 
 	// Edited by hand again, by an editor that keeps the link (in place).
 	c.writeConfig(doc + "tls:\n  email: hand@example.net\n")
@@ -371,7 +378,7 @@ func TestConfigHostileValuesRenderInert(t *testing.T) {
 
 	c.writeConfig(configTestDoc)
 	c.adopt()
-	w := c.post("/config/tls", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
+	w := c.post("/settings/tls", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
 	wantStatus(t, w, http.StatusUnprocessableEntity)
 	if b := w.Body.String(); strings.Contains(b, evil) || strings.Contains(b, "<svg") {
 		t.Errorf("form errors unescaped:\n%s", b)
