@@ -23,7 +23,7 @@ func applyTestProject(t *testing.T) (*Project, *config.Config) {
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
 	p := &Project{Dir: t.TempDir()}
-	if err := p.WriteConfig([]byte(applyTestConfig)); err != nil {
+	if err := p.writeData(ConfigName, []byte(applyTestConfig), DataFileMode); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Parse([]byte(applyTestConfig))
@@ -35,9 +35,6 @@ func applyTestProject(t *testing.T) (*Project, *config.Config) {
 
 func TestProjectPaths(t *testing.T) {
 	p := &Project{Dir: "work"}
-	if got, want := p.Config(), filepath.Join("work", "hearthgate.yml"); got != want {
-		t.Errorf("Config() = %q, want %q", got, want)
-	}
 	if got, want := p.StatePath(), filepath.Join("work", "state.json"); got != want {
 		t.Errorf("StatePath() = %q, want %q", got, want)
 	}

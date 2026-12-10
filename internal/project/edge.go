@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,15 +25,12 @@ import (
 // KeySource is where a remote.Client finds the SSH key it offers the edge
 // and the host keys it trusts. The web UI passes its own data folder, which holds its key and known_hosts.
 type KeySource struct {
-	// KeyDir holds the private keys (id_ed25519, id_ecdsa, id_rsa); it may
-	// not exist.
+	// KeyDir holds the private key (id_ed25519); it may not exist.
 	KeyDir string
 	// KeyDirName is what to call KeyDir in messages, such as the host's path
 	// to a folder mounted in the container; "" names KeyDir itself.
 	KeyDirName string
-	// KnownHosts is the known_hosts file holding the pinned host keys; ""
-	// means the project's generated/known_hosts. CH1: the agent
-	// socket went with OpenSSH.
+	// KnownHosts is the known_hosts file holding the pinned host keys.
 	KnownHosts string
 }
 
@@ -43,15 +39,11 @@ type KeySource struct {
 // operations below report them as edge log events. Clients for the same
 // edge share one connection (remote's conn.go).
 func (p *Project) Client(cfg *config.Config, keys KeySource, stderr io.Writer) *remote.Client {
-	known := keys.KnownHosts
-	if known == "" {
-		known = filepath.Join(p.Dir, "generated", "known_hosts")
-	}
 	return &remote.Client{
 		Target:     cfg.SSH,
 		Port:       cfg.SSHPort,
 		Dir:        cfg.EdgeDir,
-		KnownHosts: known,
+		KnownHosts: keys.KnownHosts,
 		KeyDir:     keys.KeyDir,
 		KeyDirName: keys.KeyDirName,
 		Stderr:     stderr,

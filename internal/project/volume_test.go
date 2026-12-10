@@ -178,7 +178,7 @@ func TestNothingWrittenOutsideTheVolumes(t *testing.T) {
 	}
 
 	p := &Project{Dir: v.Data}
-	if err := p.WriteConfig([]byte("edge: {}\n")); err != nil {
+	if err := p.writeData(ConfigName, []byte("edge: {}\n"), DataFileMode); err != nil {
 		t.Fatal(err)
 	}
 	st, err := state.New()

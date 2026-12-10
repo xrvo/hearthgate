@@ -31,7 +31,7 @@ func TestProductionTimings(t *testing.T) {
 		{"probe cadence, unset", monitor.Settings{}.Cadence(monitor.SourceProbe), time.Minute},
 		{"edge cadence, stored 15m", monitor.Settings{EdgePollInterval: 15 * time.Minute}.Cadence(monitor.SourceEdge), 15 * time.Minute},
 		{"edge cadence, asked only", monitor.Settings{}.Cadence(monitor.SourceEdge), 15 * time.Minute},
-		{"staleness, 1m probe", monitor.Settings{ProbeInterval: time.Minute}.StaleAfter(monitor.SourceProbe), 3 * time.Minute},
+		{"staleness, 1m probe", monitor.StaleAfter * monitor.Settings{ProbeInterval: time.Minute}.Cadence(monitor.SourceProbe), 3 * time.Minute},
 		{"gateway cadence", monitor.Settings{}.Cadence(monitor.SourceGateway), monitor.GatewayStatusInterval},
 		{"GatewayStatusInterval", monitor.GatewayStatusInterval, 10 * time.Second},
 	} {

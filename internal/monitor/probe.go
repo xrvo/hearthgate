@@ -142,9 +142,6 @@ func checkProbeEndpoint(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// UserAgent is the User-Agent the probe sends.
-func (p *PublicProbe) UserAgent() string { return p.ua }
-
 // Probe waits a random jitter, then checks t.Hostname through the edge. See
 // the Probe interface. The sample's Finding is the hop that took the
 // hostname down when it is down; when it is up, the first hop that warned

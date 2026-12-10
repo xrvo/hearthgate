@@ -42,7 +42,7 @@ func s3TestProject(t *testing.T, yml string) (*Project, *config.Settings) {
 		}
 	}
 	p.Resolve = noLookup(t)
-	if err := p.WriteConfig([]byte(yml)); err != nil {
+	if err := p.writeData(ConfigName, []byte(yml), DataFileMode); err != nil {
 		t.Fatal(err)
 	}
 	s, err := config.ParseSettings([]byte(yml))
@@ -207,7 +207,7 @@ func TestApplyPlanResolvesTheNameAndKeepsIt(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(p.Dir, ResolvedEdgeFile)); err != nil || info.Mode().Perm() != DataFileMode {
 		t.Errorf("vps-ip.json mode: %v", err)
 	}
-	if kept, _ := p.ReadConfig(); string(kept) != yml {
+	if kept, _ := p.readData(ConfigName); string(kept) != yml {
 		t.Errorf("the settings changed:\n%s", kept)
 	}
 }
@@ -264,8 +264,7 @@ func TestCompareRedactsKeysAndTakesTheEdgeBaseline(t *testing.T) {
 	}
 	has[render.EdgeNginxConf] = []byte("old\n")
 	cs, err := p.Compare(plan.Files, has)
-	if err != nil || len(cs) != 1 || cs[0].Path != render.EdgeNginxConf || cs[0].Action != render.ActionEdgeNginxReload ||
-		!cs.Touches(render.EdgePrefix) || cs.Touches(render.HomePrefix) {
+	if err != nil || len(cs) != 1 || cs[0].Path != render.EdgeNginxConf || cs[0].Action != render.ActionEdgeNginxReload {
 		t.Fatalf("an older nginx.conf: %+v, %v", cs, err)
 	}
 	// A wider mode on a home file is a change too.

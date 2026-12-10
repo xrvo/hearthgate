@@ -181,9 +181,9 @@ func TestExplainAuth(t *testing.T) {
 	}
 	wantAll(t, c.explain(problemAuth, ""), "Hearthgate offered:", "id_ed25519 from the hearthgate volume", "id_ed25519.pub in the hearthgate volume", "authorized_keys", `user "ubuntu"`)
 
-	os.WriteFile(filepath.Join(dir, "id_rsa"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nnot a key\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "id_ed25519"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nnot a key\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600)
 	c.auth = c.readLogin().auth
-	wantAll(t, c.explain(problemAuth, ""), "could not read id_rsa: not a private key")
+	wantAll(t, c.explain(problemAuth, ""), "could not read id_ed25519: not a private key")
 }
 
 func TestExplainOtherProblems(t *testing.T) {

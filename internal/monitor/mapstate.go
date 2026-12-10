@@ -302,24 +302,16 @@ func (b *mapBuilder) edgeFresh() bool {
 
 // value is a reading taken at at from a source that runs every cadence.
 func (b *mapBuilder) value(text string, at time.Time, cadence time.Duration) MapValue {
-	return b.valueSince(text, at, at.Add(StaleAfter*cadence))
-}
-
-// valueSince is a value whose age counts from since and goes stale at staleAt.
-func (b *mapBuilder) valueSince(text string, since, staleAt time.Time) MapValue {
-	if since.IsZero() {
+	if at.IsZero() {
 		return MapValue{Text: text}
 	}
-	after := staleAt.Sub(since)
-	if after < 0 {
-		after = 0
-	}
+	after := max(StaleAfter*cadence, 0)
 	return MapValue{
 		Text:       text,
-		Since:      since,
-		Age:        agoText(b.now.Sub(since)),
+		Since:      at,
+		Age:        agoText(b.now.Sub(at)),
 		StaleAfter: after,
-		Stale:      b.now.After(staleAt),
+		Stale:      b.now.After(at.Add(StaleAfter * cadence)),
 	}
 }
 

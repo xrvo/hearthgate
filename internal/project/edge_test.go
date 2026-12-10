@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -201,17 +200,11 @@ func TestEventWriter(t *testing.T) {
 func TestClientKeySources(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{SSH: "me@198.51.100.7", SSHPort: 2222, EdgeDir: "hearthgate"}
-	keys := KeySource{KeyDir: "/data/web", KeyDirName: "web-data"}
+	keys := KeySource{KeyDir: "/data/web", KeyDirName: "web-data", KnownHosts: "/data/known_hosts"}
 	c := (&Project{Dir: dir}).Client(cfg, keys, nil)
-	defer c.Close()
 	if c.Target != cfg.SSH || c.Port != 2222 || c.Dir != "hearthgate" ||
-		c.KnownHosts != filepath.Join(dir, "generated", "known_hosts") ||
+		c.KnownHosts != keys.KnownHosts ||
 		c.KeyDir != keys.KeyDir || c.KeyDirName != keys.KeyDirName || c.Stderr != nil {
 		t.Errorf("client = %+v", c)
-	}
-	// The web UI's known_hosts is in its data folder.
-	keys.KnownHosts = "/data/known_hosts"
-	if c := (&Project{Dir: dir}).Client(cfg, keys, nil); c.KnownHosts != keys.KnownHosts {
-		t.Errorf("known_hosts = %q", c.KnownHosts)
 	}
 }

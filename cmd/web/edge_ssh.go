@@ -499,7 +499,6 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 				return opResult{}, err
 			}
 			c := s.ops.project().Client(cand, s.ops.keys(), io.Discard)
-			defer c.Close()
 			res := sshTest{ID: t.ID, Target: t.Target, Port: t.Port, At: t.At, Done: true, KnownFPs: pinnedFPs(known, host, cand.SSHPort)}
 
 			hk, err := es.steps.capture(ctx, c)

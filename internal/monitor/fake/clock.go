@@ -49,10 +49,6 @@ func (c *Clock) Now() time.Time {
 	return c.now
 }
 
-// After returns a channel that receives the time once the clock has been
-// advanced by d.
-func (c *Clock) After(d time.Duration) <-chan time.Time { return c.NewTimer(d).C() }
-
 // NewTimer returns a timer that fires once the clock has been advanced by d.
 // A d of zero or less fires at once.
 func (c *Clock) NewTimer(d time.Duration) monitor.Timer {
@@ -83,7 +79,7 @@ func (c *Clock) Advance(d time.Duration) {
 	}
 }
 
-// Waiters returns how many timers (including After calls) are waiting.
+// Waiters returns how many timers are waiting.
 func (c *Clock) Waiters() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

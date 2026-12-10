@@ -45,7 +45,7 @@ func TestCheckHostnameDNS(t *testing.T) {
 	}
 
 	a, f = CheckHostnameDNS(ctx, lookup, "198.51.100.7", config.CALetsEncrypt, "b.example.net")
-	if a.AtEdge() || !a.Resolves() || strings.Join(a.Stray, ",") != "198.51.100.99" || f.Status != StatusWarn ||
+	if a.AtEdge() || a.Err != nil || strings.Join(a.Stray, ",") != "198.51.100.99" || f.Status != StatusWarn ||
 		f.Message != "DNS: b.example.net resolves to 198.51.100.99, which is not the edge (198.51.100.7)" || len(f.Hints) != 2 {
 		t.Errorf("elsewhere: %+v, %+v", a, f)
 	}
@@ -64,7 +64,7 @@ func TestCheckHostnameDNS(t *testing.T) {
 
 	for _, host := range []string{"d.example.net", "e.example.net"} {
 		a, f = CheckHostnameDNS(ctx, lookup, "198.51.100.7", config.CALetsEncrypt, host)
-		if a.Resolves() || a.Err == nil || a.Addrs != nil || f.Status != StatusWarn ||
+		if a.Err == nil || a.Addrs != nil || f.Status != StatusWarn ||
 			f.Message != "DNS: "+host+" does not resolve yet; a certificate cannot be issued for it until it does" ||
 			f.Hints[0] != "create a DNS record for "+host+" pointing at 198.51.100.7" {
 			t.Errorf("missing %s: %+v, %+v", host, a, f)

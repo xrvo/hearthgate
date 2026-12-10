@@ -172,17 +172,9 @@ var ErrNginxRefused = errors.New("nginx -t refused the new nginx.conf, so nginx 
 // edgeNginxPath is nginx.conf's path in the edge directory.
 var edgeNginxPath = strings.TrimPrefix(render.EdgeNginxConf, render.EdgePrefix)
 
-// edgeNginxKept is where EdgeSendScript keeps the edge's nginx.conf, in the
+// edgeNginxKept is where edgeSendScript keeps the edge's nginx.conf, in the
 // edge directory, while the new one is tested (CX5).
 const edgeNginxKept = ".nginx.conf.old"
-
-// markRestored is the line EdgeSendScript prints once it has put the kept
-// nginx.conf back after a refused `nginx -t`.
-const markRestored = "hearthgate:restored"
-
-// markAction starts the line SendEdge's script prints before each command
-// of an action (actionMarkerWith), so a failure is told by its command.
-const markAction = "hearthgate:action "
 
 // SendEdge installs or updates the edge: it asks the edge for the checksums
 // of EdgeFilePaths, then, in one session, sends the files of edge (by path
@@ -256,7 +248,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 	log(fmt.Sprintf("Sending %s: %s", plural(len(res.Sent), "file"), strings.Join(res.Sent, ", ")))
 	nginxTestMark := actionMarkerWith(actionPrefix, render.ActionEdgeNginxReload, 0)
 	nginxReloadMark := actionMarkerWith(actionPrefix, render.ActionEdgeNginxReload, 1)
-	var running, marker string // the command running and its markAction line
+	var running, marker string // the command running and its action marker line
 	nginxPassed := false
 	err = c.RunStream(ctx, script, bytes.NewReader(archive), func(line string) {
 		if line == copiedMark {
@@ -305,17 +297,14 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 }
 
 // edgeMarkers returns the copied, restored and action-prefix markers for a
-// send run. When nonce is non-empty (SendEdge; SR6), each marker embeds the
-// per-run 128-bit nonce so untrusted container stdout/stderr cannot spoof it.
+// send run. Each marker embeds the per-run 128-bit nonce so untrusted
+// container stdout/stderr cannot spoof it (SR6).
 func edgeMarkers(nonce string) (copied, restored, actionPrefix string) {
-	if nonce == "" {
-		return remote.MarkCopied, markRestored, markAction
-	}
 	p := "hearthgate:" + nonce + ":"
 	return p + "copied", p + "restored", p + "action "
 }
 
-// actionMarkerWith formats the line EdgeSendScript prints before the i-th
+// actionMarkerWith formats the line edgeSendScript prints before the i-th
 // command of a.
 func actionMarkerWith(prefix string, a render.Action, i int) string {
 	return fmt.Sprintf("%s%d.%d", prefix, int(a), i)
@@ -351,17 +340,13 @@ func edgeSendDir(dir string) (string, error) {
 	return q, nil
 }
 
-// EdgeSendScript is the script SendEdge runs, with the archive of sent on
+// edgeSendScript is the script SendEdge runs, with the archive of sent on
 // its standard input. dir must pass edgeSendDir and each of sent be one of
 // EdgeFilePaths; otherwise no script is made. Each command of actions is
-// announced by its action marker line. When nginx.conf is sent to be tested
-// (ActionEdgeNginxReload), the edge's old one is kept aside first: a refused
-// `nginx -t` puts it back, prints markRestored and fails; a passing one
-// removes it. Every path in the script is a constant.
-func EdgeSendScript(dir string, sent []string, actions []render.Action) (string, error) {
-	return edgeSendScript(dir, sent, actions, "")
-}
-
+// announced by its action marker line carrying nonce. When nginx.conf is sent
+// to be tested (ActionEdgeNginxReload), the edge's old one is kept aside
+// first: a refused `nginx -t` puts it back, prints the restored marker and
+// fails; a passing one removes it. Every path in the script is a constant.
 func edgeSendScript(dir string, sent []string, actions []render.Action, nonce string) (string, error) {
 	qdir, err := edgeSendDir(dir)
 	if err != nil {

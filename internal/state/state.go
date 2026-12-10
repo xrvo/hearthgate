@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 
 	"github.com/xrvo/hearthgate/internal/keys"
 )
@@ -36,18 +35,6 @@ func New() (*State, error) {
 		return nil, err
 	}
 	return &State{Version: 1, HomePrivate: home, EdgePrivate: edge, Preshared: psk}, nil
-}
-
-// Load reads and sanity-checks a state file.
-func Load(path string) (*State, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, NotFound(path)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return Parse(data, path)
 }
 
 // NotFound is the error for a state file that doesn't exist at path.

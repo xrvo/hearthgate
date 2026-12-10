@@ -53,10 +53,16 @@ func (h *addrHarness) round(s TunnelStatus) {
 	h.w.Step(context.Background())
 }
 
+func (w *AddressWatch) knownAddr() netip.Addr {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.known
+}
+
 func TestAddressWatchRemembersWhileUpAndRewritesWhenDown(t *testing.T) {
 	h := newAddrHarness(t)
 	h.round(TunnelUp)
-	if got := h.w.Known(); got.String() != "203.0.113.5" {
+	if got := h.w.knownAddr(); got.String() != "203.0.113.5" {
 		t.Fatalf("Known = %v", got)
 	}
 	// The name moves while the tunnel is still up: remembered, never rewritten.
@@ -67,7 +73,7 @@ func TestAddressWatchRemembersWhileUpAndRewritesWhenDown(t *testing.T) {
 	if len(h.rewrites) != 0 {
 		t.Fatalf("rewritten while up: %v", h.rewrites)
 	}
-	if got := h.w.Known(); got.String() != "198.51.100.7" {
+	if got := h.w.knownAddr(); got.String() != "198.51.100.7" {
 		t.Fatalf("Known after a minute up = %v", got)
 	}
 	// Old files on the edge count as up too.
@@ -78,7 +84,7 @@ func TestAddressWatchRemembersWhileUpAndRewritesWhenDown(t *testing.T) {
 	if len(h.rewrites) != 0 {
 		t.Fatalf("rewritten while up with old files: %v", h.rewrites)
 	}
-	if got := h.w.Known(); got.String() != "192.0.2.9" {
+	if got := h.w.knownAddr(); got.String() != "192.0.2.9" {
 		t.Fatalf("Known with old files = %v", got)
 	}
 	// Down, and the name resolves elsewhere: requires 2 consecutive matching

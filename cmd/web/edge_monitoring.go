@@ -581,7 +581,6 @@ func (s *server) followRead(ctx context.Context, service string) (*edgeLogs, err
 	ctx, cancel := context.WithTimeout(ctx, followRound)
 	defer cancel()
 	c := s.client(cfg)
-	defer c.Close()
 	logs := &edgeLogs{Service: service, At: s.now()}
 	var mu sync.Mutex
 	capture := project.Progress(func(e project.Event) {

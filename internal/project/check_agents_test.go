@@ -176,7 +176,7 @@ func TestAgentCheckerOncePerMinute(t *testing.T) {
 		t.Errorf("ran %d times", len(r.called))
 	}
 	last, ok := a.Last()
-	if res, found := last.Result("node", 45801); !ok || !found || res.Reach != AgentPortClosed || last.Err != "" {
+	if res, found := last.ResultFor("node", 45801, "", t0.Add(time.Minute)); !ok || !found || res.Reach != AgentPortClosed || last.Err != "" {
 		t.Errorf("last = %+v", last)
 	}
 
