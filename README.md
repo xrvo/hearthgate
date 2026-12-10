@@ -175,7 +175,7 @@ Save the rule with your system's firewall persistence. For nftables, save `nft l
 - **No wildcard certificates.** Each hostname gets its own; wildcards through DNS-01 are planned.
 - **IPv4 inside the stacks.** Visitors arriving over IPv6 are served, but home sees the VPS's Docker address in place of theirs; real addresses are planned.
 - **One edge.** A deployment has a single VPS; multiple edges are planned.
-- **A changed VPS address needs one restart** of home's WireGuard.
+- **The VPS address is set once,** in the wizard. A hostname can move to a new VPS through DNS (then one restart of home's WireGuard); an IP address can't, so use a hostname if you might move.
 - **"Applied" means written for Caddy.** Caddy has no admin API here, so a config it refused shows up as failing hostname probes.
 
 Also planned: optional CrowdSec in front of Caddy.
