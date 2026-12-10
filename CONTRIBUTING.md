@@ -82,7 +82,7 @@ The UI has no JavaScript toolchain and no web dependencies: one script, `cmd/web
 
 ## Style
 
-Go code is formatted with `gofmt`. It has two external dependencies, the YAML parser and `golang.org/x/crypto` (for SSH); please don't add another without discussing it first. Generated files start with a "do not edit" comment that says where the real source is.
+Go code is formatted with `gofmt`. It has two external dependencies, the YAML parser and `golang.org/x/crypto` (for SSH); please don't add another without discussing it first. Every rendered file that can hold a comment (all but `caddy.json`) starts with one saying Hearthgate writes it.
 
 ## License
 
