@@ -36,15 +36,12 @@ func TestReadsStayInTheDataDir(t *testing.T) {
 	if _, err := p.LoadState(); err == nil || strings.Contains(err.Error(), "corrupt") {
 		t.Errorf("LoadState read through a link out of the data directory: %v", err)
 	}
-	if _, err := loadStateAt(p.StatePath()); err == nil || strings.Contains(err.Error(), "corrupt") {
-		t.Errorf("loadStateAt read through a link out of the data directory: %v", err)
-	}
 	if err := os.Remove(filepath.Join(p.Dir, "hearthgate.yml")); err != nil {
 		t.Fatal(err)
 	}
 	symlink(t, secret, filepath.Join(p.Dir, "hearthgate.yml"))
-	if data, err := p.ReadConfig(); err == nil {
-		t.Errorf("ReadConfig read through a link out of the data directory: %q", data)
+	if data, err := p.readData(ConfigName); err == nil {
+		t.Errorf("readData read through a link out of the data directory: %q", data)
 	}
 	if p.HasConfig() {
 		t.Error("HasConfig counted a link")

@@ -125,8 +125,8 @@ func TestSettingsStaleness(t *testing.T) {
 		{monitor.SourceGateway, 30 * time.Second},
 		{monitor.SourceEdge, 15 * time.Minute},
 	} {
-		if got := s.StaleAfter(c.src); got != c.want {
-			t.Errorf("StaleAfter(%s) = %s; want %s", c.src, got, c.want)
+		if got := monitor.StaleAfter * s.Cadence(c.src); got != c.want {
+			t.Errorf("StaleAfter * Cadence(%s) = %s; want %s", c.src, got, c.want)
 		}
 		if s.Stale(c.src, now.Add(-c.want), now) || !s.Stale(c.src, now.Add(-c.want-time.Second), now) {
 			t.Errorf("%s: the edge of staleness is not at %s", c.src, c.want)
@@ -136,8 +136,9 @@ func TestSettingsStaleness(t *testing.T) {
 		}
 	}
 	s.ProbeInterval, s.EdgePollInterval = 30*time.Second, 0
-	if s.StaleAfter(monitor.SourceProbe) != 90*time.Second || s.StaleAfter(monitor.SourceEdge) != 45*time.Minute {
-		t.Errorf("staleness doesn't follow the settings: %s, %s", s.StaleAfter(monitor.SourceProbe), s.StaleAfter(monitor.SourceEdge))
+	if s.Stale(monitor.SourceProbe, now.Add(-90*time.Second), now) || !s.Stale(monitor.SourceProbe, now.Add(-91*time.Second), now) ||
+		s.Stale(monitor.SourceEdge, now.Add(-45*time.Minute), now) || !s.Stale(monitor.SourceEdge, now.Add(-45*time.Minute-time.Second), now) {
+		t.Errorf("staleness doesn't follow the settings: probe cadence %s, edge cadence %s", s.Cadence(monitor.SourceProbe), s.Cadence(monitor.SourceEdge))
 	}
 	if !s.Stale("nonsense", now, now) {
 		t.Error("an unknown source is not stale")

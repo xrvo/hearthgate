@@ -88,14 +88,6 @@ func NewAddressWatch(o AddressWatchOptions) *AddressWatch {
 	return &AddressWatch{o: o}
 }
 
-// Known is the address remembered while the tunnel was up; invalid before
-// the first.
-func (w *AddressWatch) Known() netip.Addr {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.known
-}
-
 // Change is the change seen since the tunnel was last up, if any.
 func (w *AddressWatch) Change() (AddressChange, bool) {
 	w.mu.Lock()

@@ -42,17 +42,6 @@ type Change struct {
 // order.
 type Changes []Change
 
-// Touches reports whether any change is to a path that starts with prefix,
-// such as render.EdgePrefix.
-func (cs Changes) Touches(prefix string) bool {
-	for _, c := range cs {
-		if strings.HasPrefix(c.Path, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // beforeWrite is a test hook: writeHome calls it with each key before
 // writing it, and stops with its error.
 var beforeWrite func(path string) error

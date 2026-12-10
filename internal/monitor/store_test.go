@@ -517,37 +517,6 @@ func gz(t *testing.T, s string) []byte {
 	return b.Bytes()
 }
 
-// TestStoreLoadsSnapshotWithTrafficFields checks that a snapshot written
-// before traffic stats were removed still loads, and that saving drops the
-// request counts it held.
-func TestStoreLoadsSnapshotWithTrafficFields(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, monitor.SnapshotName)
-	old := `{"version":1,` +
-		`"traffic":{"":{"min":{"k":[29400000],"v":[{"r":[0,5,0,0,0],"h":[]}]},"hour":{}}},` +
-		`"coverage":{"min":{"k":[29400000],"v":[{"n":1}]},"hour":{}},"read_to":"2026-11-20T12:00:00Z",` +
-		`"events":[{"at":"2026-11-20T11:00:00Z","kind":"tunnel.up"}]}`
-	if err := os.WriteFile(path, gz(t, old), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, _ := newStore(t, dir, fake.NewClock(t0))
-	if err := s.LoadError(); err != nil {
-		t.Fatalf("an older snapshot was discarded: %v", err)
-	}
-	if ev := s.Events(time.Time{}, t0); len(ev) != 1 {
-		t.Fatalf("events %+v; want the one saved", ev)
-	}
-	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelDown}) // something to save
-	if err := s.Save(); err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{`"traffic"`, `"coverage"`, `"read_to"`} {
-		if bytes.Contains(readGzip(t, path), []byte(k)) {
-			t.Errorf("the saved snapshot still holds %s", k)
-		}
-	}
-}
-
 // TestStoreCorruptSnapshot checks that a snapshot that is damaged, forged
 // or inconsistent starts an empty history, says why, and is moved aside;
 // and that the store then works.

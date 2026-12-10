@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
@@ -227,8 +226,8 @@ func TestSendEdgeEachCombination(t *testing.T) {
 
 // One script in full: wg0.conf and nginx.conf changed.
 func TestEdgeSendScript(t *testing.T) {
-	got, err := EdgeSendScript("/srv/hg-edge", []string{"wireguard/wg0.conf", "nginx/nginx.conf"},
-		[]render.Action{render.ActionEdgeRestartWireGuard, render.ActionEdgeNginxReload})
+	got, err := edgeSendScript("/srv/hg-edge", []string{"wireguard/wg0.conf", "nginx/nginx.conf"},
+		[]render.Action{render.ActionEdgeRestartWireGuard, render.ActionEdgeNginxReload}, "testnonce")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,22 +250,22 @@ if [ -f nginx/nginx.conf ]; then cp -p nginx/nginx.conf .nginx.conf.old; fi
 chmod 0644 .incoming/nginx/nginx.conf
 mv -f .incoming/nginx/nginx.conf nginx/nginx.conf
 rm -rf .incoming
-echo hearthgate:copied
-echo hearthgate:action 3.0
+echo hearthgate:testnonce:copied
+echo hearthgate:testnonce:action 3.0
 docker compose restart wireguard
-echo hearthgate:action 4.0
+echo hearthgate:testnonce:action 4.0
 if ! docker compose exec -T nginx nginx -t; then
-  if [ -f .nginx.conf.old ]; then mv -f .nginx.conf.old nginx/nginx.conf; echo hearthgate:restored; fi
+  if [ -f .nginx.conf.old ]; then mv -f .nginx.conf.old nginx/nginx.conf; echo hearthgate:testnonce:restored; fi
   exit 1
 fi
 rm -f .nginx.conf.old
-echo hearthgate:action 4.1
+echo hearthgate:testnonce:action 4.1
 docker compose exec -T nginx nginx -s reload
 `
 	if got != want {
 		t.Errorf("script:\n%s", got)
 	}
-	if _, err := EdgeSendScript("hearthgate", []string{"../x"}, nil); err == nil {
+	if _, err := edgeSendScript("hearthgate", []string{"../x"}, nil, "testnonce"); err == nil {
 		t.Error("a path outside the edge file list was put in a script")
 	}
 	if _, err := EdgeArchive(sendFiles(), []string{"compose.yml", "../../etc/passwd"}, testTime); err == nil {
@@ -367,8 +366,8 @@ func TestSendEdgeFailures(t *testing.T) {
 	// SR6: static (un-nonced) markers from untrusted container output cannot
 	// spoof Copied or Restored.
 	f.stream = func(on func(string)) error {
-		on(remote.MarkCopied)
-		on(markRestored)
+		on("hearthgate:copied")
+		on("hearthgate:restored")
 		return errors.New("exit status 1")
 	}
 	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
@@ -407,7 +406,7 @@ func TestSendEdgeRefusesABadDir(t *testing.T) {
 		if _, err := SendEdge(context.Background(), f, cfg, sendFiles(), "push", nil); err == nil || len(f.calls) != 0 {
 			t.Errorf("dir %q: err %v, calls %q", dir, err, f.calls)
 		}
-		if _, err := EdgeSendScript(dir, []string{"compose.yml"}, nil); err == nil {
+		if _, err := edgeSendScript(dir, []string{"compose.yml"}, nil, "testnonce"); err == nil {
 			t.Errorf("dir %q made a script", dir)
 		}
 	}
@@ -438,7 +437,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 	}
 	files := sendFiles()
 	run := func(sent []string, actions []render.Action) error {
-		script, err := EdgeSendScript("edge", sent, actions)
+		script, err := edgeSendScript("edge", sent, actions, "testnonce")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -494,10 +493,11 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := []string{"nginx/nginx.conf"}
+	_, restoredMark, _ := edgeMarkers("testnonce")
 	err := run(sent, EdgeSendActions(sent, false))
 	if err == nil {
 		t.Error("a failing nginx -t passed")
-	} else if !strings.Contains(err.Error(), markRestored) {
+	} else if !strings.Contains(err.Error(), restoredMark) {
 		t.Errorf("no restored line: %v", err)
 	}
 	got, _ := os.ReadFile(log)
@@ -536,7 +536,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(other, filepath.Join(home, "edge-link")); err == nil {
-		script, err := EdgeSendScript("edge-link", sent, EdgeSendActions(sent, false))
+		script, err := edgeSendScript("edge-link", sent, EdgeSendActions(sent, false), "testnonce")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -233,7 +233,7 @@ func (e *edgeHarness) bundleHash() string {
 
 func (e *edgeHarness) savedState() *state.State {
 	e.t.Helper()
-	st, err := state.Load(filepath.Join(e.dir, "state.json"))
+	st, err := e.s.ops.project().LoadState()
 	if err != nil {
 		e.t.Fatal(err)
 	}

@@ -178,7 +178,6 @@ func TestSystemClock(t *testing.T) {
 	if tm.Stop() {
 		t.Error("Stop of a fired timer reported true")
 	}
-	<-SystemClock.After(time.Millisecond)
 	if SystemClock.Now().IsZero() {
 		t.Error("Now is zero")
 	}

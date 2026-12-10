@@ -69,10 +69,7 @@ func Stale(at, now time.Time, cadence time.Duration) bool {
 // Implementations are safe for concurrent use.
 type Clock interface {
 	Now() time.Time
-	// After is time.After on this clock.
-	After(d time.Duration) <-chan time.Time
-	// NewTimer is time.NewTimer on this clock. Prefer it to After in loops
-	// that can stop early, so a fake clock doesn't count abandoned waiters.
+	// NewTimer is time.NewTimer on this clock.
 	NewTimer(d time.Duration) Timer
 }
 
@@ -90,9 +87,8 @@ var SystemClock Clock = systemClock{}
 
 type systemClock struct{}
 
-func (systemClock) Now() time.Time                         { return time.Now() }
-func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
-func (systemClock) NewTimer(d time.Duration) Timer         { return systemTimer{time.NewTimer(d)} }
+func (systemClock) Now() time.Time                 { return time.Now() }
+func (systemClock) NewTimer(d time.Duration) Timer { return systemTimer{time.NewTimer(d)} }
 
 type systemTimer struct{ t *time.Timer }
 

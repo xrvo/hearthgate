@@ -46,12 +46,7 @@ type snapshot struct {
 	Probes  map[string]*tier[probeSlot] `json:"probes,omitempty"`
 	Gateway tier[gatewaySlot]           `json:"gateway"`
 	Edge    tier[edgeSlot]              `json:"edge"`
-	// Legacy request-count fields accepted so older history snapshots still
-	// load; never read and never written.
-	OldTraffic  json.RawMessage `json:"traffic,omitempty"`
-	OldCoverage json.RawMessage `json:"coverage,omitempty"`
-	OldReadTo   json.RawMessage `json:"read_to,omitempty"`
-	Events      []Event         `json:"events,omitempty"`
+	Events  []Event                     `json:"events,omitempty"`
 }
 
 func (s *HistoryStore) snapshotPath() string { return filepath.Join(s.dir, SnapshotName) }

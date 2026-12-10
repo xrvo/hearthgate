@@ -71,9 +71,6 @@ type DNSAnswer struct {
 	Err error
 }
 
-// Resolves reports whether the hostname has at least one address.
-func (a DNSAnswer) Resolves() bool { return a.Err == nil }
-
 // AtEdge reports whether every address of the hostname is the edge's.
 func (a DNSAnswer) AtEdge() bool { return a.Err == nil && len(a.Edge) > 0 && len(a.Stray) == 0 }
 

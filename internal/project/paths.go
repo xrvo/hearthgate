@@ -44,10 +44,6 @@ const (
 	DataFileMode fs.FileMode = 0o600
 )
 
-// Config returns the path of hearthgate.yml as messages name it:
-// Dir/hearthgate.yml.
-func (p *Project) Config() string { return filepath.Join(p.Dir, ConfigName) }
-
 // openData opens the data directory, Dir, as an os.Root, so no name or link
 // leads a read or a write out of it. With create, a missing Dir is made
 // (0700; in the container the image owns it).
@@ -89,19 +85,10 @@ func (p *Project) writeData(name string, data []byte, mode fs.FileMode) error {
 	return WriteAtomic(root, name, data, mode)
 }
 
-// ReadConfig reads Dir/hearthgate.yml, confined to Dir.
-func (p *Project) ReadConfig() ([]byte, error) { return p.readData(ConfigName) }
-
 // HasConfig reports whether there is a hearthgate.yml to read.
 func (p *Project) HasConfig() bool {
 	_, err := p.readData(ConfigName)
 	return err == nil
-}
-
-// WriteConfig stores a new Dir/hearthgate.yml, atomically at DataFileMode.
-// It does not check content: write only a document the parser accepts.
-func (p *Project) WriteConfig(content []byte) error {
-	return p.writeData(ConfigName, content, DataFileMode)
 }
 
 // StatePath returns the path of the saved keys, Dir/state.json, as messages
@@ -156,25 +143,4 @@ func (p *Project) preflightState() error {
 	}
 	f.Close()
 	return root.Remove(probe)
-}
-
-// loadStateAt is LoadState for a state file named by its path, confined to
-// its directory.
-func loadStateAt(path string) (*state.State, error) {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, state.NotFound(path)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	data, err := root.ReadFile(filepath.Base(path))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, state.NotFound(path)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return state.Parse(data, path)
 }

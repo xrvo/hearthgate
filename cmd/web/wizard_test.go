@@ -22,7 +22,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
-	"github.com/xrvo/hearthgate/internal/state"
 )
 
 // Ticket P2: the setup wizard.
@@ -495,7 +494,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if strings.Contains(strings.Join(run.Result.Next, " "), ".env") || strings.Contains(run.Result.Text, ".env") {
 		t.Errorf("advice about .env after generating: %+v", run.Result)
 	}
-	if st, err := state.Load(filepath.Join(w.s.dir, "state.json")); err != nil || st == nil {
+	if st, err := w.s.ops.project().LoadState(); err != nil || st == nil {
 		t.Errorf("state: %v", err)
 	}
 	// The sampler is asked to look.

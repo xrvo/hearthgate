@@ -36,6 +36,7 @@ func (p *PublicProbe) SetTestHooks(h ProbeHooks) {
 	}
 }
 
-// StepTimeout and Jitter return what p bounds each step by and waits at most.
+// StepTimeout, Jitter and UserAgent return p's settings for probe_test.
 func (p *PublicProbe) StepTimeout() time.Duration { return p.timeout }
 func (p *PublicProbe) Jitter() time.Duration      { return p.jitter }
+func (p *PublicProbe) UserAgent() string          { return p.ua }

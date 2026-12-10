@@ -52,9 +52,9 @@ const (
 	maxKeyFile    = 64 << 10
 )
 
-// keyNames are the private keys looked for in KeyDir, in the order they are
-// offered. The web UI's KeyDir holds only id_ed25519, its own.
-var keyNames = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
+// keyNames is the private key looked for in KeyDir (the web UI generates
+// id_ed25519 only).
+var keyNames = []string{"id_ed25519"}
 
 // identity is a private key found in KeyDir.
 type identity struct {
@@ -66,7 +66,7 @@ type identity struct {
 // refused sign-in.
 type authState struct {
 	keys       []identity
-	unreadable []string // "id_rsa: permission denied"
+	unreadable []string // "id_ed25519: permission denied"
 	dirMissing bool
 	dirEmpty   bool
 }

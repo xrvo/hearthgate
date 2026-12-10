@@ -243,7 +243,7 @@ func (s *server) kickEdgePoll() {
 }
 
 // sshSpec wraps an operation that needs SSH: it reads the config, builds the
-// client and closes it, and kicks the edge poll afterwards.
+// client, and kicks the edge poll afterwards.
 func (s *server) sshSpec(spec opSpec, run func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error)) opSpec {
 	spec.Run = func(ctx context.Context, p project.Progress) (opResult, error) {
 		cfg, err := s.sshConfig()
@@ -251,7 +251,6 @@ func (s *server) sshSpec(spec opSpec, run func(ctx context.Context, cfg *config.
 			return opResult{Link: "/edge"}, err
 		}
 		c := s.client(cfg)
-		defer c.Close()
 		defer s.kickEdgePoll()
 		return run(ctx, cfg, c, p)
 	}
@@ -386,7 +385,6 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 	}
 	s := o.s
 	c := s.client(pd.cfg)
-	defer c.Close()
 	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), stepEdge, p)
 	if err != nil {
 		return false, err
@@ -585,7 +583,6 @@ func (s *server) checksSpec() opSpec {
 				}
 			} else {
 				c := s.client(cfg)
-				defer c.Close()
 				defer s.kickEdgePoll()
 				if st := s.inspectEdge(ctx, cfg, c, p); st != nil && st.Running["wireguard"] {
 					p.Emit(project.Event{Kind: project.EventStep, Step: "home-firewall", Title: "Home firewall, probed from the edge"})

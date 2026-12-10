@@ -244,11 +244,6 @@ func (s Settings) Cadence(src Source) time.Duration {
 	return 0
 }
 
-// StaleAfter is the age past which a value from src is stale under s:
-// StaleAfter cadences. Pages put it in data-stale-after so app.js greys the
-// value by itself.
-func (s Settings) StaleAfter(src Source) time.Duration { return StaleAfter * s.Cadence(src) }
-
 // Stale reports whether a value src took at at is stale at now under s
 // (always, for a zero at or an unknown src).
 func (s Settings) Stale(src Source, at, now time.Time) bool {

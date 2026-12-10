@@ -29,8 +29,8 @@ const maxClassifyOutput = 64 << 10
 
 // Client runs commands on the edge server. It describes the login; the
 // connection itself is shared by every Client for the same user, host and
-// port (conn.go), and Close leaves it open. Host keys are always verified
-// strictly against KnownHosts (SR1: no accept-new mode).
+// port (conn.go). Host keys are always verified strictly against KnownHosts
+// (SR1: no accept-new mode).
 type Client struct {
 	Target     string // user@host, already validated by the config package
 	Port       int
@@ -51,10 +51,6 @@ type Client struct {
 // ErrTooMuchOutput is returned when a command printed more than
 // Client.MaxOutput bytes.
 var ErrTooMuchOutput = errors.New("the edge sent more output than expected")
-
-// Close does nothing: the connection is shared, and ends by itself after
-// IdleTimeout without a command. Disconnect ends it now.
-func (c *Client) Close() {}
 
 // The edge directory's grammar (formats.md, ssh.dir): it reaches the remote
 // shell, so it is checked here too, and quoted all the same.
@@ -290,10 +286,6 @@ func (c *Client) user() string {
 	user, _, _ := strings.Cut(c.Target, "@")
 	return user
 }
-
-// MarkCopied is the line the send script prints once the files are in
-// place on the edge, before it runs the actions (project.SendEdge).
-const MarkCopied = "hearthgate:copied"
 
 // Compose runs `docker compose <args>` in the edge directory. Arguments must
 // be trusted: they are passed to the remote shell as written.

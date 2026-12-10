@@ -37,17 +37,17 @@ func TestClockMovesOnlyWhenAdvanced(t *testing.T) {
 	if !clk.Now().Equal(t0) {
 		t.Fatalf("Now = %v, want %v", clk.Now(), t0)
 	}
-	a := clk.After(10 * time.Second)
+	a := clk.NewTimer(10 * time.Second)
 	b := clk.NewTimer(5 * time.Second)
 	if clk.Waiters() != 2 {
 		t.Fatalf("Waiters = %d, want 2", clk.Waiters())
 	}
 	clk.Advance(4 * time.Second)
 	select {
-	case <-a:
-		t.Fatal("After fired early")
+	case <-a.C():
+		t.Fatal("10s timer fired early")
 	case <-b.C():
-		t.Fatal("timer fired early")
+		t.Fatal("5s timer fired early")
 	default:
 	}
 	clk.Advance(time.Second)
@@ -55,8 +55,8 @@ func TestClockMovesOnlyWhenAdvanced(t *testing.T) {
 		t.Fatalf("timer sent %v", got)
 	}
 	clk.Advance(time.Hour)
-	if got := <-a; !got.Equal(t0.Add(10 * time.Second)) {
-		t.Fatalf("After sent %v", got)
+	if got := <-a.C(); !got.Equal(t0.Add(10 * time.Second)) {
+		t.Fatalf("timer sent %v", got)
 	}
 	if clk.Waiters() != 0 {
 		t.Fatalf("Waiters = %d after firing", clk.Waiters())
@@ -101,10 +101,13 @@ func TestClockBlockUntilDrivesALoop(t *testing.T) {
 	c := ctx(t)
 	ticks := make(chan time.Time)
 	go func() {
+		tm := clk.NewTimer(time.Minute)
+		defer tm.Stop()
 		for {
 			select {
-			case now := <-clk.After(time.Minute):
+			case now := <-tm.C():
 				ticks <- now
+				tm.Reset(time.Minute)
 			case <-c.Done():
 				return
 			}
@@ -147,8 +150,8 @@ func TestProbe(t *testing.T) {
 
 func TestGatewayStatus(t *testing.T) {
 	var g fake.GatewayStatus
-	if _, err := g.Read(ctx(t)); !errors.Is(err, fake.ErrNotSet) {
-		t.Fatalf("Read before Set: %v", err)
+	if _, err := g.Read(ctx(t)); err == nil {
+		t.Fatal("Read before Set returned nil")
 	}
 	g.Set(monitor.GatewaySample{Status: monitor.TunnelUp, Agents: []monitor.AgentPort{{Status: monitor.AgentUp}}}, nil)
 	s, err := g.Read(ctx(t))

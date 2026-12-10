@@ -97,13 +97,6 @@ func NewHistoryStore(o StoreOptions) *HistoryStore {
 	return s
 }
 
-// LoadError is why the snapshot was discarded at start, or nil.
-func (s *HistoryStore) LoadError() error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.loadErr
-}
-
 // SetHistoryDays changes how long hourly slots and events are kept (Settings
 // → Monitoring) and drops what is now older.
 func (s *HistoryStore) SetHistoryDays(days int) {

@@ -303,17 +303,6 @@ func (c AgentCheck) FreshAt(now time.Time) bool {
 	return d >= -AgentCheckMaxAge && d <= AgentCheckMaxAge
 }
 
-// Result returns the result for the agent called name on port, if the
-// check covered it.
-func (c AgentCheck) Result(name string, port int) (AgentCheckResult, bool) {
-	for _, r := range c.Results {
-		if r.Name == name && r.Port == port {
-			return r, true
-		}
-	}
-	return AgentCheckResult{}, false
-}
-
 // ResultFor returns the result for name/port matching target ("container:port"
 // or "host:port") if c is still fresh at now (SR6).
 func (c AgentCheck) ResultFor(name string, port int, target string, now time.Time) (AgentCheckResult, bool) {

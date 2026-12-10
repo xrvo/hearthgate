@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
-	"github.com/xrvo/hearthgate/internal/state"
 )
 
 // Ticket P2: the install step, over SSH and by hand, and the watch for the
@@ -251,7 +249,7 @@ func TestWizardManualPath(t *testing.T) {
 		}
 	}
 	// The edge's keys never reach the page.
-	st, err := state.Load(filepath.Join(w.s.dir, "state.json"))
+	st, err := w.s.ops.project().LoadState()
 	if err != nil {
 		t.Fatal(err)
 	}
