@@ -10,11 +10,12 @@ import (
 // ProbeHooks are the parts of a PublicProbe that are fixed in production.
 // Zero fields leave the probe's own.
 type ProbeHooks struct {
-	Timeout time.Duration
-	Rand    func(n int64) int64
-	Roots   *x509.CertPool
-	OnStep  func(step string)
-	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+	Timeout   time.Duration
+	Rand      func(n int64) int64
+	Roots     *x509.CertPool
+	OnStep    func(step string)
+	Dial      func(ctx context.Context, network, addr string) (net.Conn, error)
+	HTTPSPort int
 }
 
 // SetTestHooks changes p's fixed parts, before its first Probe.
@@ -33,6 +34,9 @@ func (p *PublicProbe) SetTestHooks(h ProbeHooks) {
 	}
 	if h.OnStep != nil {
 		p.onStep = h.OnStep
+	}
+	if h.HTTPSPort != 0 {
+		p.httpsPort = h.HTTPSPort
 	}
 }
 

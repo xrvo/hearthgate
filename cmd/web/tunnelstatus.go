@@ -166,8 +166,8 @@ func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 func (s *server) tunnelView(csrf string) *tunnelView {
 	rd := s.reader()
 	in := tunnelInput{SSH: s.edgeSSH(), WGPort: config.DefaultWireGuardPort}
-	if cfg, err := readConfig(s.dir); err == nil && cfg.WireGuardPort != 0 {
-		in.WGPort = cfg.WireGuardPort
+	if cfg, err := readConfig(s.dir); err == nil && cfg.Edge.WireGuardPort != 0 {
+		in.WGPort = cfg.Edge.WireGuardPort
 	}
 	now := s.now()
 	if g, ok := rd.LatestGateway(); ok && !monitor.Stale(g.At, now, monitor.GatewayStatusInterval) {
@@ -221,11 +221,7 @@ func (s *server) vpsName() (string, error) {
 }
 
 func (s *server) savedSettings() (*config.Settings, error) {
-	cfg, err := s.ops.pending.Config()
-	if err != nil {
-		return nil, err
-	}
-	return settingsOf(cfg)
+	return s.ops.pending.Config()
 }
 
 // loadResolvedEdge reads vps-ip.json: the IP home's wg0.conf was last
@@ -285,11 +281,7 @@ func (s *server) rewriteAddress(ctx context.Context, from, to netip.Addr) error 
 		if g, ok := s.reader().LatestGateway(); ok && g.TunnelUp() {
 			return false, errors.New("the tunnel is up again: nothing was rewritten")
 		}
-		cfg, err := s.ops.pending.Config()
-		if err != nil {
-			return false, err
-		}
-		settings, err := settingsOf(cfg)
+		settings, err := s.ops.pending.Config()
 		if err != nil {
 			return false, err
 		}
@@ -331,7 +323,7 @@ func (s *server) rewriteAddress(ctx context.Context, from, to netip.Addr) error 
 		if _, err := after.ApplyPlan(plan, nil, false, nil); err != nil {
 			return false, err
 		}
-		return cfg.SSH != "", nil
+		return settings.Edge.SSH != nil, nil
 	}()
 	if err != nil {
 		return err

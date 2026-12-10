@@ -60,7 +60,7 @@ func TestEdgeStateScript(t *testing.T) {
 	}
 }
 
-// CH3: no value reaches the poll's shell line unchecked. A hostile edge.dir
+// CH3: no value reaches the poll's shell line unchecked. A hostile edge.ssh.dir
 // or bundle path makes no script, and the fake edge runs nothing.
 func TestEdgeStateScriptRefusesHostile(t *testing.T) {
 	for _, dir := range []string{"", "a b", "x;reboot", "$(id)", "`id`", "a\"b", "a'b", "-rf", "../etc", "a/../b", "a\nb", strings.Repeat("a", 129)} {
@@ -68,7 +68,7 @@ func TestEdgeStateScriptRefusesHostile(t *testing.T) {
 			t.Errorf("dir %q made a script:\n%s", dir, s)
 		}
 		f := &fakeEdge{}
-		cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: dir}
+		cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me", Dir: dir}}}
 		if _, err := PollEdge(context.Background(), f, cfg, nil); err == nil || len(f.scripts) != 0 {
 			t.Errorf("PollEdge with dir %q: %v, ran %q", dir, err, f.scripts)
 		}
@@ -78,7 +78,7 @@ func TestEdgeStateScriptRefusesHostile(t *testing.T) {
 			t.Errorf("path %q made a script:\n%s", p, s)
 		}
 		f := &fakeEdge{}
-		cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: "hearthgate-edge"}
+		cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me", Dir: "hearthgate-edge"}}}
 		if _, err := QueryEdge(context.Background(), f, cfg, []string{p}); err == nil || len(f.scripts) != 0 {
 			t.Errorf("QueryEdge with path %q: %v, ran %q", p, err, f.scripts)
 		}
@@ -117,7 +117,7 @@ func (f *fakeEdge) Compose(context.Context, string) ([]byte, error) {
 }
 
 func TestQueryEdge(t *testing.T) {
-	cfg := &config.Config{SSH: "me@198.51.100.7", EdgeDir: "hearthgate"}
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me", Dir: "hearthgate"}}}
 	f := &fakeEdge{out: "::files\n::running\nnginx\nproxy\n"}
 	st, err := QueryEdge(context.Background(), f, cfg, []string{"compose.yml"})
 	if err != nil || !st.Installed || !st.Running["nginx"] || st.Running["proxy"] {
@@ -129,7 +129,7 @@ func TestQueryEdge(t *testing.T) {
 
 	// Without edge.ssh nothing runs.
 	f = &fakeEdge{}
-	if _, err := QueryEdge(context.Background(), f, &config.Config{EdgeDir: "hearthgate"}, nil); err == nil || len(f.scripts) != 0 {
+	if _, err := QueryEdge(context.Background(), f, &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7"}}, nil); err == nil || len(f.scripts) != 0 {
 		t.Errorf("QueryEdge without edge.ssh: %v, ran %q", err, f.scripts)
 	}
 }
@@ -153,14 +153,14 @@ func TestValidateLogs(t *testing.T) {
 			t.Errorf("ValidateLogs(%q, %d) accepted", bad.service, bad.tail)
 		}
 	}
-	err := EdgeLogs(context.Background(), nil, &config.Config{SSH: "me@198.51.100.7"}, "x; reboot", 5, false, nil)
+	err := EdgeLogs(context.Background(), nil, &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me"}}}, "x; reboot", 5, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "unknown service") {
 		t.Errorf("EdgeLogs with a bad service = %v", err)
 	}
 }
 
 func TestEdgeOperationsNeedSSH(t *testing.T) {
-	cfg := &config.Config{EdgeDir: "hearthgate"}
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7"}}
 	var events []Event
 	p := Progress(func(e Event) { events = append(events, e) })
 	ctx := context.Background()
@@ -199,10 +199,10 @@ func TestEventWriter(t *testing.T) {
 
 func TestClientKeySources(t *testing.T) {
 	dir := t.TempDir()
-	cfg := &config.Config{SSH: "me@198.51.100.7", SSHPort: 2222, EdgeDir: "hearthgate"}
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7", SSH: &config.SSHSettings{User: "me", Port: 2222, Dir: "hearthgate"}}}
 	keys := KeySource{KeyDir: "/data/web", KeyDirName: "web-data", KnownHosts: "/data/known_hosts"}
 	c := (&Project{Dir: dir}).Client(cfg, keys, nil)
-	if c.Target != cfg.SSH || c.Port != 2222 || c.Dir != "hearthgate" ||
+	if c.Target != cfg.SSHTarget() || c.Port != 2222 || c.Dir != "hearthgate" ||
 		c.KnownHosts != keys.KnownHosts ||
 		c.KeyDir != keys.KeyDir || c.KeyDirName != keys.KeyDirName || c.Stderr != nil {
 		t.Errorf("client = %+v", c)

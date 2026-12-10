@@ -142,12 +142,12 @@ func TestEdgePollScript(t *testing.T) {
 	}
 
 	f := &fakeEdge{out: edgePollOutput}
-	st, err := PollEdge(context.Background(), f, &config.Config{SSH: "me@h", EdgeDir: "hearthgate"}, paths)
+	st, err := PollEdge(context.Background(), f, &config.Settings{Edge: config.EdgeSettings{Address: "h", SSH: &config.SSHSettings{User: "me", Dir: "hearthgate"}}}, paths)
 	if err != nil || !st.HasDisk || len(f.scripts) != 1 || f.scripts[0] != s {
 		t.Errorf("PollEdge = %+v, %v, ran %q", st, err, f.scripts)
 	}
 	f = &fakeEdge{}
-	if _, err := PollEdge(context.Background(), f, &config.Config{EdgeDir: "hearthgate"}, nil); err == nil || len(f.scripts) != 0 {
+	if _, err := PollEdge(context.Background(), f, &config.Settings{Edge: config.EdgeSettings{Address: "h"}}, nil); err == nil || len(f.scripts) != 0 {
 		t.Errorf("PollEdge without edge.ssh: %v, ran %q", err, f.scripts)
 	}
 }

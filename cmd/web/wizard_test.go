@@ -67,20 +67,22 @@ func newWizHarness(t *testing.T) *wizHarness {
 	}
 	wz.kickEvery = 5 * time.Millisecond
 	h.s.edge().steps = edgeSteps{
-		compose: func(context.Context, *remote.Client, *config.Config, project.Progress, string) error { return nil },
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		compose: func(context.Context, *remote.Client, *config.Settings, project.Progress, string) error { return nil },
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 			w.call("push " + c.Target)
 			return &project.EdgeSend{Install: true, Sent: files.Paths(), Actions: []render.Action{render.ActionEdgeUp}, Copied: true}, nil
 		},
-		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
+		waitTunnel: func(context.Context, *remote.Client, *config.Settings, time.Duration, project.Progress) error {
 			w.call("wait-tunnel")
 			return nil
 		},
-		logs: func(context.Context, *remote.Client, *config.Config, string, int, project.Progress) error { return nil },
-		query: func(context.Context, *remote.Client, *config.Config, []string) (*project.EdgeState, error) {
+		logs: func(context.Context, *remote.Client, *config.Settings, string, int, project.Progress) error {
+			return nil
+		},
+		query: func(context.Context, *remote.Client, *config.Settings, []string) (*project.EdgeState, error) {
 			return nil, errors.New("unused")
 		},
-		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Settings, on func(project.Finding)) []project.Finding {
 			w.call("preflight " + c.Target)
 			var fs []project.Finding
 			if w.preflight != nil {
@@ -91,7 +93,7 @@ func newWizHarness(t *testing.T) *wizHarness {
 			}
 			return fs
 		},
-		probeHome: func(context.Context, *remote.Client, *config.Config, func(project.Finding)) []project.Finding {
+		probeHome: func(context.Context, *remote.Client, *config.Settings, func(project.Finding)) []project.Finding {
 			return nil
 		},
 		capture: func(ctx context.Context, c *remote.Client) (*remote.HostKey, error) {
@@ -101,7 +103,7 @@ func newWizHarness(t *testing.T) *wizHarness {
 			}
 			return fakeCapture(c, w.hostKey)
 		},
-		public: func(context.Context, *config.Config, project.Progress) { w.call("public") },
+		public: func(context.Context, *config.Settings, project.Progress) { w.call("public") },
 	}
 	w.token = h.claim()
 	w.csrfToken = h.csrf(w.token)
@@ -282,7 +284,7 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	r = w.save("vps", url.Values{"addr": {"not an address!"}, "wg-port": {"51820"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
 	if !strings.Contains(r.Body.String(), "“not an address!” isn’t an IP address or a hostname. Enter the VPS’s public IP address") {
-		t.Errorf("config.Parse's message is lost:\n%s", r.Body)
+		t.Errorf("config.ParseSettings's message is lost:\n%s", r.Body)
 	}
 	if strings.Contains(r.Body.String(), "edge.address") { // CX6: the internal key stays out of sight
 		t.Errorf("the message names edge.address:\n%s", r.Body)
@@ -454,7 +456,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
 	}
 	cfg := parseOK(t, w.readConfigFile())
-	if cfg.EdgeAddress != wizAddr || cfg.SSH != "" || cfg.TLSCA != "letsencrypt" ||
+	if cfg.Edge.Address != wizAddr || cfg.Edge.SSH != nil || cfg.TLS.CA != "letsencrypt" ||
 		len(cfg.Publish) != 1 || cfg.Publish[0].Hostname != wizHost || cfg.Publish[0].Target.String() != "immich-server:2283" {
 		t.Errorf("config %+v", cfg)
 	}

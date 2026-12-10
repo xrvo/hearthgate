@@ -10,10 +10,10 @@ import (
 
 // Project is Hearthgate's data directory (hearthgate.yml and the keys) and
 // the home volumes it writes. The web UI makes one from its mounted volumes.
-// Its file access is in paths.go, volume.go and confine.go.
+// Its file access is in paths.go and volume.go.
 type Project struct {
 	// Dir is the data directory (DataDir in the container; CB6): it holds
-	// hearthgate.yml, state.json and generated/.lock.
+	// hearthgate.yml, state.json and .lock.
 	Dir string
 	// CB7: Out holds the home volumes (wireguard/, caddy/) ApplyPlan writes
 	// into; empty means OutDir. Resolve looks up edge.address for Prepare;

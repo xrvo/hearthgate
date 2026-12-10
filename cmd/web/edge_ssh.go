@@ -251,12 +251,12 @@ func (s *server) readConfigDoc() ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
-// withEdgeSSH returns doc with edge.ssh set to target (removed when target
-// is "") and, when port is not 0, edge.ssh_port set to port; and the config
-// it parses to. config.Parse validates the result (the user, host and port
-// grammars), and both must come out as written, so nothing the user typed
-// reaches the file or a connection unchecked.
-func withEdgeSSH(doc []byte, target string, port int) ([]byte, *config.Config, error) {
+// withEdgeSSH returns doc with edge.ssh set to ssh (removed when ssh is nil)
+// and the settings it parses to. config.ParseSettings validates the result
+// (the user, host, port and dir grammars), and everything must come out as
+// written, so nothing the user typed reaches the file or a connection
+// unchecked.
+func withEdgeSSH(doc []byte, ssh *config.SSHSettings) ([]byte, *config.Settings, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(doc, &root); err != nil {
 		return nil, nil, err
@@ -275,45 +275,42 @@ func withEdgeSSH(doc []byte, target string, port int) ([]byte, *config.Config, e
 		return nil, nil, errors.New("hearthgate.yml has no edge section")
 	}
 	edge.Style = 0 // block style, so the new key reads like the others
-	set := func(key, value, after string) {
-		for i := 0; i+1 < len(edge.Content); i += 2 {
-			if edge.Content[i].Value != key {
-				continue
-			}
-			if value == "" {
-				edge.Content = append(edge.Content[:i], edge.Content[i+2:]...)
-			} else {
-				edge.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
-			}
-			return
+	var sshNode *yaml.Node
+	if ssh != nil {
+		sshNode = ymap()
+		if ssh.Host != "" {
+			yadd(sshNode, "host", ystr(ssh.Host))
 		}
-		if value == "" {
-			return
+		if ssh.Port != 0 && ssh.Port != config.DefaultSSHPort {
+			yadd(sshNode, "port", yint(ssh.Port))
 		}
+		yadd(sshNode, "user", ystr(ssh.User))
+		if ssh.Dir != "" && ssh.Dir != config.DefaultSSHDir {
+			yadd(sshNode, "dir", ystr(ssh.Dir))
+		}
+	}
+	replaced := false
+	for i := 0; i+1 < len(edge.Content); i += 2 {
+		if edge.Content[i].Value != "ssh" {
+			continue
+		}
+		if sshNode == nil {
+			edge.Content = append(edge.Content[:i], edge.Content[i+2:]...)
+		} else {
+			edge.Content[i+1] = sshNode
+		}
+		replaced = true
+		break
+	}
+	if !replaced && sshNode != nil {
 		at := len(edge.Content)
 		for i := 0; i+1 < len(edge.Content); i += 2 {
-			if edge.Content[i].Value == after {
+			if edge.Content[i].Value == "address" {
 				at = i + 2
 			}
 		}
-		kv := []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: value}}
+		kv := []*yaml.Node{ystr("ssh"), sshNode}
 		edge.Content = append(edge.Content[:at], append(kv, edge.Content[at:]...)...)
-	}
-	set("ssh", target, "address")
-	if port != 0 {
-		v := strconv.Itoa(port)
-		if port == config.DefaultSSHPort {
-			v = "" // the default needs no line
-		}
-		set("ssh_port", v, "ssh")
-		if v != "" {
-			// An integer, not a string.
-			for i := 0; i+1 < len(edge.Content); i += 2 {
-				if edge.Content[i].Value == "ssh_port" {
-					edge.Content[i+1].Tag = "!!int"
-				}
-			}
-		}
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -322,31 +319,39 @@ func withEdgeSSH(doc []byte, target string, port int) ([]byte, *config.Config, e
 		return nil, nil, err
 	}
 	enc.Close()
-	cfg, err := config.Parse(buf.Bytes())
+	cfg, err := config.ParseSettings(buf.Bytes())
 	if err != nil {
 		return nil, nil, err
 	}
-	if cfg.SSH != target || (port != 0 && cfg.SSHPort != port) {
+	if ssh == nil {
+		if cfg.Edge.SSH != nil {
+			return nil, nil, errors.New("edge.ssh didn't come out as written")
+		}
+		return buf.Bytes(), cfg, nil
+	}
+	if cfg.Edge.SSH == nil || cfg.Edge.SSH.User != ssh.User || cfg.Edge.SSH.Host != ssh.Host ||
+		(ssh.Port != 0 && cfg.SSHPort() != ssh.Port) || (ssh.Dir != "" && cfg.SSHDir() != ssh.Dir) {
 		return nil, nil, errors.New("edge.ssh didn't come out as written")
 	}
 	return buf.Bytes(), cfg, nil
 }
 
-// setEdgeSSH writes edge.ssh and edge.ssh_port (or removes edge.ssh, with
-// "") in hearthgate.yml through configedit_store.go, which writes it in place.
-func (s *server) setEdgeSSH(target string, port int) error {
+// setEdgeSSH writes edge.ssh (or removes it when ssh is nil) in hearthgate.yml
+// through configedit_store.go, which writes it in place.
+func (s *server) setEdgeSSH(ssh *config.SSHSettings) error {
 	return s.configEdit().rewrite(func(doc []byte) ([]byte, error) {
-		out, _, err := withEdgeSSH(doc, target, port)
+		out, _, err := withEdgeSSH(doc, ssh)
 		return out, err
 	})
 }
 
-// candidate returns the config with edge.ssh set to user@host and
-// edge.ssh_port to port: host "" is edge.address, port 0 keeps edge.ssh_port.
-// It is how the setup validates what was typed: user must be a bare user
-// name, and all three pass config.Parse's grammar.
-func (s *server) candidate(user, host string, port int) (*config.Config, error) {
-	user, host = strings.TrimSpace(user), strings.TrimSpace(host)
+// candidate returns the settings with edge.ssh set to user, host, port and
+// dir: host "" or equal to edge.address defaults to edge.address, port 0 keeps
+// the current SSH port, dir "" keeps the current edge directory. It is how the
+// setup validates what was typed: user must be a bare user name, and all fields
+// pass config.ParseSettings's grammar.
+func (s *server) candidate(user, host string, port int, dir string) (*config.Settings, error) {
+	user, host, dir = strings.TrimSpace(user), strings.TrimSpace(host), strings.TrimSpace(dir)
 	if user == "" || strings.Contains(user, "@") {
 		return nil, errors.New("the SSH user is a user name")
 	}
@@ -354,18 +359,24 @@ func (s *server) candidate(user, host string, port int) (*config.Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	if host == "" {
-		host = cfg.EdgeAddress
+	if host == cfg.Edge.Address {
+		host = ""
+	}
+	if port == 0 {
+		port = cfg.SSHPort()
+	}
+	if dir == "" {
+		dir = cfg.SSHDir()
 	}
 	doc, err := s.readConfigDoc()
 	if err != nil {
 		return nil, err
 	}
-	_, cand, err := withEdgeSSH(doc, user+"@"+host, port)
+	_, cand, err := withEdgeSSH(doc, &config.SSHSettings{Host: host, Port: port, User: user, Dir: dir})
 	return cand, err
 }
 
-// formPort reads an SSH port field: "" is 0 (keep edge.ssh_port), anything
+// formPort reads an SSH port field: "" is 0 (keep edge.ssh.port), anything
 // else must be a valid port in 1..65535 (SR1).
 func formPort(v string) (int, bool) {
 	v = strings.TrimSpace(v)
@@ -388,7 +399,10 @@ type sshTest struct {
 	// cancelled or replaced must not put its result back.
 	ID     uint64
 	Target string // user@host, as validated
+	User   string
+	Host   string // "" when equal to edge.address
 	Port   int
+	Dir    string
 	At     time.Time
 	Done   bool   // the test finished
 	Passed bool   // Hearthgate signed in, with the pinned host key, and the VPS can run the edge
@@ -448,12 +462,12 @@ func (s *server) sshSetup(w http.ResponseWriter, r *http.Request) {
 func (s *server) sshTestPost(w http.ResponseWriter, r *http.Request) {
 	user, host := r.PostFormValue("user"), r.PostFormValue("host")
 	port, ok := formPort(r.PostFormValue("port"))
-	var cand *config.Config
+	var cand *config.Settings
 	var err error
 	if ok {
-		cand, err = s.candidate(user, host, port)
+		cand, err = s.candidate(user, host, port, "")
 	}
-	if !ok || err != nil || cand.SSH == "" {
+	if !ok || err != nil || cand.Edge.SSH == nil {
 		http.Redirect(w, r, "/edge?setup=1&msg=bad-user", http.StatusSeeOther)
 		return
 	}
@@ -461,22 +475,27 @@ func (s *server) sshTestPost(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusInternalServerError, "No key", sentence("Hearthgate couldn't make its SSH key: "+err.Error()))
 		return
 	}
-	q := url.Values{"setup": {"1"}, "user": {strings.TrimSpace(user)}, "host": {hostOf(cand.SSH)}, "port": {strconv.Itoa(cand.SSHPort)}}
+	q := url.Values{"setup": {"1"}, "user": {strings.TrimSpace(user)}, "host": {cand.SSHHost()}, "port": {strconv.Itoa(cand.SSHPort())}}
 	s.startEdgeOpTo(w, r, s.sshTestSpec(cand), "/edge?"+q.Encode())
 }
 
-// sshTestSpec tests SSH as cand.SSH on cand.SSHPort. It first captures the
+// sshTestSpec tests SSH as cand.SSHTarget() on cand.SSHPort(). It first captures the
 // host key without signing in; one known_hosts does not pin is kept for the
 // user to compare, and the test ends there. With the key pinned, it signs in
 // strictly and checks the VPS can run the edge (the preflight).
-func (s *server) sshTestSpec(cand *config.Config) opSpec {
+func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 	es := s.edge()
-	host := hostOf(cand.SSH)
+	target := cand.SSHTarget()
+	host := cand.SSHHost()
+	port := cand.SSHPort()
+	user := cand.Edge.SSH.User
+	sshHost := cand.Edge.SSH.Host
+	dir := cand.SSHDir()
 	return opSpec{
-		Kind: "ssh-test", Title: "Testing SSH to " + cand.SSH, Done: "Tested SSH to " + cand.SSH,
-		Steps: []opStep{{Key: "ssh-test", Title: "Connect as " + cand.SSH}},
+		Kind: "ssh-test", Title: "Testing SSH to " + target, Done: "Tested SSH to " + target,
+		Steps: []opStep{{Key: "ssh-test", Title: "Connect as " + target}},
 		Run: func(ctx context.Context, p project.Progress) (_ opResult, err error) {
-			t := &sshTest{ID: sshTestIDs.Add(1), Target: cand.SSH, Port: cand.SSHPort, At: s.now()}
+			t := &sshTest{ID: sshTestIDs.Add(1), Target: target, User: user, Host: sshHost, Port: port, Dir: dir, At: s.now()}
 			es.setTest(t)
 			// However this ends, an error, a cancel or a panic included, the
 			// test finishes as not passed, so the page stops saying it runs.
@@ -493,13 +512,13 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 				}
 				es.abortTest(t.ID, msg)
 			}()
-			p.Emit(project.Event{Kind: project.EventStep, Step: "ssh-test", Title: "Connect as " + cand.SSH})
+			p.Emit(project.Event{Kind: project.EventStep, Step: "ssh-test", Title: "Connect as " + target})
 			known, err := s.readKnownHosts()
 			if err != nil {
 				return opResult{}, err
 			}
 			c := s.ops.project().Client(cand, s.ops.keys(), io.Discard)
-			res := sshTest{ID: t.ID, Target: t.Target, Port: t.Port, At: t.At, Done: true, KnownFPs: pinnedFPs(known, host, cand.SSHPort)}
+			res := sshTest{ID: t.ID, Target: t.Target, User: t.User, Host: t.Host, Port: t.Port, Dir: t.Dir, At: t.At, Done: true, KnownFPs: pinnedFPs(known, host, port)}
 
 			hk, err := es.steps.capture(ctx, c)
 			if err != nil {
@@ -510,7 +529,7 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 				res.seal()
 				finished = true
 				es.finishTest(&res)
-				return opResult{Failed: true, FailTitle: "SSH to " + cand.SSH + " didn't work",
+				return opResult{Failed: true, FailTitle: "SSH to " + target + " didn't work",
 					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
 			}
 			if !hk.Pinned {
@@ -537,7 +556,7 @@ func (s *server) sshTestSpec(cand *config.Config) opSpec {
 			finished = true
 			es.finishTest(&res)
 			if !res.Passed {
-				return opResult{Failed: true, FailTitle: "SSH to " + cand.SSH + " didn't work",
+				return opResult{Failed: true, FailTitle: "SSH to " + target + " didn't work",
 					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
 			}
 			return opResult{Text: "Connected, and Docker with the compose plugin runs there. You can turn on SSH access.", Link: "/edge?setup=1"}, nil
@@ -609,7 +628,7 @@ func (s *server) sshCancel(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/edge", http.StatusSeeOther)
 }
 
-// sshOn writes the tested user@host and port, only after a passed test.
+// sshOn writes the tested SSH settings, only after a passed test.
 func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
 	es := s.edge()
 	t := es.getTest()
@@ -617,7 +636,7 @@ func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
 		return
 	}
-	if err := s.setEdgeSSH(t.Target, t.Port); err != nil {
+	if err := s.setEdgeSSH(&config.SSHSettings{Host: t.Host, Port: t.Port, User: t.User, Dir: t.Dir}); err != nil {
 		s.log.Printf("writing edge.ssh: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "SSH access is still off", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 		return
@@ -628,7 +647,7 @@ func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
 
 // sshOff removes edge.ssh and keeps the key and known_hosts.
 func (s *server) sshOff(w http.ResponseWriter, r *http.Request) {
-	if err := s.setEdgeSSH("", 0); err != nil {
+	if err := s.setEdgeSSH(nil); err != nil {
 		s.log.Printf("removing edge.ssh: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "SSH access is still on", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 		return
@@ -647,7 +666,7 @@ type setupView struct {
 	Key       deployKey
 	User      string // as typed, validated; "" before
 	Host      string // as typed; edge.address by default
-	Port      int    // edge.ssh_port by default
+	Port      int    // edge.ssh.port by default
 	Target    string // user@host, or "<user>@host"
 	AuthCmd   string
 	Test      *sshTest
@@ -657,8 +676,8 @@ type setupView struct {
 }
 
 // setupView builds the setup from the query (user, host, port), or else from
-// the last test, or else the defaults: edge.address and edge.ssh_port.
-func (s *server) setupView(cfg *config.Config, q url.Values) *setupView {
+// the last test, or else the defaults: edge.address and edge.ssh.port.
+func (s *server) setupView(cfg *config.Settings, q url.Values) *setupView {
 	v := &setupView{}
 	t := s.edge().getTest()
 	v.Open = q.Get("setup") == "1" || t != nil
@@ -688,17 +707,17 @@ func (s *server) setupView(cfg *config.Config, q url.Values) *setupView {
 		}
 	}
 	if host == "" {
-		host = cfg.EdgeAddress
+		host = cfg.Edge.Address
 	}
 	if port == 0 {
-		port = cfg.SSHPort
+		port = cfg.SSHPort()
 	}
 	v.Host, v.Port = host, port
-	target := "<user>@" + cfg.EdgeAddress
-	if cand, err := s.candidate(user, host, port); user != "" && err == nil && cand.SSH != "" {
-		v.User, target = user, cand.SSH
-	} else if hc, err := s.candidate("user", host, port); err == nil {
-		target = "<user>@" + hostOf(hc.SSH)
+	target := "<user>@" + cfg.Edge.Address
+	if cand, err := s.candidate(user, host, port, ""); user != "" && err == nil && cand.Edge.SSH != nil {
+		v.User, target = user, cand.SSHTarget()
+	} else if hc, err := s.candidate("user", host, port, ""); err == nil {
+		target = "<user>@" + hc.SSHHost()
 	}
 	v.Target = target
 	portFlag := ""
@@ -725,7 +744,7 @@ type sshAccessView struct {
 	KnownErr string
 }
 
-func (s *server) sshAccessView(cfg *config.Config) sshAccessView {
+func (s *server) sshAccessView(cfg *config.Settings) sshAccessView {
 	var v sshAccessView
 	if k, err := s.readDeployKey(); err == nil {
 		v.KeyFP, v.KeyLine = k.Fingerprint+" "+deployKeyComment, k.Line
@@ -737,6 +756,6 @@ func (s *server) sshAccessView(cfg *config.Config) sshAccessView {
 		v.KnownErr = "known_hosts can't be read."
 		return v
 	}
-	v.HostFPs = pinnedFPs(data, hostOf(cfg.SSH), cfg.SSHPort)
+	v.HostFPs = pinnedFPs(data, cfg.SSHHost(), cfg.SSHPort())
 	return v
 }

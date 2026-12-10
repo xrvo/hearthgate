@@ -30,7 +30,6 @@ const edgeTestConfig = `# Hearthgate configuration
 edge:
   address: 198.51.100.7
   # where the edge lives on the VPS
-  dir: hearthgate
 publish:
   photos.example.net: immich-server:2283
 `
@@ -80,7 +79,7 @@ func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
 	e.store.Reader = noStore{} // P7: the Edge page reads the store
 	doc := edgeTestConfig
 	if ssh {
-		doc = strings.Replace(doc, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n", 1)
+		doc = strings.Replace(doc, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: ubuntu\n", 1)
 	}
 	setUpS3(t, h.s, doc)
 	if err := os.WriteFile(filepath.Join(e.dir, "hearthgate.yml"), []byte(doc), 0o644); err != nil {
@@ -109,22 +108,22 @@ func (e *edgeHarness) callList() []string {
 
 func (e *edgeHarness) fakeSteps() {
 	e.s.edge().steps = edgeSteps{
-		compose: func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error {
+		compose: func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, action string) error {
 			e.call("compose " + action + " " + c.Target)
 			return nil
 		},
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 			e.call("send " + step + " " + c.Target)
 			e.mu.Lock()
 			e.pushed = files
 			e.mu.Unlock()
 			return &project.EdgeSend{Install: true, Sent: files.Paths(), Actions: []render.Action{render.ActionEdgeUp}, Copied: true}, nil
 		},
-		waitTunnel: func(context.Context, *remote.Client, *config.Config, time.Duration, project.Progress) error {
+		waitTunnel: func(context.Context, *remote.Client, *config.Settings, time.Duration, project.Progress) error {
 			e.call("wait-tunnel")
 			return nil
 		},
-		logs: func(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, p project.Progress) error {
+		logs: func(ctx context.Context, c *remote.Client, cfg *config.Settings, service string, tail int, p project.Progress) error {
 			e.call("logs " + service)
 			p.Emit(project.Event{Kind: project.EventStep, Step: "edge-logs", Title: "Edge logs"})
 			for _, l := range e.logLines {
@@ -132,11 +131,11 @@ func (e *edgeHarness) fakeSteps() {
 			}
 			return nil
 		},
-		query: func(ctx context.Context, c *remote.Client, cfg *config.Config, paths []string) (*project.EdgeState, error) {
+		query: func(ctx context.Context, c *remote.Client, cfg *config.Settings, paths []string) (*project.EdgeState, error) {
 			e.call("query")
 			return e.edgeState, nil
 		},
-		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Settings, on func(project.Finding)) []project.Finding {
 			e.call("preflight " + c.Target)
 			var fs []project.Finding
 			if e.preflight != nil {
@@ -147,7 +146,7 @@ func (e *edgeHarness) fakeSteps() {
 			}
 			return fs
 		},
-		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Settings, on func(project.Finding)) []project.Finding {
 			e.call("probe-home")
 			return nil
 		},
@@ -162,7 +161,7 @@ func (e *edgeHarness) fakeSteps() {
 			}
 			return fakeCapture(c, line)
 		},
-		public: func(ctx context.Context, cfg *config.Config, p project.Progress) { e.call("public") },
+		public: func(ctx context.Context, cfg *config.Settings, p project.Progress) { e.call("public") },
 	}
 }
 
@@ -397,7 +396,7 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return cfg.SSH
+		return cfg.SSHTarget()
 	}
 
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
@@ -489,7 +488,7 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		t.Fatalf("edge.ssh %q", sshOf())
 	}
 	doc := e.readFile("hearthgate.yml")
-	if !strings.Contains(doc, "# where the edge lives on the VPS") || !strings.Contains(doc, "photos.example.net: immich-server:2283") || strings.Contains(doc, "ssh_port") {
+	if !strings.Contains(doc, "# where the edge lives on the VPS") || !strings.Contains(doc, "photos.example.net: immich-server:2283") || strings.Contains(doc, "port:") {
 		t.Errorf("hearthgate.yml lost its content, or gained a default port:\n%s", doc)
 	}
 	if body := e.page(""); !strings.Contains(body, "Remote control") || !strings.Contains(body, htmlText(fp)) || strings.Contains(body, "Locked") ||
@@ -530,7 +529,7 @@ func TestEdgeSSHOtherHostAndPort(t *testing.T) {
 	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
 	cfg, err := readConfig(e.dir)
-	if err != nil || cfg.SSH != "admin@ssh.example.net" || cfg.SSHPort != 2222 || cfg.EdgeAddress != "198.51.100.7" {
+	if err != nil || cfg.SSHTarget() != "admin@ssh.example.net" || cfg.SSHPort() != 2222 || cfg.Edge.Address != "198.51.100.7" {
 		t.Errorf("config %+v, %v", cfg, err)
 	}
 }
@@ -641,7 +640,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 
 	// One operation at a time.
 	gate := make(chan struct{})
-	e.s.edge().steps.compose = func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, a string) error {
+	e.s.edge().steps.compose = func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, a string) error {
 		<-gate
 		return nil
 	}
@@ -707,36 +706,40 @@ func TestEdgeOutdatedImages(t *testing.T) {
 
 func TestWithEdgeSSH(t *testing.T) {
 	doc := []byte(edgeTestConfig)
-	out, cfg, err := withEdgeSSH(doc, edgeTestTarget, 0)
-	if err != nil || cfg.SSH != edgeTestTarget {
+	out, cfg, err := withEdgeSSH(doc, &config.SSHSettings{User: "ubuntu"})
+	if err != nil || cfg.SSHTarget() != edgeTestTarget {
 		t.Fatalf("%v %+v", err, cfg)
 	}
-	if !strings.Contains(string(out), "  address: 198.51.100.7\n  ssh: "+edgeTestTarget+"\n") || !strings.Contains(string(out), "# Hearthgate configuration") {
+	if !strings.Contains(string(out), "  ssh:\n    user: ubuntu\n") || !strings.Contains(string(out), "# Hearthgate configuration") || !strings.Contains(string(out), "# where the edge lives on the VPS") {
 		t.Errorf("set:\n%s", out)
 	}
-	withPort, cfg, err := withEdgeSSH(out, edgeTestTarget, 2222)
-	if err != nil || cfg.SSHPort != 2222 || !strings.Contains(string(withPort), "  ssh: "+edgeTestTarget+"\n  ssh_port: 2222\n") {
+	withPort, cfg, err := withEdgeSSH(out, &config.SSHSettings{User: "ubuntu", Port: 2222})
+	if err != nil || cfg.SSHPort() != 2222 || !strings.Contains(string(withPort), "  ssh:\n    port: 2222\n    user: ubuntu\n") {
 		t.Errorf("port: %v\n%s", err, withPort)
 	}
-	if back, cfg, err := withEdgeSSH(withPort, edgeTestTarget, 22); err != nil || cfg.SSHPort != 22 || strings.Contains(string(back), "ssh_port") {
+	if back, cfg, err := withEdgeSSH(withPort, &config.SSHSettings{User: "ubuntu", Port: 22}); err != nil || cfg.SSHPort() != 22 || strings.Contains(string(back), "port:") {
 		t.Errorf("port back to 22: %v\n%s", err, back)
 	}
-	back, cfg, err := withEdgeSSH(out, "", 0)
-	if err != nil || cfg.SSH != "" || strings.Contains(string(back), "ssh:") {
+	back, cfg, err := withEdgeSSH(out, nil)
+	if err != nil || cfg.Edge.SSH != nil || strings.Contains(string(back), "ssh:") {
 		t.Errorf("removed: %v\n%s", err, back)
 	}
-	for _, bad := range []string{"root@host -oProxyCommand=x", "root@198.51.100.7\nevil: 1", "-oProxyCommand=x@198.51.100.7", "ubuntu", "u@-vps"} {
-		if _, _, err := withEdgeSSH(doc, bad, 0); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-	for _, port := range []int{-1, 65536} {
-		if _, _, err := withEdgeSSH(doc, edgeTestTarget, port); err == nil {
-			t.Errorf("accepted port %d", port)
+	for _, bad := range []*config.SSHSettings{
+		{User: "root", Host: "host -oProxyCommand=x"},
+		{User: "root", Host: "198.51.100.7\nevil: 1"},
+		{User: "-oProxyCommand=x"},
+		{User: ""},
+		{User: "u", Host: "-vps"},
+		{User: "u", Dir: "../etc"},
+		{User: "ubuntu", Port: -1},
+		{User: "ubuntu", Port: 65536},
+	} {
+		if _, _, err := withEdgeSSH(doc, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
 		}
 	}
 	// Flow style is fine too.
-	if _, cfg, err := withEdgeSSH([]byte("edge: {address: 1.2.3.4}\npublish: {a.example.com: app:80}\n"), "u@1.2.3.4", 0); err != nil || cfg.SSH != "u@1.2.3.4" {
+	if _, cfg, err := withEdgeSSH([]byte("edge: {address: 1.2.3.4}\npublish: {a.example.com: app:80}\n"), &config.SSHSettings{User: "u"}); err != nil || cfg.SSHTarget() != "u@1.2.3.4" {
 		t.Errorf("flow: %v", err)
 	}
 }

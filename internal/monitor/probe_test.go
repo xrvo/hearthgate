@@ -61,15 +61,14 @@ func probeCert(t *testing.T, name string, notAfter time.Time) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
-// edgeConfig is a configuration whose edge is 127.0.0.1:port, publishing
+// edgeConfig is a configuration whose edge is 127.0.0.1, publishing
 // probeHost, with tls.ca ca.
-func edgeConfig(t *testing.T, port int, ca string) *config.Config {
+func edgeConfig(t *testing.T, ca string) *config.Settings {
 	t.Helper()
-	cfg, err := config.Parse([]byte("edge: {address: 127.0.0.1}\npublish: {" + probeHost + ": photos:2342}\ntls: {ca: " + ca + "}\n"))
+	cfg, err := config.ParseSettings([]byte("edge: {address: 127.0.0.1}\npublish: {" + probeHost + ": photos:2342}\ntls: {ca: " + ca + "}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.HTTPSPort = port
 	return cfg
 }
 
@@ -203,6 +202,7 @@ type probeSetup struct {
 	roots  *x509.CertPool
 	clock  *fake.Clock
 	steps  chan string
+	port   int
 }
 
 // newTestProbe makes a probe on a fake clock at pt0, without jitter.
@@ -221,9 +221,10 @@ func newTestProbe(t *testing.T, s probeSetup) (*monitor.PublicProbe, *fake.Clock
 		t.Fatal(err)
 	}
 	hooks := monitor.ProbeHooks{
-		Rand:  func(int64) int64 { return 0 },
-		Roots: s.roots,
-		Dial:  new(net.Dialer).DialContext,
+		Rand:      func(int64) int64 { return 0 },
+		Roots:     s.roots,
+		Dial:      new(net.Dialer).DialContext,
+		HTTPSPort: s.port,
 	}
 	if s.steps != nil {
 		hooks.OnStep = func(step string) { s.steps <- step }
@@ -275,18 +276,18 @@ func TestProbeClassification(t *testing.T) {
 		code    int
 		expiry  time.Time
 		message string // in the finding's message
-		hints   func(cfg *config.Config) []string
+		hints   func(cfg *config.Settings) []string
 	}{
 		{name: "edge: dial refused", port: refusedPort, hop: project.HopEdge, status: project.StatusFail,
 			message: "cannot connect to the edge",
-			hints: func(cfg *config.Config) []string {
+			hints: func(cfg *config.Settings) []string {
 				return project.TLSFailure(cfg, probeHost, project.EdgeHTTPS(cfg), &net.OpError{Op: "dial"}).Hints
 			}},
 		{name: "edge refused while DNS points elsewhere", port: refusedPort, setup: probeSetup{lookup: elsewhere},
 			hop: project.HopEdge, status: project.StatusFail},
 		{name: "gateway: accepted with no TLS answer", port: closingPort, hop: project.HopGateway, status: project.StatusFail,
 			message: "no TLS answer came back from home",
-			hints: func(cfg *config.Config) []string {
+			hints: func(cfg *config.Settings) []string {
 				return project.TLSFailure(cfg, probeHost, project.EdgeHTTPS(cfg), errors.New("EOF")).Hints
 			}},
 		{name: "gateway: the tunnel is up", port: closingPort, setup: probeSetup{tunnel: tunnelUp},
@@ -317,7 +318,7 @@ func TestProbeClassification(t *testing.T) {
 		{name: "certificate: untrusted chain",
 			port: func(t *testing.T) int { return gatewayPort(t, good, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: good.Leaf.NotAfter,
-			hints: func(cfg *config.Config) []string {
+			hints: func(cfg *config.Settings) []string {
 				return project.TLSFailure(cfg, probeHost, project.EdgeHTTPS(cfg), x509.UnknownAuthorityError{}).Hints
 			}},
 		{name: "certificate: not renewed still serves visitors", setup: probeSetup{roots: roots},
@@ -328,7 +329,7 @@ func TestProbeClassification(t *testing.T) {
 			port: func(t *testing.T) int { return gatewayPort(t, good, status(502)) },
 			hop:  project.HopApp, status: project.StatusFail, code: 502, expiry: good.Leaf.NotAfter,
 			message: "cannot reach the app (502)",
-			hints: func(cfg *config.Config) []string {
+			hints: func(cfg *config.Settings) []string {
 				return project.AppFailure(cfg, probeHost, project.EdgeHTTPS(cfg), 502, nil).Hints
 			}},
 		{name: "app: 504 from Caddy", setup: probeSetup{roots: roots},
@@ -366,8 +367,10 @@ func TestProbeClassification(t *testing.T) {
 			if ca == "" {
 				ca = config.CALetsEncrypt
 			}
-			cfg := edgeConfig(t, c.port(t), ca)
-			p, _ := newTestProbe(t, c.setup)
+			cfg := edgeConfig(t, ca)
+			setup := c.setup
+			setup.port = c.port(t)
+			p, _ := newTestProbe(t, setup)
 			s := p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
 			if s.Hostname != probeHost || !s.At.Equal(pt0) || s.Up != c.up || s.HTTPStatus != c.code || !s.CertExpiry.Equal(c.expiry) {
 				t.Errorf("sample = %+v", s)
@@ -397,17 +400,17 @@ func TestProbeClassification(t *testing.T) {
 func TestProbeSample(t *testing.T) {
 	cert := probeCert(t, probeHost, pt0.Add(60*day))
 	port := gatewayPort(t, cert, status(200))
-	cfg := edgeConfig(t, port, config.CAInternal)
+	cfg := edgeConfig(t, config.CAInternal)
 	lookup := &lookupTable{addrs: map[string][]string{probeHost: {"::ffff:127.0.0.1", "127.0.0.1"}}}
-	p, _ := newTestProbe(t, probeSetup{lookup: lookup})
+	p, _ := newTestProbe(t, probeSetup{lookup: lookup, port: port})
 	s := p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
 	if !s.Up || s.Finding != nil || s.DNS != monitor.DNSEdge || !reflect.DeepEqual(s.DNSAddrs, []string{"127.0.0.1"}) {
 		t.Errorf("sample = %+v", s)
 	}
 
 	elsewhere := &lookupTable{addrs: map[string][]string{probeHost: {"203.0.113.9", "2001:db8::1", "127.0.0.1", "203.0.113.9"}}}
-	p, _ = newTestProbe(t, probeSetup{lookup: elsewhere})
-	s = p.Probe(probeCtx(t), edgeConfig(t, refusedPort(t), config.CAInternal), monitor.ProbeTarget{Hostname: probeHost})
+	p, _ = newTestProbe(t, probeSetup{lookup: elsewhere, port: refusedPort(t)})
+	s = p.Probe(probeCtx(t), edgeConfig(t, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost})
 	if s.DNS != monitor.DNSElsewhere || !reflect.DeepEqual(s.DNSAddrs, []string{"127.0.0.1", "2001:db8::1", "203.0.113.9"}) {
 		t.Errorf("elsewhere: %s %q", s.DNS, s.DNSAddrs)
 	}
@@ -415,7 +418,7 @@ func TestProbeSample(t *testing.T) {
 		t.Errorf("times past a refused dial: %+v", s)
 	}
 
-	p, _ = newTestProbe(t, probeSetup{lookup: &lookupTable{}})
+	p, _ = newTestProbe(t, probeSetup{lookup: &lookupTable{}, port: port})
 	s = p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
 	if s.DNS != monitor.DNSMissing || s.DNSAddrs != nil {
 		t.Errorf("missing: %s %q", s.DNS, s.DNSAddrs)
@@ -423,9 +426,9 @@ func TestProbeSample(t *testing.T) {
 
 	// An edge.address that doesn't resolve: nothing to compare with, and
 	// nothing to connect to.
-	unresolved := edgeConfig(t, port, config.CAInternal)
-	unresolved.EdgeAddress = "edge.invalid"
-	p, _ = newTestProbe(t, probeSetup{lookup: lookup})
+	unresolved := edgeConfig(t, config.CAInternal)
+	unresolved.Edge.Address = "edge.invalid"
+	p, _ = newTestProbe(t, probeSetup{lookup: lookup, port: port})
 	p.SetTestHooks(monitor.ProbeHooks{Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		// What net.Dialer returns, without asking the system's resolver.
 		return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: "edge.invalid", IsNotFound: true}}
@@ -439,7 +442,8 @@ func TestProbeSample(t *testing.T) {
 	var accepted atomic.Int32
 	ln := listenLocal(t)
 	acceptWith(ln, func(net.Conn) { accepted.Add(1) })
-	stray := edgeConfig(t, portOf(ln), config.CAInternal)
+	stray := edgeConfig(t, config.CAInternal)
+	p.SetTestHooks(monitor.ProbeHooks{HTTPSPort: portOf(ln)})
 	for _, name := range []string{"other.example.net", "photos.example.net\r\nX-Evil: 1", ""} {
 		s = p.Probe(probeCtx(t), stray, monitor.ProbeTarget{Hostname: name})
 		if s.Up || s.Finding == nil || s.Finding.Status != project.StatusSkip || strings.Contains(s.Finding.Message, name+":") {
@@ -459,11 +463,11 @@ func TestProbeRequest(t *testing.T) {
 		got <- seen{r.Method, r.RequestURI, r.Host, r.Header.Get("User-Agent")}
 		w.WriteHeader(204)
 	}))
-	p, _ := newTestProbe(t, probeSetup{})
+	p, _ := newTestProbe(t, probeSetup{port: port})
 	if p.UserAgent() != "Hearthgate-probe/1.2.3" {
 		t.Errorf("UserAgent = %q", p.UserAgent())
 	}
-	s := p.Probe(probeCtx(t), edgeConfig(t, port, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost})
+	s := p.Probe(probeCtx(t), edgeConfig(t, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost})
 	if !s.Up || s.HTTPStatus != 204 {
 		t.Errorf("sample = %+v", s)
 	}
@@ -491,8 +495,8 @@ func TestProbeHandshakeOnly(t *testing.T) {
 		requests.Add(1)
 		w.WriteHeader(502)
 	}))
-	cfg := edgeConfig(t, port, config.CAInternal)
-	p, _ := newTestProbe(t, probeSetup{})
+	cfg := edgeConfig(t, config.CAInternal)
+	p, _ := newTestProbe(t, probeSetup{port: port})
 
 	s := p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost, HandshakeOnly: true})
 	if !s.Up || s.Finding != nil || !s.HandshakeOnly || s.HTTPStatus != 0 || s.Request != 0 || !s.CertExpiry.Equal(cert.Leaf.NotAfter) {
@@ -508,7 +512,8 @@ func TestProbeHandshakeOnly(t *testing.T) {
 	}
 
 	// A handshake that fails is still down in this mode.
-	s = p.Probe(probeCtx(t), edgeConfig(t, closingPort(t), config.CAInternal), monitor.ProbeTarget{Hostname: probeHost, HandshakeOnly: true})
+	p2, _ := newTestProbe(t, probeSetup{port: closingPort(t)})
+	s = p2.Probe(probeCtx(t), edgeConfig(t, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost, HandshakeOnly: true})
 	if s.Up || s.Finding == nil || s.Finding.Hop != project.HopGateway {
 		t.Errorf("handshake only, no answer: %+v", s)
 	}
@@ -530,7 +535,7 @@ func waitStep(t *testing.T, steps <-chan string, step string) {
 }
 
 // probeAsync runs one probe and returns its sample's channel.
-func probeAsync(ctx context.Context, p *monitor.PublicProbe, cfg *config.Config, target monitor.ProbeTarget) <-chan monitor.ProbeSample {
+func probeAsync(ctx context.Context, p *monitor.PublicProbe, cfg *config.Settings, target monitor.ProbeTarget) <-chan monitor.ProbeSample {
 	out := make(chan monitor.ProbeSample, 1)
 	go func() { out <- p.Probe(ctx, cfg, target) }()
 	return out
@@ -596,11 +601,11 @@ func TestProbeTimeouts(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			steps := make(chan string, 16)
-			p, clk := newTestProbe(t, probeSetup{lookup: c.lookup, steps: steps})
+			p, clk := newTestProbe(t, probeSetup{lookup: c.lookup, steps: steps, port: c.port})
 			if p.StepTimeout() != monitor.ProbeTimeout {
 				t.Fatalf("step timeout = %s", p.StepTimeout())
 			}
-			out := probeAsync(probeCtx(t), p, edgeConfig(t, c.port, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost})
+			out := probeAsync(probeCtx(t), p, edgeConfig(t, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost})
 			waitStep(t, steps, c.step)
 			if n := clk.Waiters(); n != 1 {
 				t.Fatalf("%d timers waiting during %s, want 1", n, c.step)
@@ -617,7 +622,7 @@ func TestProbeJitter(t *testing.T) {
 	skipTestTiming(t)
 	cert := probeCert(t, probeHost, pt0.Add(60*day))
 	port := gatewayPort(t, cert, status(200))
-	cfg := edgeConfig(t, port, config.CAInternal)
+	cfg := edgeConfig(t, config.CAInternal)
 
 	// The default: up to DefaultProbeJitter, drawn per probe.
 	clk := fake.NewClock(pt0)
@@ -632,7 +637,8 @@ func TestProbeJitter(t *testing.T) {
 	var asked []int64
 	var mu sync.Mutex
 	p.SetTestHooks(monitor.ProbeHooks{
-		Dial: new(net.Dialer).DialContext,
+		Dial:      new(net.Dialer).DialContext,
+		HTTPSPort: port,
 		Rand: func(n int64) int64 {
 			mu.Lock()
 			defer mu.Unlock()
@@ -688,8 +694,8 @@ func TestProbeJitterSpread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.SetTestHooks(monitor.ProbeHooks{Dial: new(net.Dialer).DialContext})
-	cfg := edgeConfig(t, refusedPort(t), config.CAInternal)
+	p.SetTestHooks(monitor.ProbeHooks{Dial: new(net.Dialer).DialContext, HTTPSPort: refusedPort(t)})
+	cfg := edgeConfig(t, config.CAInternal)
 	seen := map[time.Duration]bool{}
 	for i := range 20 {
 		start := clk.Now()
@@ -717,9 +723,10 @@ func TestProbeJitterSpread(t *testing.T) {
 }
 
 func TestProbeDNSCache(t *testing.T) {
-	cfg := edgeConfig(t, refusedPort(t), config.CAInternal)
+	cfg := edgeConfig(t, config.CAInternal)
 	lookup := atEdge()
-	p, clk := newTestProbe(t, probeSetup{lookup: lookup})
+	rp := refusedPort(t)
+	p, clk := newTestProbe(t, probeSetup{lookup: lookup, port: rp})
 	probe := func() monitor.ProbeSample {
 		return p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
 	}
@@ -736,14 +743,14 @@ func TestProbeDNSCache(t *testing.T) {
 
 	// A new edge.address isn't answered from the old one's cache.
 	moved := *cfg
-	moved.EdgeAddress = "127.0.0.2"
+	moved.Edge.Address = "127.0.0.2"
 	if s := p.Probe(probeCtx(t), &moved, monitor.ProbeTarget{Hostname: probeHost}); lookup.count(probeHost) != 3 || s.DNS != monitor.DNSElsewhere {
 		t.Errorf("moved edge: %d lookups, %s", lookup.count(probeHost), s.DNS)
 	}
 
 	// A failed lookup isn't kept: the record may be created any minute.
 	missing := &lookupTable{}
-	p, _ = newTestProbe(t, probeSetup{lookup: missing})
+	p, _ = newTestProbe(t, probeSetup{lookup: missing, port: rp})
 	for range 2 {
 		p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
 	}
@@ -756,8 +763,8 @@ func TestProbeDNSCache(t *testing.T) {
 func TestProbeConcurrent(t *testing.T) {
 	cert := probeCert(t, probeHost, pt0.Add(60*day))
 	port := gatewayPort(t, cert, status(200))
-	cfg := edgeConfig(t, port, config.CAInternal)
-	p, _ := newTestProbe(t, probeSetup{})
+	cfg := edgeConfig(t, config.CAInternal)
+	p, _ := newTestProbe(t, probeSetup{port: port})
 	var wg sync.WaitGroup
 	errs := make(chan string, 8)
 	for i := range 8 {
@@ -794,15 +801,14 @@ func TestProbeRefusesBlockedEndpointIPs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only zero out jitter; keep the production dialer with Control intact.
-	p.SetTestHooks(monitor.ProbeHooks{Rand: func(int64) int64 { return 0 }})
+	// Only zero out jitter and set port; keep the production dialer with Control intact.
+	p.SetTestHooks(monitor.ProbeHooks{Rand: func(int64) int64 { return 0 }, HTTPSPort: port})
 
 	for _, addr := range []string{"127.0.0.1", "169.254.169.254", "10.210.1.3"} {
-		cfg, err := config.Parse([]byte("edge: {address: " + addr + "}\npublish: {" + probeHost + ": photos:2342}\ntls: {ca: internal}\n"))
+		cfg, err := config.ParseSettings([]byte("edge: {address: " + addr + "}\npublish: {" + probeHost + ": photos:2342}\ntls: {ca: internal}\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg.HTTPSPort = port
 		s := p.Probe(probeCtx(t), cfg, monitor.ProbeTarget{Hostname: probeHost})
 		if s.Up || s.Finding == nil || s.Finding.Hop != project.HopEdge || !strings.Contains(s.Finding.Message, "not allowed") {
 			t.Errorf("%s: got %+v (finding=%+v), want HopEdge not allowed", addr, s, s.Finding)

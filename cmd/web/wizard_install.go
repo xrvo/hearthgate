@@ -118,10 +118,11 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 	if how != "manual" {
 		how = "ssh"
 	}
+	dir, sshPort := s.wizard().installOptions(cfg)
 	in := &wizInstall{
-		How: how, GenFresh: gen, HTTPSPort: cfg.HTTPSPort,
-		Dir: cfg.EdgeDir, SSHPort: cfg.SSHPort, Busy: s.ops.running(),
-		SSHOn: cfg.SSH != "", Target: cfg.SSH, Cmds: manualCommands(cfg, nil), Files: edgeFiles, // an install needs only up -d
+		How: how, GenFresh: gen, HTTPSPort: config.PublicHTTPSPort,
+		Dir: dir, SSHPort: sshPort, Busy: s.ops.running(),
+		SSHOn: cfg.Edge.SSH != nil, Target: cfg.SSHTarget(), Cmds: manualCommands(dir, nil), Files: edgeFiles, // an install needs only up -d
 	}
 	pg := &wizPage{
 		CSRF: csrf, Step: "install", Steps: wizStepViews(stepInstall, false), File: f, Install: in,
@@ -140,6 +141,9 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 		q := url.Values{"setup": {"1"}}
 		if user != "" {
 			q.Set("user", user)
+		}
+		if sshPort != 0 {
+			q.Set("port", strconv.Itoa(sshPort))
 		}
 		in.SSH = s.setupView(cfg, q)
 		in.User = in.SSH.User
@@ -178,9 +182,9 @@ func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, sta
 	} else if pg.Install.Gen == "done" {
 		s.wizard().complete()
 	}
-	pg.Install.DirErrs = errs.For("edge.dir")
-	pg.Install.PortErrs = errs.For("edge.ssh_port")
-	pg.Top = errs.Except("edge.dir", "edge.ssh_port")
+	pg.Install.DirErrs = errs.For("edge.ssh.dir")
+	pg.Install.PortErrs = errs.For("edge.ssh.port")
+	pg.Top = errs.Except("edge.ssh.dir", "edge.ssh.port")
 	s.renderWizard(w, r, status, pg, s.liveOn("setup", map[string]string{"how": pg.Install.How, "gen": genParam(gen)}))
 }
 
@@ -282,8 +286,10 @@ func (s *server) setupSSHTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := strings.TrimSpace(r.PostFormValue("user"))
-	cand, err := s.candidate(user, r.PostFormValue("ssh-host"), 0) // CH1: the port is saved above
-	if err != nil || cand.SSH == "" {
+	cfg, _ := readConfig(s.dir)
+	dir, port := s.wizard().installOptions(cfg)
+	cand, err := s.candidate(user, r.PostFormValue("ssh-host"), port, dir)
+	if err != nil || cand.Edge.SSH == nil {
 		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "bad-user", "user", user), http.StatusSeeOther)
 		return
 	}
@@ -333,13 +339,13 @@ func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	es := s.edge()
-	if cfg.SSH == "" {
+	if cfg.Edge.SSH == nil {
 		t := es.getTest()
 		if !t.ready(s.now()) {
 			http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "test-first"), http.StatusSeeOther)
 			return
 		}
-		if err := s.setEdgeSSH(t.Target, t.Port); err != nil {
+		if err := s.setEdgeSSH(&config.SSHSettings{Host: t.Host, Port: t.Port, User: t.User, Dir: t.Dir}); err != nil {
 			s.log.Printf("setup: writing edge.ssh: %v", err)
 			s.message(w, r, http.StatusInternalServerError, "SSH access is still off", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 			return
@@ -395,7 +401,7 @@ func (wz *wizard) installState(o *opsState) wizInstallState {
 
 // watchInput is everything the checklist is made from.
 type watchInput struct {
-	Cfg  *config.Config
+	Cfg  *config.Settings
 	Host string
 	SSH  bool
 	Now  time.Time
@@ -444,7 +450,7 @@ func watchItems(in watchInput) []wizItem {
 		it := wizItem{ID: "install", Label: "Install the edge and start it", State: "wait", Sub: "press Install the edge once the connection works"}
 		switch st := in.Install; {
 		case st.Running:
-			it.State, it.Sub = "run", "copying the four files to ~/"+cfg.EdgeDir+" and starting the containers"
+			it.State, it.Sub = "run", "copying the four files to "+edgeDirShown(cfg.SSHDir())+" and starting the containers"
 		case st.Seen && st.OK:
 			it.State, it.Sub = "ok", "wireguard and nginx containers started" // CH3: S3 names
 		case st.Seen:
@@ -463,7 +469,7 @@ func watchItems(in watchInput) []wizItem {
 	}
 
 	// 1. The edge answers.
-	edge := wizItem{ID: "edge", Label: "The edge answers on " + net.JoinHostPort(cfg.EdgeAddress, strconv.Itoa(cfg.HTTPSPort)), State: "run"}
+	edge := wizItem{ID: "edge", Label: "The edge answers on " + net.JoinHostPort(cfg.Edge.Address, strconv.Itoa(config.PublicHTTPSPort)), State: "run"}
 	switch {
 	case in.HasPro && edgeAnswers(in.Probe):
 		edge.State, edge.Sub = "ok", "answered, probed from home"
@@ -500,9 +506,9 @@ func watchItems(in watchInput) []wizItem {
 	switch {
 	case in.HasPro && certAnswers(in.Probe):
 		cert.State = "ok"
-		cert.Sub = certText(cfg.TLSCA, in.Probe.CertExpiry, in.Now)
-	case in.HasPro && cfg.TLSCA != config.CAInternal && (in.Probe.DNS == monitor.DNSElsewhere || in.Probe.DNS == monitor.DNSMissing):
-		cert.State, cert.Sub = "warn", "not yet: Let’s Encrypt needs DNS pointing at "+cfg.EdgeAddress
+		cert.Sub = certText(cfg.TLS.CA, in.Probe.CertExpiry, in.Now)
+	case in.HasPro && cfg.TLS.CA != config.CAInternal && (in.Probe.DNS == monitor.DNSElsewhere || in.Probe.DNS == monitor.DNSMissing):
+		cert.State, cert.Sub = "warn", "not yet: Let’s Encrypt needs DNS pointing at "+cfg.Edge.Address
 	case !in.TunnelSince.IsZero() && in.Now.Sub(in.TunnelSince) >= wizCertGrace:
 		cert.State, cert.Sub = "fail", "no certificate "+span(in.Now.Sub(in.TunnelSince))+" after the tunnel came up"
 		if f := in.Probe.Finding; in.HasPro && f != nil && f.Hop == project.HopCertificate {
@@ -534,7 +540,7 @@ func days2(n int) string {
 // watch reads the store and works out the checklist for cfg. ssh says
 // whether the user chose the SSH path. It also keeps the times the edge and
 // the tunnel were first seen, which decide when waiting turns into a problem.
-func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
+func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
 	s := wz.s
 	now := s.now()
 	in := watchInput{Cfg: cfg, SSH: ssh, Now: now}
@@ -594,7 +600,7 @@ func (wz *wizard) watch(cfg *config.Config, ssh bool) wizWatch {
 		out.Hints = project.TunnelHints(cfg)
 	}
 	if out.Done {
-		out.Body = in.Host + " is published through " + cfg.EdgeAddress + ". "
+		out.Body = in.Host + " is published through " + cfg.Edge.Address + ". "
 		if certWarn {
 			out.Body += "Its certificate comes once DNS points at the VPS; the dashboard will show when. "
 		}
@@ -656,7 +662,7 @@ func (wz *wizard) keepWatching() bool {
 			// Done counts only from samples taken after Generate, as in
 			// settle: an edge already answering (another stack on the same
 			// host, reused keys) must not close the wizard before its install.
-			if w := wz.watch(cfg, cfg.SSH != ""); !w.Done || !w.Fresh {
+			if w := wz.watch(cfg, cfg.Edge.SSH != nil); !w.Done || !w.Fresh {
 				return true
 			}
 			wz.complete()
@@ -682,7 +688,7 @@ func (wz *wizard) keepWatching() bool {
 func (wz *wizard) settle() {
 	s := wz.s
 	cfg, err := readConfig(s.dir)
-	if err != nil || cfg.SSH != "" {
+	if err != nil || cfg.Edge.SSH != nil {
 		return
 	}
 	// Done must come from samples taken after Generate finished: a live edge

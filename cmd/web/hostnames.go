@@ -93,7 +93,7 @@ func (s *server) hostnameEditPage(w http.ResponseWriter, r *http.Request) {
 	s.renderHostForm(w, r, http.StatusOK, &hostFormData{Editing: true, Original: h.Hostname, Hostname: h.Hostname, Target: h.Target})
 }
 
-// hostKey is the field key config.Parse and the core use for a hostname.
+// hostKey is the field key config.ParseSettings and the core use for a hostname.
 func hostKey(h string) string { return "publish." + h }
 
 func (s *server) hostnameAdd(w http.ResponseWriter, r *http.Request) {

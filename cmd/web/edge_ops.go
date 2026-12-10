@@ -48,25 +48,25 @@ const (
 // edgeSteps are the parts of the Edge page's operations that leave the
 // process; tests replace them.
 type edgeSteps struct {
-	compose func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error
+	compose func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, action string) error
 	// send installs or updates the edge with edge's files (by path in the
 	// edge directory), sending only those that differ (CH2).
-	send       func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error)
-	waitTunnel func(ctx context.Context, c *remote.Client, cfg *config.Config, wait time.Duration, p project.Progress) error
-	logs       func(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, p project.Progress) error
-	query      func(ctx context.Context, c *remote.Client, cfg *config.Config, paths []string) (*project.EdgeState, error)
-	preflight  func(ctx context.Context, c *remote.Client, cfg *config.Config, onFinding func(project.Finding)) []project.Finding
-	probeHome  func(ctx context.Context, c *remote.Client, cfg *config.Config, onFinding func(project.Finding)) []project.Finding
+	send       func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error)
+	waitTunnel func(ctx context.Context, c *remote.Client, cfg *config.Settings, wait time.Duration, p project.Progress) error
+	logs       func(ctx context.Context, c *remote.Client, cfg *config.Settings, service string, tail int, p project.Progress) error
+	query      func(ctx context.Context, c *remote.Client, cfg *config.Settings, paths []string) (*project.EdgeState, error)
+	preflight  func(ctx context.Context, c *remote.Client, cfg *config.Settings, onFinding func(project.Finding)) []project.Finding
+	probeHome  func(ctx context.Context, c *remote.Client, cfg *config.Settings, onFinding func(project.Finding)) []project.Finding
 	// capture is the connection test's first contact (CH1): the host key
 	// the VPS presents, without signing in.
 	capture func(ctx context.Context, c *remote.Client) (*remote.HostKey, error)
 	// public runs the checks that need no SSH: DNS and the public endpoints.
-	public func(ctx context.Context, cfg *config.Config, p project.Progress)
+	public func(ctx context.Context, cfg *config.Settings, p project.Progress)
 }
 
 func defaultEdgeSteps() edgeSteps {
 	return edgeSteps{
-		compose: func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error {
+		compose: func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, action string) error {
 			switch action {
 			case "up":
 				return project.EdgeUp(ctx, c, cfg, p)
@@ -77,24 +77,24 @@ func defaultEdgeSteps() edgeSteps {
 			}
 			return fmt.Errorf("unknown edge action %q", action)
 		},
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 			return project.SendEdge(ctx, c, cfg, edge, step, p)
 		},
 		waitTunnel: project.WaitForTunnel,
-		logs: func(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, p project.Progress) error {
+		logs: func(ctx context.Context, c *remote.Client, cfg *config.Settings, service string, tail int, p project.Progress) error {
 			return project.EdgeLogs(ctx, c, cfg, service, tail, false, p)
 		},
-		query: func(ctx context.Context, c *remote.Client, cfg *config.Config, paths []string) (*project.EdgeState, error) {
+		query: func(ctx context.Context, c *remote.Client, cfg *config.Settings, paths []string) (*project.EdgeState, error) {
 			return project.QueryEdge(ctx, c, cfg, paths)
 		},
-		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+		preflight: func(ctx context.Context, c *remote.Client, cfg *config.Settings, on func(project.Finding)) []project.Finding {
 			return project.PreflightEdge(ctx, c, cfg, on)
 		},
-		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Config, on func(project.Finding)) []project.Finding {
+		probeHome: func(ctx context.Context, c *remote.Client, cfg *config.Settings, on func(project.Finding)) []project.Finding {
 			return project.ProbeHome(ctx, c, cfg, on)
 		},
 		capture: func(ctx context.Context, c *remote.Client) (*remote.HostKey, error) { return c.CaptureHostKey(ctx) },
-		public:  func(ctx context.Context, cfg *config.Config, p project.Progress) { runChecks(ctx, cfg, nil, p) },
+		public:  func(ctx context.Context, cfg *config.Settings, p project.Progress) { runChecks(ctx, cfg, nil, p) },
 	}
 }
 
@@ -218,19 +218,19 @@ func (s *server) startEdgeOpTo(w http.ResponseWriter, r *http.Request, spec opSp
 }
 
 // sshConfig reads hearthgate.yml for an operation that needs SSH.
-func (s *server) sshConfig() (*config.Config, error) {
+func (s *server) sshConfig() (*config.Settings, error) {
 	cfg, err := readConfig(s.dir)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.SSH == "" {
+	if cfg.Edge.SSH == nil {
 		return nil, errors.New("SSH access is off")
 	}
 	return cfg, nil
 }
 
 // client is a new SSH client for one operation; callers Close it.
-func (s *server) client(cfg *config.Config) *remote.Client {
+func (s *server) client(cfg *config.Settings) *remote.Client {
 	return s.ops.project().Client(cfg, s.ops.keys(), nil)
 }
 
@@ -244,7 +244,7 @@ func (s *server) kickEdgePoll() {
 
 // sshSpec wraps an operation that needs SSH: it reads the config, builds the
 // client, and kicks the edge poll afterwards.
-func (s *server) sshSpec(spec opSpec, run func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error)) opSpec {
+func (s *server) sshSpec(spec opSpec, run func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error)) opSpec {
 	spec.Run = func(ctx context.Context, p project.Progress) (opResult, error) {
 		cfg, err := s.sshConfig()
 		if err != nil {
@@ -270,7 +270,7 @@ func (s *server) composeSpec(action string) opSpec {
 	a := composeActions[action]
 	return s.sshSpec(opSpec{Kind: "edge-" + action, Title: a.running, Done: a.done,
 		Steps: []opStep{{Key: a.step, Title: a.title}}},
-		func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error) {
+		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error) {
 			if err := s.edge().steps.compose(ctx, c, cfg, p, action); err != nil {
 				return opResult{Link: "/edge"}, err
 			}
@@ -314,7 +314,7 @@ func (s *server) pushSpec(update bool) opSpec {
 	}
 	return s.sshSpec(opSpec{Kind: kind, Title: title, Done: done,
 		Steps: []opStep{{Key: stepPush, Title: "Update the edge"}, {Key: stepWaitTunnel, Title: "Wait for home to connect"}}},
-		func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error) {
+		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error) {
 			bundle, err := s.readEdgeFiles()
 			if err != nil {
 				return opResult{}, err
@@ -331,7 +331,7 @@ const (
 
 // installEdge sends bundle (paths relative to the edge directory), records
 // what the edge has, and waits for the tunnel when it restarted.
-func (s *server) installEdge(ctx context.Context, cfg *config.Config, c *remote.Client, bundle render.Files, p project.Progress) (opResult, error) {
+func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, p project.Progress) (opResult, error) {
 	res, err := s.sendEdgeFiles(ctx, cfg, c, bundle, stepPush, p)
 	if err != nil {
 		return opResult{Link: "/edge"}, err
@@ -351,7 +351,7 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Config, c *remote.
 // sendEdgeFiles sends the edge bundle's files that differ there (CH2), then
 // marks the files the edge has now, sent or already there, in
 // edge-copied.json. Its error says whether the edge took the files.
-func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Config, c *remote.Client, bundle render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 	res, err := s.edge().steps.send(ctx, c, cfg, bundle, step, p)
 	if res != nil {
 		if has := res.Has(); len(has) > 0 {
@@ -365,7 +365,7 @@ func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Config, c *remot
 
 // waitEdgeTunnel waits for home to connect to the edge after a send that
 // started or restarted the edge's WireGuard, with the hints when it doesn't.
-func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) error {
+func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) error {
 	err := s.edge().steps.waitTunnel(ctx, c, cfg, tunnelWait, p)
 	if err != nil && ctx.Err() == nil {
 		for _, h := range project.TunnelHints(cfg) {
@@ -380,7 +380,7 @@ func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Config, c *remo
 // for home to connect when the tunnel restarted. A tunnel that doesn't come
 // back is left to the checks after it. Without SSH it is the manual path.
 func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Progress) (bool, error) {
-	if pd.cfg.SSH == "" {
+	if pd.cfg.Edge.SSH == nil {
 		return false, nil
 	}
 	s := o.s
@@ -405,7 +405,7 @@ func (s *server) edgePushPost(w http.ResponseWriter, r *http.Request) {
 func (s *server) statusSpec() opSpec {
 	return s.sshSpec(opSpec{Kind: "edge-status", Title: "Asking the edge", Done: "Asked the edge",
 		Steps: []opStep{{Key: "edge", Title: "Edge"}}},
-		func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error) {
+		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error) {
 			s.inspectEdge(ctx, cfg, c, p)
 			if fails := s.ops.fails(); fails > 0 {
 				return opResult{Failed: true, FailTitle: "The edge has " + plural(fails, "problem"),
@@ -422,10 +422,10 @@ func (s *server) edgeStatusPost(w http.ResponseWriter, r *http.Request) {
 // inspectEdge asks the edge what it runs and reports it as the status check
 // does, keeping the result for the page. It returns the edge's state, nil
 // when the edge couldn't be asked.
-func (s *server) inspectEdge(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) *project.EdgeState {
+func (s *server) inspectEdge(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) *project.EdgeState {
 	es := s.edge()
 	const step = "edge"
-	p.Emit(project.Event{Kind: project.EventStep, Step: step, Title: "Edge (" + cfg.SSH + ")"})
+	p.Emit(project.Event{Kind: project.EventStep, Step: step, Title: "Edge (" + cfg.SSHTarget() + ")"})
 	report := project.FindingsTo(p, step)
 	bundle, berr := s.readEdgeFiles()
 	var paths []string
@@ -460,13 +460,13 @@ func (s *server) inspectEdge(ctx context.Context, cfg *config.Config, c *remote.
 // edgeStateFindings is the report of the edge, with
 // the page's actions as hints. compare is false when the edge files at home
 // can't be read.
-func edgeStateFindings(cfg *config.Config, st *project.EdgeState, bundle render.Files, compare bool) []project.Finding {
+func edgeStateFindings(cfg *config.Settings, st *project.EdgeState, bundle render.Files, compare bool) []project.Finding {
 	var out []project.Finding
 	add := func(hop project.Hop, status project.Status, msg string, hints ...string) {
 		out = append(out, project.Finding{Hop: hop, Status: status, Message: msg, Hints: hints})
 	}
 	if !st.Installed {
-		add(project.HopEdge, project.StatusFail, fmt.Sprintf("the edge is not installed: there is no bundle in %s on the VPS", cfg.EdgeDir),
+		add(project.HopEdge, project.StatusFail, fmt.Sprintf("the edge is not installed: there is no bundle in %s on the VPS", cfg.SSHDir()),
 			"install and start it: Install the edge files, under Remote control")
 		return out
 	}
@@ -511,7 +511,7 @@ func edgeStateFindings(cfg *config.Config, st *project.EdgeState, bundle render.
 func (s *server) logsSpec(service string) opSpec {
 	return s.sshSpec(opSpec{Kind: "edge-logs", Title: "Reading the " + service + " logs", Done: "Read the " + service + " logs",
 		Steps: []opStep{{Key: "edge-logs", Title: "Edge logs"}}},
-		func(ctx context.Context, cfg *config.Config, c *remote.Client, p project.Progress) (opResult, error) {
+		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error) {
 			logs := &edgeLogs{Service: service, At: s.now()}
 			var mu sync.Mutex
 			capture := project.Progress(func(e project.Event) {
@@ -571,7 +571,7 @@ func (s *server) checksSpec() opSpec {
 			if ctx.Err() != nil {
 				return opResult{}, ctx.Err()
 			}
-			if cfg.SSH == "" {
+			if cfg.Edge.SSH == nil {
 				p.Emit(project.Event{Kind: project.EventStep, Step: "edge", Title: "Edge"})
 				count("edge")(project.Finding{Status: project.StatusSkip, Message: "SSH access is off, so the edge itself isn't inspected"})
 				if bundle, err := s.readEdgeFiles(); err == nil {
@@ -649,7 +649,7 @@ type edgeLogsView struct {
 
 type imageRow struct{ Service, Edge, Home string }
 
-func (s *server) remoteView(cfg *config.Config, q url.Values, bundle render.Files) *remoteView {
+func (s *server) remoteView(cfg *config.Settings, q url.Values, bundle render.Files) *remoteView {
 	v := &remoteView{Access: s.sshAccessView(cfg), ConfirmStop: q.Get("confirm") == "stop"}
 	if bundle != nil {
 		v.Stale = s.edgeStale(bundle)

@@ -217,12 +217,12 @@ func TestAddressChangeLeavesPendingEditsAlone(t *testing.T) {
 }
 
 func TestAddressChangeWithSSHUpdatesTheEdge(t *testing.T) {
-	doc := strings.Replace(tunnelTestConfig, "  address: vps.example.com\n", "  address: vps.example.com\n  ssh: deploy@vps.example.com\n", 1)
+	doc := strings.Replace(tunnelTestConfig, "  address: vps.example.com\n", "  address: vps.example.com\n  ssh:\n    user: deploy\n", 1)
 	th := newTunnelHarness(t, doc, fixedLookup(netip.MustParseAddr("198.51.100.7")))
 	th.s.edgeSSH = func() bool { return true }
 	sent := make(chan render.Files, 1)
 	th.s.edge().steps = edgeSteps{
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Config, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
 			sent <- edge
 			return &project.EdgeSend{Same: project.EdgeFilePaths}, nil
 		},

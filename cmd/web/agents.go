@@ -13,9 +13,6 @@
 // The coordinator's shape names the field "hostname"; for an agent it is
 // accepted as a fallback for "name", so one form shape serves both pages.
 //
-// Until the store moves to config.Settings, the port is kept in the doc's
-// Listen (hearthgate.yml's agents.<name>.listen).
-//
 // CM3: each agent shows its probe status (CM2), and with SSH on, an agent
 // shown down says why, from project's edge check.
 package main
@@ -114,8 +111,8 @@ func (s *server) agentsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func agentRowOf(a docAgent) agentRow {
-	row := agentRow{Name: a.Name, Target: a.Target, Port: a.Listen, InRange: config.CheckAgentPort(a.Listen) == nil}
-	row.Hub = config.GatewayAlias + ":" + strconv.Itoa(a.Listen)
+	row := agentRow{Name: a.Name, Target: a.Target, Port: a.Port, InRange: config.CheckAgentPort(a.Port) == nil}
+	row.Hub = config.GatewayAlias + ":" + strconv.Itoa(a.Port)
 	row.HubCompose = fmt.Sprintf("services:\n  your-hub:\n    networks: [%s]\nnetworks:\n  %s:\n    external: true\n",
 		config.MgmtNetwork, config.MgmtNetwork)
 	if t, err := config.ParseAgentTarget(a.Target); err == nil {
@@ -162,7 +159,7 @@ func usedAgentPorts(d *configDoc, skip *docAgent) []int {
 	var used []int
 	for i := range d.Agents {
 		if &d.Agents[i] != skip {
-			used = append(used, d.Agents[i].Listen)
+			used = append(used, d.Agents[i].Port)
 		}
 	}
 	return used
@@ -191,8 +188,8 @@ func (s *server) agentEditPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := &agentFormData{Editing: true, Original: a.Name, Name: a.Name, Target: a.Target}
-	if config.CheckAgentPort(a.Listen) == nil {
-		d.Port = strconv.Itoa(a.Listen)
+	if config.CheckAgentPort(a.Port) == nil {
+		d.Port = strconv.Itoa(a.Port)
 	} else if p, ok := config.NextAgentPort(usedAgentPorts(&f.Doc, a)); ok {
 		d.Port = strconv.Itoa(p) // an older file's port: offer one hubs can use
 	}
@@ -228,7 +225,7 @@ func checkAgentForm(f *configForm, d *configDoc, self *docAgent, name, target, p
 	} else {
 		port = n
 		for i := range d.Agents {
-			if &d.Agents[i] != self && d.Agents[i].Listen == n {
+			if &d.Agents[i] != self && d.Agents[i].Port == n {
 				f.Errs.add(key, fmt.Sprintf("Port %d is already used by %s.", n, d.Agents[i].Name))
 			}
 		}
@@ -241,7 +238,7 @@ func checkAgentForm(f *configForm, d *configDoc, self *docAgent, name, target, p
 		f.Errs.add(key, err.Error())
 		return docAgent{}, false
 	}
-	return docAgent{Name: name, Target: t.String(), Listen: port}, true
+	return docAgent{Name: name, Target: t.String(), Port: port}, true
 }
 
 func (s *server) agentAdd(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +330,7 @@ type agentEdge struct {
 	checker project.AgentChecker
 	// remote returns the connection a check runs on and its closer; nil
 	// means s's shared SSH client. Tests set it.
-	remote func(cfg *config.Config) (project.CheckRemote, func())
+	remote func(cfg *config.Settings) (project.CheckRemote, func())
 }
 
 var agentEdges sync.Map // *server → *agentEdge
@@ -358,7 +355,7 @@ func (s *server) agentStatuses(rows []agentRow) {
 		}
 	}
 	cfg, err := readConfig(s.dir)
-	ssh := err == nil && cfg.SSH != ""
+	ssh := err == nil && cfg.Edge.SSH != nil
 	e := s.agentEdge()
 	last, haveLast := e.checker.Last()
 	anyDown := false
@@ -401,7 +398,7 @@ func (s *server) agentStatuses(rows []agentRow) {
 
 // kickAgentCheck starts an edge agent check in the background when one is
 // due and no operation holds the edge.
-func (s *server) kickAgentCheck(e *agentEdge, cfg *config.Config) {
+func (s *server) kickAgentCheck(e *agentEdge, cfg *config.Settings) {
 	if !e.checker.Due(s.now()) || s.opLock == nil {
 		return
 	}

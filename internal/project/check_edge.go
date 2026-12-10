@@ -108,22 +108,22 @@ exit 0`
 // holds the public ports. Its findings are about the VPS, not a hop of the
 // path, so their hop is HopNone. onFinding, when set, gets each Finding as
 // it is made.
-func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding func(Finding)) []Finding {
+func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
 	// CH2: the directory passes the ssh.dir grammar and is quoted before it
 	// reaches the shell.
-	qdir, err := remote.QuoteDir(cfg.EdgeDir)
+	qdir, err := remote.QuoteDir(cfg.SSHDir())
 	if err != nil {
 		fs.add(Finding{Status: StatusFail, Message: "the edge directory can't be used", Detail: err.Error()})
 		return fs.list
 	}
 	out, err := c.Run(ctx, fmt.Sprintf(preflightScript, qdir), nil)
 	if err != nil {
-		fs.add(Finding{Status: StatusFail, Message: fmt.Sprintf("the VPS is not ready (%s)", cfg.SSH), Detail: err.Error()})
+		fs.add(Finding{Status: StatusFail, Message: fmt.Sprintf("the VPS is not ready (%s)", cfg.SSHTarget()), Detail: err.Error()})
 		return fs.list
 	}
 	p := ParsePreflight(string(out))
-	fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ssh to %s works", cfg.SSH)})
+	fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ssh to %s works", cfg.SSHTarget())})
 	docker, compose := remote.Clean(p.Docker), remote.Clean(p.Compose)
 	if ComposeTooOld(p.Compose) {
 		fs.add(Finding{
@@ -140,7 +140,7 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Config, onFin
 	want := []struct {
 		proto, by string
 		port      int
-	}{{"tcp", "nginx", cfg.HTTPSPort}, {"tcp", "nginx", cfg.HTTPPort}, {"udp", "wireguard", cfg.WireGuardPort}}
+	}{{"tcp", "nginx", config.PublicHTTPSPort}, {"tcp", "nginx", config.PublicHTTPPort}, {"udp", "wireguard", cfg.Edge.WireGuardPort}}
 	var names, busy []string
 	held := 0
 	for _, w := range want {
@@ -205,14 +205,14 @@ func portPattern(busy []string) string {
 // Nothing from the settings reaches the edge's shell as text: the address
 // is config.TunnelHomeIP (a constant), and the ports are ints printed with
 // %d, the agents' ones checked against 1–65535 first.
-func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Config, onFinding func(Finding)) []Finding {
+func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
 	open := map[int]bool{443: true, 80: true}
 	// 45899 is the path probe's port at the edge (CM2), never home's.
 	closed := map[int]bool{22: true, 53: true, 2019: true, config.EdgeHashPort: true}
 	for _, ag := range cfg.Agents {
-		if !open[ag.Listen] && ag.Listen >= 1 && ag.Listen <= 65535 {
-			closed[ag.Listen] = true
+		if !open[ag.Port] && ag.Port >= 1 && ag.Port <= 65535 {
+			closed[ag.Port] = true
 		}
 	}
 	ports := []int{443, 80}
@@ -278,11 +278,11 @@ func ParseHomeProbe(out string) map[int]string {
 
 // TunnelHints lists why home would not be connected to the edge: the hints
 // under a failed tunnel hop (HopTunnel).
-func TunnelHints(cfg *config.Config) []string {
+func TunnelHints(cfg *config.Settings) []string {
 	return []string{
 		"if the home stack is not running, start it: " + composeUp + " (`docker compose ps` shows whether the gateway is healthy)",
-		fmt.Sprintf("open %d/udp in the VPS firewall and in the provider's security group: home dials out to that port", cfg.WireGuardPort),
-		fmt.Sprintf("check edge.address (%s) in hearthgate.yml: it is the address home connects to", cfg.EdgeAddress),
+		fmt.Sprintf("open %d/udp in the VPS firewall and in the provider's security group: home dials out to that port", cfg.Edge.WireGuardPort),
+		fmt.Sprintf("check edge.address (%s) in hearthgate.yml: it is the address home connects to", cfg.Edge.Address),
 	}
 }
 

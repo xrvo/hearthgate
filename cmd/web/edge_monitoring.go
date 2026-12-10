@@ -137,7 +137,7 @@ func shortSpan(d time.Duration) string {
 	return spanWords(d)
 }
 
-func (s *server) edgeMon(cfg *config.Config, csrf string) *edgeMon {
+func (s *server) edgeMon(cfg *config.Settings, csrf string) *edgeMon {
 	m := &edgeMon{}
 	var stale []string
 	filesOK := false
@@ -145,14 +145,14 @@ func (s *server) edgeMon(cfg *config.Config, csrf string) *edgeMon {
 		stale, filesOK = s.edgeStale(bundle), true
 	}
 	m.Home = s.monHome(cfg, stale, filesOK)
-	if cfg.SSH != "" {
+	if cfg.Edge.SSH != nil {
 		m.VPS = s.monVPS(cfg)
 		m.Follow = s.follow().view(s, csrf)
 	}
 	return m
 }
 
-func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monHome {
+func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *monHome {
 	now := s.now()
 	st := s.monitorSettings()
 	rd := s.reader()
@@ -162,7 +162,7 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 
 	// The public HTTPS port, probed from home.
 	port := monTile{Label: "Public HTTPS port", Dot: "d-off", Src: "Probed from home"}
-	addr := fmt.Sprintf("%s:%d", cfg.EdgeAddress, cfg.HTTPSPort)
+	addr := fmt.Sprintf("%s:%d", cfg.Edge.Address, config.PublicHTTPSPort)
 	var newest time.Time
 	var fresh, connected int
 	var connect, rtt []float64
@@ -251,10 +251,10 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 		n := 0
 		var names []string
 		for _, a := range cfg.Agents {
-			if status[a.Listen] == monitor.AgentUp {
+			if status[a.Port] == monitor.AgentUp {
 				n++
 			}
-			names = append(names, fmt.Sprintf("%s on :%d", a.Name, a.Listen))
+			names = append(names, fmt.Sprintf("%s on :%d", a.Name, a.Port))
 		}
 		ag.Value = fmt.Sprintf("%d of %d answering", n, len(cfg.Agents))
 		ag.Dot = "d-ok"
@@ -268,7 +268,7 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 
 	// The edge files, as far as Hearthgate can tell.
 	ef := monTile{Label: "Edge files", Dot: "d-off", Src: "You mark them copied; some it detects"}
-	if cfg.SSH != "" {
+	if cfg.Edge.SSH != nil {
 		ef.Src = "Compared over SSH with every poll"
 	}
 	switch {
@@ -277,12 +277,12 @@ func (s *server) monHome(cfg *config.Config, stale []string, filesOK bool) *monH
 	case len(stale) > 0:
 		ef.Value, ef.Dot = plural(len(stale), "file")+" changed", "d-warn"
 		ef.Sub = "waiting to be copied to the VPS"
-		if cfg.SSH != "" {
+		if cfg.Edge.SSH != nil {
 			ef.Sub = "Hearthgate can install them now"
 		}
 	default:
 		ef.Value, ef.Dot, ef.Sub = "Copied", "d-ok", "as far as Hearthgate can tell"
-		if cfg.SSH != "" {
+		if cfg.Edge.SSH != nil {
 			ef.Value, ef.Sub = "Match home", "nothing waits to be installed"
 		}
 	}
@@ -316,7 +316,7 @@ type monMeter struct {
 
 var containerWhat = map[string]string{"wireguard": "the tunnel and its firewall", "nginx": "passes 443 and 80 through, relays the agents"}
 
-func (s *server) monVPS(cfg *config.Config) *monVPS {
+func (s *server) monVPS(cfg *config.Settings) *monVPS {
 	now := s.now()
 	st := s.monitorSettings()
 	v := &monVPS{}
@@ -327,7 +327,7 @@ func (s *server) monVPS(cfg *config.Config) *monVPS {
 	}
 	v.Age = s.monAge(e.At, edgePollCadence(st))
 	if !e.Installed {
-		v.Empty = "The edge directory ~/" + cfg.EdgeDir + " has no compose.yml yet: install the edge files first."
+		v.Empty = "The edge directory " + edgeDirShown(cfg.SSHDir()) + " has no compose.yml yet: install the edge files first."
 		return v
 	}
 	want := map[string]string{}
@@ -378,7 +378,7 @@ func (s *server) monVPS(cfg *config.Config) *monVPS {
 	}
 	v.Meters = []monMeter{
 		meter("Memory", e.MemTotal, e.MemAvailable, "in use, Docker included"),
-		meter("Disk", e.DiskTotal, e.DiskAvailable, "the filesystem ~/"+cfg.EdgeDir+" is on"),
+		meter("Disk", e.DiskTotal, e.DiskAvailable, "the filesystem "+edgeDirShown(cfg.SSHDir())+" is on"),
 	}
 	return v
 }

@@ -193,7 +193,7 @@ func TestWebClientsAreStrict(t *testing.T) {
 	check("project", e.s.ops.project().Client(cfg, e.s.ops.keys(), nil))
 	var got []*remote.Client
 	var mu sync.Mutex
-	e.s.edge().steps.compose = func(ctx context.Context, c *remote.Client, cfg *config.Config, p project.Progress, action string) error {
+	e.s.edge().steps.compose = func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, action string) error {
 		mu.Lock()
 		got = append(got, c)
 		mu.Unlock()

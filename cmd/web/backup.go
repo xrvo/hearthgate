@@ -239,14 +239,7 @@ func checkRestore(c *backup.Contents) (*restored, error) {
 	}
 	var err error
 	rs.Settings = c.Files[project.SettingsFile]
-	// CZ2: the stored hearthgate.yml is the pages' document (config.Config:
-	// edge.ssh as user@host, agents with listen), so it is read as Apply reads
-	// it and carried over by settingsOf; ParseSettings alone refused any
-	// backup with SSH on or an agent.
-	cfg, err := config.Parse(rs.Settings)
-	if err == nil {
-		rs.parsed, err = settingsOf(cfg)
-	}
+	rs.parsed, err = config.ParseSettings(rs.Settings)
 	if err != nil {
 		return nil, fmt.Errorf("the backup's settings aren't valid: %w", err)
 	}

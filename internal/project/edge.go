@@ -38,11 +38,11 @@ type KeySource struct {
 // stderr receives the edge's standard error and notices; with nil, the
 // operations below report them as edge log events. Clients for the same
 // edge share one connection (remote's conn.go).
-func (p *Project) Client(cfg *config.Config, keys KeySource, stderr io.Writer) *remote.Client {
+func (p *Project) Client(cfg *config.Settings, keys KeySource, stderr io.Writer) *remote.Client {
 	return &remote.Client{
-		Target:     cfg.SSH,
-		Port:       cfg.SSHPort,
-		Dir:        cfg.EdgeDir,
+		Target:     cfg.SSHTarget(),
+		Port:       cfg.SSHPort(),
+		Dir:        cfg.SSHDir(),
 		KnownHosts: keys.KnownHosts,
 		KeyDir:     keys.KeyDir,
 		KeyDirName: keys.KeyDirName,
@@ -66,7 +66,7 @@ var errEdgeNoSSH = errors.New("edge.ssh is not set, so the edge cannot be reache
 // counting, never for showing as it is. M6's edge poll extends it with the
 // rest of what B5 lists.
 type EdgeState struct {
-	// Installed is false when edge.dir on the VPS holds no compose.yml;
+	// Installed is false when edge.ssh.dir on the VPS holds no compose.yml;
 	// nothing below is set then.
 	Installed bool
 	// Files maps each file the query asked about to its SHA-256 on the edge,
@@ -92,7 +92,7 @@ type EdgeState struct {
 	// MemTotal and MemAvailable are /proc/meminfo's, in bytes, when HasMem.
 	HasMem                 bool
 	MemTotal, MemAvailable uint64
-	// DiskTotal and DiskAvailable are `df -P` of edge.dir, in bytes, when
+	// DiskTotal and DiskAvailable are `df -P` of edge.ssh.dir, in bytes, when
 	// HasDisk.
 	HasDisk                  bool
 	DiskTotal, DiskAvailable uint64
@@ -107,7 +107,7 @@ func (s *EdgeState) HandshakeAge() (time.Duration, error) {
 
 // EdgeStateScript is the shell script QueryEdge runs on the edge. It prints
 // sections that each start with a "::name" line, which ParseEdgeState reads;
-// M6 appends its own sections before the final exit. dir is edge.dir and
+// M6 appends its own sections before the final exit. dir is edge.ssh.dir and
 // paths are bundle paths, both from the config and the renderer, never from
 // the edge. Neither reaches the shell unchecked: dir must pass the ssh.dir
 // grammar and is double-quoted (remote.QuoteDir), and each path must pass
@@ -151,13 +151,13 @@ func validEdgePath(p string) bool {
 }
 
 // QueryEdge asks the edge, in one connection, what is installed and running.
-// paths are the bundle files to checksum, relative to edge.dir. Its output
+// paths are the bundle files to checksum, relative to edge.ssh.dir. Its output
 // is parsed, never shown: the edge is not trusted.
-func QueryEdge(ctx context.Context, c CheckRemote, cfg *config.Config, paths []string) (*EdgeState, error) {
-	if cfg.SSH == "" {
+func QueryEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, paths []string) (*EdgeState, error) {
+	if cfg.Edge.SSH == nil {
 		return nil, errEdgeNoSSH
 	}
-	script, err := EdgeStateScript(cfg.EdgeDir, paths)
+	script, err := EdgeStateScript(cfg.SSHDir(), paths)
 	if err != nil {
 		return nil, err
 	}
@@ -231,30 +231,30 @@ func Differing(bundle render.Files, sums map[string]string) []string {
 }
 
 // EdgeUp starts the edge stack as it is installed on the VPS.
-func EdgeUp(ctx context.Context, c *remote.Client, cfg *config.Config, p Progress) error {
+func EdgeUp(ctx context.Context, c *remote.Client, cfg *config.Settings, p Progress) error {
 	return edgeCompose(ctx, c, cfg, p, "edge-up", "Starting the edge stack", "up -d --remove-orphans")
 }
 
 // EdgeDown stops the edge stack: every published hostname goes offline until
 // it starts again. Nothing is deleted. Callers ask for confirmation first.
-func EdgeDown(ctx context.Context, c *remote.Client, cfg *config.Config, p Progress) error {
+func EdgeDown(ctx context.Context, c *remote.Client, cfg *config.Settings, p Progress) error {
 	return edgeCompose(ctx, c, cfg, p, "edge-down", "Stopping the edge stack", "stop")
 }
 
 // EdgeRestart restarts the edge stack.
-func EdgeRestart(ctx context.Context, c *remote.Client, cfg *config.Config, p Progress) error {
+func EdgeRestart(ctx context.Context, c *remote.Client, cfg *config.Settings, p Progress) error {
 	return edgeCompose(ctx, c, cfg, p, "edge-restart", "Restarting the edge stack", "restart")
 }
 
 // edgeCompose runs one compose command on the edge, reporting its output as
 // it arrives. args is a constant of this file.
-func edgeCompose(ctx context.Context, c *remote.Client, cfg *config.Config, p Progress, step, what, args string) error {
-	if cfg.SSH == "" {
+func edgeCompose(ctx context.Context, c *remote.Client, cfg *config.Settings, p Progress, step, what, args string) error {
+	if cfg.Edge.SSH == nil {
 		return errEdgeNoSSH
 	}
 	defer edgeStderr(c, p, step)()
 	p.Emit(Event{Kind: EventStep, Step: step, Title: what})
-	p.Emit(Event{Kind: EventLog, Step: step, Text: fmt.Sprintf("%s on %s ...", what, cfg.SSH)})
+	p.Emit(Event{Kind: EventLog, Step: step, Text: fmt.Sprintf("%s on %s ...", what, cfg.SSHTarget())})
 	return c.ComposeStream(ctx, args, func(line string) {
 		p.Emit(Event{Kind: EventLog, Step: step, Text: line, Edge: true})
 	})
@@ -278,11 +278,11 @@ func ValidateLogs(service string, tail int) error {
 // EdgeLogs reports the last tail lines of the edge's logs, of one service or
 // of both, each as an edge log event. With follow it keeps reporting new
 // lines until ctx ends, which is how following stops: that returns nil.
-func EdgeLogs(ctx context.Context, c *remote.Client, cfg *config.Config, service string, tail int, follow bool, p Progress) error {
+func EdgeLogs(ctx context.Context, c *remote.Client, cfg *config.Settings, service string, tail int, follow bool, p Progress) error {
 	if err := ValidateLogs(service, tail); err != nil {
 		return err
 	}
-	if cfg.SSH == "" {
+	if cfg.Edge.SSH == nil {
 		return errEdgeNoSSH
 	}
 	const step = "edge-logs"

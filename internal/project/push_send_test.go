@@ -401,7 +401,7 @@ func TestSendEdgeFailures(t *testing.T) {
 func TestSendEdgeRefusesABadDir(t *testing.T) {
 	cfg := parse(t, sshConfig)
 	for _, dir := range []string{`x"; rm -rf ~; "`, "$(id)", "`id`", "../etc", "a/../../b", "-rf", "a b", "a\nb", "", ".", "/", "./", "//"} {
-		cfg.EdgeDir = dir
+		cfg.Edge.SSH.Dir = dir
 		f := &fakeSender{query: "::absent\n"}
 		if _, err := SendEdge(context.Background(), f, cfg, sendFiles(), "push", nil); err == nil || len(f.calls) != 0 {
 			t.Errorf("dir %q: err %v, calls %q", dir, err, f.calls)
@@ -410,8 +410,7 @@ func TestSendEdgeRefusesABadDir(t *testing.T) {
 			t.Errorf("dir %q made a script", dir)
 		}
 	}
-	cfg.SSH = ""
-	cfg.EdgeDir = "hearthgate"
+	cfg.Edge.SSH = nil
 	if f := (&fakeSender{}); func() error { _, err := SendEdge(context.Background(), f, cfg, sendFiles(), "push", nil); return err }() == nil || len(f.calls) != 0 {
 		t.Error("sent without edge.ssh")
 	}

@@ -88,23 +88,27 @@ func formatTLSError(hostname string, err error) string {
 	return cleanTLSText(err.Error(), maxTLSErrRunes)
 }
 
-// EdgeHTTPS is the address visitors connect to: edge.address:https_port.
-func EdgeHTTPS(cfg *config.Config) string {
-	return net.JoinHostPort(cfg.EdgeAddress, strconv.Itoa(cfg.HTTPSPort))
+// edgeHTTPSPort is the edge's public HTTPS port; tests dialing a local
+// listener override it explicitly.
+var edgeHTTPSPort = config.PublicHTTPSPort
+
+// EdgeHTTPS is the address visitors connect to: edge.address:443.
+func EdgeHTTPS(cfg *config.Settings) string {
+	return net.JoinHostPort(cfg.Edge.Address, strconv.Itoa(edgeHTTPSPort))
 }
 
 // TLSConfig is how the checks dial hostname through the edge: with the
 // hostname as SNI, verifying the chain only when tls.ca is the production CA,
 // the only one that chains to a root this machine trusts. Without the
 // verification, CertificateFinding still checks the name and the expiry.
-func TLSConfig(cfg *config.Config, hostname string) *tls.Config {
-	verify := cfg.TLSCA == config.CALetsEncrypt
+func TLSConfig(cfg *config.Settings, hostname string) *tls.Config {
+	verify := cfg.TLS.CA == config.CALetsEncrypt
 	return &tls.Config{ServerName: hostname, InsecureSkipVerify: !verify}
 }
 
 // CheckEndpoints runs CheckTLS for each published hostname, in the order of
 // cfg.Publish. onFinding, when set, gets each Finding as it is made.
-func CheckEndpoints(ctx context.Context, cfg *config.Config, onFinding func(Finding)) []Finding {
+func CheckEndpoints(ctx context.Context, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
 	for _, p := range cfg.Publish {
 		fs.add(CheckTLS(ctx, cfg, p.Hostname))
@@ -116,7 +120,7 @@ func CheckEndpoints(ctx context.Context, cfg *config.Config, onFinding func(Find
 // and inspects the certificate the home gateway presents through it. The
 // Finding's hop is the first that failed (HopEdge, HopGateway or
 // HopCertificate), or HopCertificate with StatusOK when all passed.
-func CheckTLS(ctx context.Context, cfg *config.Config, hostname string) Finding {
+func CheckTLS(ctx context.Context, cfg *config.Settings, hostname string) Finding {
 	addr := EdgeHTTPS(cfg)
 	dialer := &tls.Dialer{
 		NetDialer: &net.Dialer{
@@ -137,7 +141,7 @@ func CheckTLS(ctx context.Context, cfg *config.Config, hostname string) Finding 
 // hostname through addr (EdgeHTTPS) after a handshake that succeeded with
 // TLSConfig: whether there is one, whether it is for hostname, and how long
 // it has left at now. The hop is HopCertificate.
-func CertificateFinding(cfg *config.Config, hostname, addr string, certs []*x509.Certificate, now time.Time) Finding {
+func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x509.Certificate, now time.Time) Finding {
 	f := Finding{Hop: HopCertificate, Hostname: hostname, Status: StatusFail}
 	if len(certs) == 0 {
 		f.Message = fmt.Sprintf("%s: no certificate presented", hostname)
@@ -149,7 +153,7 @@ func CertificateFinding(cfg *config.Config, hostname, addr string, certs []*x509
 		f.Hints = []string{"something other than this gateway may be answering on " + addr, caddyLogs}
 		return f
 	}
-	verify := cfg.TLSCA == config.CALetsEncrypt
+	verify := cfg.TLS.CA == config.CALetsEncrypt
 	left := leaf.NotAfter.Sub(now)
 	days := int(left.Hours() / 24)
 	notRenewing := []string{"the gateway renews certificates on its own, so something is stopping it", caddyLogs}
@@ -159,7 +163,7 @@ func CertificateFinding(cfg *config.Config, hostname, addr string, certs []*x509
 		f.Hints = notRenewing
 	case !verify:
 		f.Status = StatusOK
-		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLSCA, days)
+		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLS.CA, days)
 	case left < CertificateRenewalWarning:
 		f.Message = fmt.Sprintf("%s: certificate expires in %d days and has not been renewed", hostname, days)
 		f.Hints = notRenewing
@@ -178,7 +182,7 @@ func CertificateFinding(cfg *config.Config, hostname, addr string, certs []*x509
 //     home. From here a dead tunnel looks the same; a caller that knows the
 //     tunnel's handshake age (MaxHandshakeAge) puts the blame there first;
 //   - HopCertificate: home answered with a certificate that is not valid.
-func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
+func TLSFailure(cfg *config.Settings, hostname, addr string, err error) Finding {
 	var op *net.OpError
 	var unknownCA x509.UnknownAuthorityError
 	var invalid x509.CertificateInvalidError
@@ -190,14 +194,14 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 		f.Message = fmt.Sprintf("%s: cannot connect to the edge at %s: %s", hostname, addr, formatTLSError(hostname, op.Err))
 		f.Hints = []string{
 			"if the edge stack is not running, start it from the Edge page",
-			fmt.Sprintf("open %d/tcp in the VPS firewall and in the provider's security group", cfg.HTTPSPort),
-			fmt.Sprintf("check edge.address (%s) in hearthgate.yml", cfg.EdgeAddress),
+			fmt.Sprintf("open %d/tcp in the VPS firewall and in the provider's security group", config.PublicHTTPSPort),
+			fmt.Sprintf("check edge.address (%s) in hearthgate.yml", cfg.Edge.Address),
 		}
 	case errors.As(err, &unknownCA), errors.As(err, &invalid), errors.As(err, &wrongHost):
 		f.Hop = HopCertificate
 		f.Message = fmt.Sprintf("%s: the certificate served through %s is not valid: %s", hostname, addr, formatTLSError(hostname, err))
 		f.Hints = []string{
-			fmt.Sprintf("a certificate is issued the first time a hostname is requested, and only if DNS for %s points at %s", hostname, cfg.EdgeAddress),
+			fmt.Sprintf("a certificate is issued the first time a hostname is requested, and only if DNS for %s points at %s", hostname, cfg.Edge.Address),
 			"if you are testing with tls.ca set to letsencrypt-staging or internal, set it in hearthgate.yml so check expects that",
 			caddyLogs,
 		}
@@ -207,7 +211,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 		f.Hints = []string{
 			"if the home stack is not running, start it: " + composeUp,
 			"if the tunnel check below fails, fix that first",
-			fmt.Sprintf("the gateway cannot answer for a hostname it has no certificate for; DNS for %s must point at %s", hostname, cfg.EdgeAddress),
+			fmt.Sprintf("the gateway cannot answer for a hostname it has no certificate for; DNS for %s must point at %s", hostname, cfg.Edge.Address),
 			caddyLogs,
 		}
 	}
@@ -219,7 +223,7 @@ func TLSFailure(cfg *config.Config, hostname, addr string, err error) Finding {
 // Caddy's 502 (cannot reach the app) or 504 (the app timed out), or 0 when
 // no HTTP answer came back at all, with err saying why. The hop is HopApp.
 // The checks send no requests, so only M5's probe makes it.
-func AppFailure(cfg *config.Config, hostname, addr string, status int, err error) Finding {
+func AppFailure(cfg *config.Settings, hostname, addr string, status int, err error) Finding {
 	app := "the app's container"
 	for _, p := range cfg.Publish {
 		if p.Hostname == hostname {

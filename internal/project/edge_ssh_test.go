@@ -46,7 +46,8 @@ func TestEdgeOpsOverSharedClient(t *testing.T) {
 	}, remotetest.Options{})
 	srv.WriteKnownHosts(t, known, nil)
 
-	cfg := &config.Config{SSH: srv.Target("me"), SSHPort: srv.Port, EdgeDir: "hearthgate-edge"}
+	_, host, _ := strings.Cut(srv.Target("me"), "@")
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: host, SSH: &config.SSHSettings{User: "me", Port: srv.Port, Dir: "hearthgate-edge"}}}
 	p := &Project{Dir: t.TempDir()}
 	c := p.Client(cfg, KeySource{KeyDir: keys, KnownHosts: known}, nil)
 	t.Cleanup(c.Disconnect)
@@ -70,11 +71,11 @@ func TestEdgeOpsOverSharedClient(t *testing.T) {
 	// Start, stop, restart, logs.
 	var events []Event
 	rec := Progress(func(e Event) { events = append(events, e) })
-	for _, op := range []func(context.Context, *config.Config, Progress) error{
-		func(ctx context.Context, cfg *config.Config, p Progress) error { return EdgeUp(ctx, c, cfg, p) },
-		func(ctx context.Context, cfg *config.Config, p Progress) error { return EdgeDown(ctx, c, cfg, p) },
-		func(ctx context.Context, cfg *config.Config, p Progress) error { return EdgeRestart(ctx, c, cfg, p) },
-		func(ctx context.Context, cfg *config.Config, p Progress) error {
+	for _, op := range []func(context.Context, *config.Settings, Progress) error{
+		func(ctx context.Context, cfg *config.Settings, p Progress) error { return EdgeUp(ctx, c, cfg, p) },
+		func(ctx context.Context, cfg *config.Settings, p Progress) error { return EdgeDown(ctx, c, cfg, p) },
+		func(ctx context.Context, cfg *config.Settings, p Progress) error { return EdgeRestart(ctx, c, cfg, p) },
+		func(ctx context.Context, cfg *config.Settings, p Progress) error {
 			return EdgeLogs(ctx, c, cfg, "nginx", 50, false, p)
 		},
 	} {

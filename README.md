@@ -273,11 +273,12 @@ The UI saves its settings as `hearthgate.yml` in the `hearthgate` volume. The Ho
 |---|---|---|
 | `edge.address` | required | Public IP or hostname of the VPS |
 | `edge.wireguard_port` | `51820` | Public UDP port for the tunnel |
-| `edge.ssh` | none | `user@host` for SSH access to the VPS; set on the Edge page |
-| `edge.ssh_port` | `22` | SSH port |
-| `edge.dir` | `hearthgate` | The edge directory on the VPS, relative to the SSH user's home |
-| `publish` | required | Map of public hostname → `container:port` on `hearthgate-dmz` |
-| `agents` | none | Map of name → `target` (`container:port` on `hearthgate-edge`, or `host:port`) and `listen` (the port for hubs, 45800–45898) |
+| `edge.ssh.user` | none | SSH user on the VPS; `edge.ssh` turns SSH access on (set on the Edge page) |
+| `edge.ssh.host` | `edge.address` | SSH host when it differs from `edge.address` |
+| `edge.ssh.port` | `22` | SSH port |
+| `edge.ssh.dir` | `hearthgate` | Edge directory on the VPS, relative to the SSH user's home |
+| `publish` | none | Map of public hostname → `container:port` on `hearthgate-dmz` |
+| `agents` | none | Map of name → `target` (`container:port` on `hearthgate-edge`, or `host:port`) and `port` (the port for hubs, 45800–45898) |
 | `tls.ca` | `letsencrypt` | `letsencrypt`, `letsencrypt-staging`, or `internal` (self-signed, for testing) |
 | `tls.email` | none | Contact address given to the certificate authority |
 

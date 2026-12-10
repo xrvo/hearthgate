@@ -170,17 +170,17 @@ func CheckHostnameDNS(ctx context.Context, lookup Lookup, edgeAddress, ca, hostn
 // order of cfg.Publish. When edge.address does not resolve, it returns the
 // one warning that says so. onFinding, when set, gets each Finding as it is
 // made.
-func CheckDNS(ctx context.Context, lookup Lookup, cfg *config.Config, onFinding func(Finding)) []Finding {
+func CheckDNS(ctx context.Context, lookup Lookup, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	ctx, cancel := context.WithTimeout(ctx, DNSTimeout)
 	defer cancel()
 	fs := &findings{onFinding: onFinding}
-	edge, err := ResolveEdge(ctx, lookup, cfg.EdgeAddress)
+	edge, err := ResolveEdge(ctx, lookup, cfg.Edge.Address)
 	if err != nil {
-		fs.add(EdgeUnresolved(cfg.EdgeAddress))
+		fs.add(EdgeUnresolved(cfg.Edge.Address))
 		return fs.list
 	}
 	for _, p := range cfg.Publish {
-		fs.add(LookupDNS(ctx, lookup, edge, p.Hostname).Finding(cfg.TLSCA))
+		fs.add(LookupDNS(ctx, lookup, edge, p.Hostname).Finding(cfg.TLS.CA))
 	}
 	return fs.list
 }

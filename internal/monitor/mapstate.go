@@ -200,7 +200,7 @@ func (v MapValue) StaleAfterAttr() int64 {
 
 // MapInput is what NewMapState needs besides the store.
 type MapInput struct {
-	Config   *config.Config
+	Config   *config.Settings
 	Settings Settings  // the cadences that decide staleness (Settings.Cadence); s.control.Settings() in cmd/web
 	Now      time.Time // from the Clock
 	// HostnameHref returns the page for a hostname, or nil for no links.
@@ -211,7 +211,7 @@ type MapInput struct {
 func NewMapState(r Reader, in MapInput) MapState {
 	b := &mapBuilder{r: r, in: in, cfg: in.Config, now: in.Now}
 	if b.cfg == nil {
-		b.cfg = &config.Config{}
+		b.cfg = &config.Settings{}
 	}
 	// Sampler cadences: an edge poll that runs only when asked counts as
 	// EdgeAskedCadence, so it is still greyed eventually.
@@ -224,7 +224,7 @@ func NewMapState(r Reader, in MapInput) MapState {
 type mapBuilder struct {
 	r                              Reader
 	in                             MapInput
-	cfg                            *config.Config
+	cfg                            *config.Settings
 	now                            time.Time
 	probeEvery, edgeEvery, gwEvery time.Duration
 
@@ -259,7 +259,7 @@ func (b *mapBuilder) build() MapState {
 	}
 	b.gw, b.gwOK = b.r.LatestGateway()
 	b.gwFresh = b.gwOK && !Stale(b.gw.At, b.now, b.gwEvery)
-	if b.cfg.SSH != "" {
+	if b.cfg.Edge.SSH != nil {
 		b.edge, b.edgeOK = b.r.LatestEdge()
 	}
 
@@ -331,7 +331,7 @@ func (b *mapBuilder) visitors() MapNode {
 
 // edgeLink is the public HTTPS port, as the probes see it.
 func (b *mapBuilder) edgeLink() MapLink {
-	l := MapLink{Label: fmt.Sprintf("%d/tcp", b.cfg.HTTPSPort)}
+	l := MapLink{Label: fmt.Sprintf("%d/tcp", config.PublicHTTPSPort)}
 	if len(b.probes) == 0 {
 		l.State, l.Value = MapOff, MapValue{Text: "nothing published"}
 		return l
@@ -397,17 +397,17 @@ func (b *mapBuilder) edgeLink() MapLink {
 // edgeNode is the VPS: its containers when SSH is set up, else what the
 // public port says.
 func (b *mapBuilder) edgeNode(link MapLink) MapNode {
-	n := MapNode{Title: b.cfg.EdgeAddress}
+	n := MapNode{Title: b.cfg.Edge.Address}
 	portState := link.State
 	if portState == MapOff {
 		portState = MapUnknown
 	}
-	if b.cfg.SSH == "" {
+	if b.cfg.Edge.SSH == nil {
 		switch link.State {
 		case MapBad:
-			n.Line = fmt.Sprintf("Refuses connections on %d", b.cfg.HTTPSPort)
+			n.Line = fmt.Sprintf("Refuses connections on %d", config.PublicHTTPSPort)
 		case MapOK:
-			n.Line = fmt.Sprintf("Answers on %d", b.cfg.HTTPSPort)
+			n.Line = fmt.Sprintf("Answers on %d", config.PublicHTTPSPort)
 		default:
 			n.Line = "Not probed lately"
 		}
@@ -428,7 +428,7 @@ func (b *mapBuilder) edgeNode(link MapLink) MapNode {
 		polled, n.Line = MapBad, "Edge stack not installed"
 		if fresh {
 			b.problems = append(b.problems, mapProblem{state: MapBad, hop: project.HopEdge,
-				msg:  fmt.Sprintf("the edge stack is not installed in %s on the VPS", b.cfg.EdgeDir),
+				msg:  fmt.Sprintf("the edge stack is not installed in %s on the VPS", b.cfg.SSHDir()),
 				hint: "install it from the Edge page"})
 		}
 	} else {
@@ -660,8 +660,8 @@ func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 	var states []MapStatus
 	answering, failing := 0, 0
 	for _, ag := range b.cfg.Agents {
-		a := MapAgent{Name: ag.Name, Target: ag.Target.String(), Port: ag.Listen}
-		p, seen := probes[ag.Listen]
+		a := MapAgent{Name: ag.Name, Target: ag.Target.String(), Port: ag.Port}
+		p, seen := probes[ag.Port]
 		fresh := b.gwFresh && seen && !Stale(p.At, b.now, AgentProbeInterval)
 		var problem string
 		switch {
@@ -678,11 +678,11 @@ func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 		case p.Status == AgentNotOnEdge:
 			a.State, a.Value = MapWarn, b.value("not on the edge", p.At, AgentProbeInterval)
 			failing++
-			problem = fmt.Sprintf("edge nginx has no server for agent %s on port %d", ag.Name, ag.Listen)
+			problem = fmt.Sprintf("edge nginx has no server for agent %s on port %d", ag.Name, ag.Port)
 		default: // AgentDown
 			a.State, a.Value = MapBad, b.value("not answering", p.At, AgentProbeInterval)
 			failing++
-			problem = fmt.Sprintf("agent %s does not answer from home on port %d", ag.Name, ag.Listen)
+			problem = fmt.Sprintf("agent %s does not answer from home on port %d", ag.Name, ag.Port)
 		}
 		if !fresh && a.Value.HasAge() {
 			a.State = MapUnknown

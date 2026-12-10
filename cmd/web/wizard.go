@@ -9,7 +9,7 @@
 // (edge-applied.json). Home's WireGuard idles until it finds wg0.conf at
 // start, so Generate ends with `docker compose restart wireguard`, and says
 // why. The draft's values are checked step by step with checkDoc, so the
-// messages are config.Parse's, shown by field.
+// messages are config.ParseSettings's, shown by field.
 //
 // Once a config exists the wizard refuses to run (a redirect to /), except to
 // finish the install step of the run that created it: Generate leaves a
@@ -145,7 +145,7 @@ func (d *wizDraft) doc() configDoc {
 	return doc
 }
 
-// keyStep is the step that shows a config.Parse problem by its key.
+// keyStep is the step that shows a config.ParseSettings problem by its key.
 func keyStep(key string) int {
 	switch {
 	case strings.HasPrefix(key, "edge."):
@@ -235,7 +235,7 @@ func (d *wizDraft) firstIncomplete(n int) int {
 
 // mapConfig is the draft as a config for the map beside the step: what has
 // been answered and is valid shows, the rest stays empty.
-func (d *wizDraft) mapConfig() *config.Config {
+func (d *wizDraft) mapConfig() *config.Settings {
 	const placeholderAddr = "192.0.2.1"
 	doc := d.doc()
 	blankAddr, blankPub := false, false
@@ -252,7 +252,7 @@ func (d *wizDraft) mapConfig() *config.Config {
 		}
 		if len(fe) == 0 {
 			if blankAddr {
-				cfg.EdgeAddress = ""
+				cfg.Edge.Address = ""
 			}
 			if blankPub {
 				cfg.Publish = nil
@@ -272,7 +272,7 @@ func (d *wizDraft) mapConfig() *config.Config {
 			}
 		}
 	}
-	return &config.Config{HTTPSPort: config.DefaultHTTPSPort, WireGuardPort: config.DefaultWireGuardPort}
+	return &config.Settings{Edge: config.EdgeSettings{WireGuardPort: config.DefaultWireGuardPort}}
 }
 
 // ---------------------------------------------------------------------------
@@ -300,6 +300,24 @@ type wizard struct {
 	saved                  bool            // the wizard's own save wrote hearthgate.yml
 	completed              bool            // the checklist was done and the wizard closed itself
 	install                wizInstallState // the edge install operation, as last seen
+	installDir             string          // chosen edge directory before SSH is enabled (or on manual path)
+	installPort            int             // chosen SSH port before SSH is enabled
+}
+
+func (wz *wizard) installOptions(cfg *config.Settings) (dir string, port int) {
+	if cfg != nil && cfg.Edge.SSH != nil {
+		return cfg.SSHDir(), cfg.SSHPort()
+	}
+	wz.mu.Lock()
+	dir, port = wz.installDir, wz.installPort
+	wz.mu.Unlock()
+	if dir == "" {
+		dir = config.DefaultSSHDir
+	}
+	if port == 0 {
+		port = config.DefaultSSHPort
+	}
+	return dir, port
 }
 
 var wizards sync.Map // *server → *wizard
@@ -534,7 +552,7 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 }
 
 // wizardMap is the status map for cfg, from the store's samples.
-func (s *server) wizardMap(cfg *config.Config) monitor.MapState {
+func (s *server) wizardMap(cfg *config.Settings) monitor.MapState {
 	var r monitor.Reader = nopReader{}
 	if s.store != nil {
 		r = s.store
@@ -798,13 +816,9 @@ const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.Cha
 // written into the volumes and vps-ip.json, then the edge files kept in
 // edge-applied.json for the install step. A name that doesn't resolve stops
 // it before anything is saved.
-func (s *server) generateProject(ctx context.Context, cfg *config.Config, progress project.Progress) error {
-	settings, err := settingsOf(cfg)
-	if err != nil {
-		return err
-	}
+func (s *server) generateProject(ctx context.Context, cfg *config.Settings, progress project.Progress) error {
 	p := s.ops.project()
-	plan, err := p.Setup(ctx, settings, progress)
+	plan, err := p.Setup(ctx, cfg, progress)
 	if errors.Is(err, project.ErrInitialized) {
 		// Generate again after a failed run: the keys stay.
 		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepKeys, Title: "Use the key pairs already made"})
@@ -813,7 +827,7 @@ func (s *server) generateProject(ctx context.Context, cfg *config.Config, progre
 			return err
 		}
 		progress.Emit(project.Event{Kind: project.EventStep, Step: project.StepRender, Title: "Resolve the VPS address and render both stacks"})
-		if plan, err = p.Prepare(ctx, settings, st); err != nil {
+		if plan, err = p.Prepare(ctx, cfg, st); err != nil {
 			return err
 		}
 		_, err = p.ApplyPlan(plan, nil, false, progress)
@@ -831,25 +845,56 @@ func (s *server) generateProject(ctx context.Context, cfg *config.Config, progre
 // The edge's directory and SSH port (the install step's Advanced toggles)
 
 // wizardSaveOptions saves the install step's Advanced fields that the form
-// has: edge.dir and, on the SSH path, edge.ssh_port, through configedit.go.
+// has: edge.ssh.dir and, on the SSH path, edge.ssh.port. When SSH is already
+// enabled they are saved to hearthgate.yml through configedit.go; before SSH
+// is turned on (or on the manual path) they are validated against the same
+// grammars and kept in memory until deploy writes edge.ssh.
 func (s *server) wizardSaveOptions(r *http.Request) (*configForm, error) {
 	f := readConfigForm(r)
 	hasDir, hasPort := r.PostForm.Has("dir"), r.PostForm.Has("ssh-port")
 	dir := f.Text("dir")
 	port := 0
 	if hasPort {
-		port = f.Port("ssh-port", "edge.ssh_port")
+		port = f.Port("ssh-port", "edge.ssh.port")
 	}
-	err := s.configEdit().save(f, "Change where the edge is installed", func(d *configDoc) error {
-		if hasDir {
-			d.EdgeDir = dir
-		}
-		if hasPort {
-			d.SSHPort = port
-		}
-		return nil
-	})
-	return f, err
+	if hasDir && dir != "" && !config.ValidSSHDir(dir) {
+		f.Errs.add("edge.ssh.dir", fmt.Sprintf("edge.ssh.dir %q may only contain letters, digits, '/', '_', '.', '-', no '..', at most %d characters", dir, config.MaxSSHDirLen))
+	}
+	cur, err := s.configEdit().load()
+	if err != nil {
+		return f, err
+	}
+	switch {
+	case f.Hash() != cur.Hash:
+		return f, errConfigStale
+	case cur.Outside():
+		return f, errConfigOutside
+	}
+	if len(f.Errs) > 0 {
+		return f, errConfigInvalid
+	}
+	if cur.Cfg != nil && cur.Cfg.Edge.SSH != nil {
+		err = s.configEdit().save(f, "Change where the edge is installed", func(d *configDoc) error {
+			if hasDir {
+				d.SSH.Dir = dir
+			}
+			if hasPort {
+				d.SSH.Port = port
+			}
+			return nil
+		})
+		return f, err
+	}
+	wz := s.wizard()
+	wz.mu.Lock()
+	if hasDir {
+		wz.installDir = dir
+	}
+	if hasPort {
+		wz.installPort = port
+	}
+	wz.mu.Unlock()
+	return f, nil
 }
 
 // setupOptions saves the install step's Advanced fields on the copy-the-files

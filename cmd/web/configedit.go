@@ -2,14 +2,14 @@
 //
 // The UI owns hearthgate.yml. A page edits it as a configDoc: it reads the
 // posted form with a configForm, changes the doc in configEditor.save, and
-// save checks the result with config.Parse, attaching each problem to the
+// save checks the result with config.ParseSettings, attaching each problem to the
 // field it names, writes the canonical YAML with the "managed by" header in
 // place, and records its hash in Hearthgate's data volume (configedit_store.go).
 //
 // The YAML is built as a yaml.Node tree and encoded by yaml.v3, never by
 // printing values into text; the bytes are then decoded again and must give
 // back the same tree, so no value, however hostile, can add a key or change
-// the document's shape. Only then does config.Parse see it.
+// the document's shape. Only then does config.ParseSettings see it.
 package main
 
 import (
@@ -43,12 +43,8 @@ const configHeader = `# Managed by the Hearthgate web UI. It rewrites this file 
 // holds only what was chosen.
 type configDoc struct {
 	EdgeAddress   string
-	SSH           string // set only by SSH setup or a new file
-	SSHPort       int
-	EdgeDir       string
+	SSH           *docSSH // set only by SSH setup or a new file; nil when SSH is off
 	WireGuardPort int
-	HTTPSPort     int
-	HTTPPort      int
 
 	Publish []docHost  // written sorted by hostname
 	Agents  []docAgent // written sorted by name
@@ -57,28 +53,39 @@ type configDoc struct {
 	TLSEmail string
 }
 
+// docSSH is edge.ssh as edited.
+type docSSH struct {
+	Host string // "" means EdgeAddress
+	Port int
+	User string
+	Dir  string
+}
+
 // docHost is one published hostname: publish.<Hostname>: <Target>.
 type docHost struct{ Hostname, Target string }
 
-// docAgent is one agent. Listen 0, or the target's own port, writes the
-// short form "container:port".
+// docAgent is one agent: agents.<Name>: {target: <Target>, port: <Port>}.
 type docAgent struct {
 	Name, Target string
-	Listen       int
+	Port         int
 }
 
 // docOf returns the doc of a parsed config.
-func docOf(c *config.Config) configDoc {
+func docOf(c *config.Settings) configDoc {
 	d := configDoc{
-		EdgeAddress: c.EdgeAddress, SSH: c.SSH, SSHPort: c.SSHPort, EdgeDir: c.EdgeDir,
-		WireGuardPort: c.WireGuardPort, HTTPSPort: c.HTTPSPort, HTTPPort: c.HTTPPort,
-		TLSCA: c.TLSCA, TLSEmail: c.TLSEmail,
+		EdgeAddress:   c.Edge.Address,
+		WireGuardPort: c.Edge.WireGuardPort,
+		TLSCA:         c.TLS.CA,
+		TLSEmail:      c.TLS.Email,
+	}
+	if ssh := c.Edge.SSH; ssh != nil {
+		d.SSH = &docSSH{Host: ssh.Host, Port: ssh.Port, User: ssh.User, Dir: ssh.Dir}
 	}
 	for _, p := range c.Publish {
 		d.Publish = append(d.Publish, docHost{p.Hostname, p.Target.String()})
 	}
 	for _, a := range c.Agents {
-		d.Agents = append(d.Agents, docAgent{a.Name, a.Target.String(), a.Listen})
+		d.Agents = append(d.Agents, docAgent{a.Name, a.Target.String(), a.Port})
 	}
 	return d
 }
@@ -142,7 +149,7 @@ func (fe fieldErrors) For(key string) []string {
 }
 
 // Except returns the problems with none of keys: a form lists them at its
-// top, so nothing config.Parse says is lost.
+// top, so nothing config.ParseSettings says is lost.
 func (fe fieldErrors) Except(keys ...string) []string {
 	var out []string
 	for _, e := range fe {
@@ -153,7 +160,7 @@ func (fe fieldErrors) Except(keys ...string) []string {
 	return out
 }
 
-// parseErrors splits config.Parse's error into problems by field.
+// parseErrors splits config.ParseSettings's error into problems by field.
 func parseErrors(err error) fieldErrors {
 	var msgs []string
 	if j, ok := err.(interface{ Unwrap() []error }); ok {
@@ -170,15 +177,16 @@ func parseErrors(err error) fieldErrors {
 	return fe
 }
 
-// configKeys are the scalar fields config.Parse names at the start of its
+// configKeys are the scalar fields config.ParseSettings names at the start of its
 // messages.
 var configKeys = []string{
-	"edge.address", "edge.ssh", "edge.ssh_port", "edge.dir", "edge.wireguard_port",
-	"edge.https_port", "edge.http_port", "tls.ca", "tls.email",
+	"edge.address", "edge.wireguard_port",
+	"edge.ssh.host", "edge.ssh.port", "edge.ssh.user", "edge.ssh.dir",
+	"tls.ca", "tls.email",
 	"publish", "agents",
 }
 
-// errorKey returns the field a message of config.Parse names. Its messages
+// errorKey returns the field a message of config.ParseSettings names. Its messages
 // start with the field ("tls.email ..."), with "publish.<host>: " or
 // "agents.<name>: ", or with "publish: " or "agents: " and the entry's key
 // quoted.
@@ -216,7 +224,7 @@ func errorKey(msg string) string {
 const configHashField = "config-hash"
 
 // configForm reads a posted config form. Problems with what was typed go in
-// Errs, keyed like config.Parse's (fieldError); save adds Parse's own.
+// Errs, keyed like config.ParseSettings's (fieldError); save adds ParseSettings's own.
 type configForm struct {
 	r    *http.Request
 	Errs fieldErrors
@@ -254,7 +262,7 @@ const maxValueLen = 512
 // checkDoc returns d as hearthgate.yml and the config it parses to, or its
 // problems by field. err is for a failure of the encoder itself, never for
 // what was typed.
-func checkDoc(d configDoc) (out []byte, cfg *config.Config, fe fieldErrors, err error) {
+func checkDoc(d configDoc) (out []byte, cfg *config.Settings, fe fieldErrors, err error) {
 	text := func(key, v string) {
 		label := key // a hostname or agent name as typed, so possibly hostile
 		if !utf8.ValidString(key) || strings.ContainsFunc(key, unicode.IsControl) || len(key) > 2*maxValueLen {
@@ -270,8 +278,11 @@ func checkDoc(d configDoc) (out []byte, cfg *config.Config, fe fieldErrors, err 
 		}
 	}
 	text("edge.address", d.EdgeAddress)
-	text("edge.ssh", d.SSH)
-	text("edge.dir", d.EdgeDir)
+	if d.SSH != nil {
+		text("edge.ssh.host", d.SSH.Host)
+		text("edge.ssh.user", d.SSH.User)
+		text("edge.ssh.dir", d.SSH.Dir)
+	}
 	text("tls.ca", d.TLSCA)
 	text("tls.email", d.TLSEmail)
 	seen := map[string]bool{}
@@ -303,7 +314,7 @@ func checkDoc(d configDoc) (out []byte, cfg *config.Config, fe fieldErrors, err 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	cfg, perr := config.Parse(out)
+	cfg, perr := config.ParseSettings(out)
 	if perr != nil {
 		return nil, nil, parseErrors(perr), nil
 	}
@@ -339,21 +350,24 @@ func docTree(d configDoc) *yaml.Node {
 	top := ymap()
 	edge := ymap()
 	yadd(edge, "address", ystr(d.EdgeAddress))
-	if d.SSH != "" {
-		yadd(edge, "ssh", ystr(d.SSH))
-	}
 	port := func(m *yaml.Node, key string, v, def int) {
 		if v != 0 && v != def {
 			yadd(m, key, yint(v))
 		}
 	}
-	port(edge, "ssh_port", d.SSHPort, config.DefaultSSHPort)
-	if d.EdgeDir != "" && d.EdgeDir != config.DefaultEdgeDir {
-		yadd(edge, "dir", ystr(d.EdgeDir))
-	}
 	port(edge, "wireguard_port", d.WireGuardPort, config.DefaultWireGuardPort)
-	port(edge, "https_port", d.HTTPSPort, config.DefaultHTTPSPort)
-	port(edge, "http_port", d.HTTPPort, config.DefaultHTTPPort)
+	if d.SSH != nil {
+		ssh := ymap()
+		if d.SSH.Host != "" {
+			yadd(ssh, "host", ystr(d.SSH.Host))
+		}
+		port(ssh, "port", d.SSH.Port, config.DefaultSSHPort)
+		yadd(ssh, "user", ystr(d.SSH.User))
+		if d.SSH.Dir != "" && d.SSH.Dir != config.DefaultSSHDir {
+			yadd(ssh, "dir", ystr(d.SSH.Dir))
+		}
+		yadd(edge, "ssh", ssh)
+	}
 	yadd(top, "edge", edge)
 
 	if len(d.Publish) > 0 {
@@ -370,15 +384,10 @@ func docTree(d configDoc) *yaml.Node {
 		sort.SliceStable(agents, func(i, j int) bool { return agents[i].Name < agents[j].Name })
 		m := ymap()
 		for _, a := range agents {
-			_, tport, _ := strings.Cut(a.Target, ":")
-			if a.Listen == 0 || strconv.Itoa(a.Listen) == tport {
-				yadd(m, a.Name, ystr(a.Target))
-				continue
-			}
-			long := ymap()
-			yadd(long, "target", ystr(a.Target))
-			yadd(long, "listen", yint(a.Listen))
-			yadd(m, a.Name, long)
+			entry := ymap()
+			yadd(entry, "target", ystr(a.Target))
+			yadd(entry, "port", yint(a.Port))
+			yadd(m, a.Name, entry)
 		}
 		yadd(top, "agents", m)
 	}

@@ -37,8 +37,8 @@ var tunnelPoll = 3 * time.Second
 // not be reached, if that was the problem), or ctx's error. Failing to reach
 // the edge usually only means asking again; a sign-in or host-key refusal
 // cannot resolve by waiting, so it is returned at once.
-func WaitForTunnel(ctx context.Context, c *remote.Client, cfg *config.Config, wait time.Duration, p Progress) error {
-	if cfg.SSH == "" {
+func WaitForTunnel(ctx context.Context, c *remote.Client, cfg *config.Settings, wait time.Duration, p Progress) error {
+	if cfg.Edge.SSH == nil {
 		return errEdgeNoSSH
 	}
 	const step = "wait-tunnel"
@@ -56,7 +56,7 @@ func permanentEdgeError(err error) bool {
 		errors.Is(err, remote.ErrHostKeyUnknown)
 }
 
-func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Config, wait time.Duration) error {
+func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Settings, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	var last error
 	for {
@@ -185,12 +185,13 @@ const edgeNginxKept = ".nginx.conf.old"
 // the edge's previous nginx.conf back (EdgeSend.Restored). step is
 // the progress step its events go to. Recording what the edge has is the
 // caller's (EdgeSend.Has). Its errors say whether the edge took the files.
-func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render.Files, step string, p Progress) (*EdgeSend, error) {
+func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge render.Files, step string, p Progress) (*EdgeSend, error) {
 	res := &EdgeSend{}
-	if cfg.SSH == "" {
+	if cfg.Edge.SSH == nil {
 		return res, errEdgeNoSSH
 	}
-	if _, err := edgeSendDir(cfg.EdgeDir); err != nil {
+	dir := cfg.SSHDir()
+	if _, err := edgeSendDir(dir); err != nil {
 		return res, err
 	}
 	for _, f := range EdgeFilePaths {
@@ -203,7 +204,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 	}
 	log := func(text string) { p.Emit(Event{Kind: EventLog, Step: step, Text: text}) }
 	p.Emit(Event{Kind: EventStep, Step: step, Title: "Update the edge"})
-	log(fmt.Sprintf("Comparing the edge files with %s:%s ...", cfg.SSH, cfg.EdgeDir))
+	log(fmt.Sprintf("Comparing the edge files with %s:%s ...", cfg.SSHTarget(), dir))
 	st, err := QueryEdge(ctx, c, cfg, EdgeFilePaths)
 	if err != nil {
 		return res, fmt.Errorf("the edge didn't take its new files: %w", err)
@@ -237,7 +238,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Config, edge render
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
 	copiedMark, restoredMark, actionPrefix := edgeMarkers(nonce)
-	script, err := edgeSendScript(cfg.EdgeDir, res.Sent, res.Actions, nonce)
+	script, err := edgeSendScript(dir, res.Sent, res.Actions, nonce)
 	if err != nil {
 		return res, err
 	}

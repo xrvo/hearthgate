@@ -114,7 +114,7 @@ func (d *EventDetector) Retain(published []string) {
 
 // Probe feeds one probe of one hostname; cfg is the config it was probed
 // with (only tls.ca is read).
-func (d *EventDetector) Probe(cfg *config.Config, s ProbeSample) {
+func (d *EventDetector) Probe(cfg *config.Settings, s ProbeSample) {
 	d.mu.Lock()
 	h := d.host(s.Hostname)
 	if h == nil || s.At.Before(h.last) {
@@ -151,7 +151,7 @@ func (d *EventDetector) Probe(cfg *config.Config, s ProbeSample) {
 	d.send(out)
 }
 
-func (h *hostEvents) certEvents(cfg *config.Config, s ProbeSample) []Event {
+func (h *hostEvents) certEvents(cfg *config.Settings, s ProbeSample) []Event {
 	if s.CertExpiry.IsZero() {
 		return nil
 	}
@@ -162,7 +162,7 @@ func (h *hostEvents) certEvents(cfg *config.Config, s ProbeSample) []Event {
 	}
 	ca := ""
 	if cfg != nil {
-		ca = cfg.TLSCA
+		ca = cfg.TLS.CA
 	}
 	if ca != h.certCA {
 		// A different CA issues a different certificate: a new baseline,

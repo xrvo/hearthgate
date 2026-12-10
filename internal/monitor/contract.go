@@ -100,7 +100,7 @@ func (t systemTimer) Reset(d time.Duration) bool { return t.t.Reset(d) }
 // Probe: implemented by PublicProbe, called by the sampler for each published hostname.
 
 // Probe checks one published hostname from home the way a visitor reaches
-// it: DNS (cached for DNSCacheTTL), TCP to cfg.EdgeAddress:cfg.HTTPSPort, TLS
+// it: DNS (cached for DNSCacheTTL), TCP to cfg.Edge.Address:443, TLS
 // with the hostname as SNI, then HEAD / with the probe's User-Agent.
 // Implementations are safe for concurrent use, one call per hostname at a
 // time.
@@ -108,7 +108,7 @@ type Probe interface {
 	// Probe never returns an error: every failure is a classified sample.
 	// When ctx is cancelled the sample is meaningless; callers check
 	// ctx.Err() and drop it. Each step is bounded by ProbeTimeout.
-	Probe(ctx context.Context, cfg *config.Config, t ProbeTarget) ProbeSample
+	Probe(ctx context.Context, cfg *config.Settings, t ProbeTarget) ProbeSample
 }
 
 // ProbeTarget is one hostname to probe.
@@ -233,12 +233,12 @@ type EdgePoll interface {
 	// Poll returns an error when edge.ssh is unset (without running
 	// anything), when SSH fails, or when ctx ends while waiting for the
 	// lock. paths are the edge bundle's files to checksum, relative to
-	// edge.dir.
+	// edge.ssh.dir.
 	//
 	// A failed poll is not retried in a loop: the sampler records nothing,
 	// LatestEdge keeps the previous sample until it goes stale, and the next
 	// tick or Kick reconnects.
-	Poll(ctx context.Context, cfg *config.Config, paths []string) (EdgeSample, error)
+	Poll(ctx context.Context, cfg *config.Settings, paths []string) (EdgeSample, error)
 }
 
 // EdgeSample is one poll of the edge. Produced by EdgePoller; recorded by the
@@ -246,7 +246,7 @@ type EdgePoll interface {
 // meters, and file marks).
 type EdgeSample struct {
 	At        time.Time // when the poll started, from the Clock
-	Installed bool      // edge.dir holds a compose.yml; when false, nothing below is set
+	Installed bool      // edge.ssh.dir holds a compose.yml; when false, nothing below is set
 
 	// Files maps each requested path that exists on the edge to its
 	// SHA-256, lower-case hex. A missing file has no entry.
@@ -261,8 +261,8 @@ type EdgeSample struct {
 	Load1, Load5, Load15 float64 // /proc/loadavg; non-negative
 	MemTotal             uint64  // bytes, /proc/meminfo MemTotal
 	MemAvailable         uint64  // bytes, /proc/meminfo MemAvailable
-	DiskTotal            uint64  // bytes, `df -P` of edge.dir
-	DiskAvailable        uint64  // bytes, `df -P` of edge.dir
+	DiskTotal            uint64  // bytes, `df -P` of edge.ssh.dir
+	DiskAvailable        uint64  // bytes, `df -P` of edge.ssh.dir
 }
 
 // EdgeContainer is one of the edge stack's containers.
@@ -540,7 +540,7 @@ type Event struct {
 	Message   string      `json:"message,omitempty"`
 	Expiry    time.Time   `json:"expiry,omitzero"`
 	Addrs     []string    `json:"addrs,omitempty"`
-	Files     []string    `json:"files,omitempty"` // paths relative to edge.dir, sorted
+	Files     []string    `json:"files,omitempty"` // paths relative to edge.ssh.dir, sorted
 	By        string      `json:"by,omitempty"`    // who or what marked files: "user", "push", "poll", or observed "handshake", "port", "agent"
 	Operation string      `json:"operation,omitempty"`
 	OK        bool        `json:"ok,omitempty"`

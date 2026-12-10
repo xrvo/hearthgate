@@ -66,7 +66,7 @@ const HostTarget = "host"
 
 // DefaultSSHDir is the edge directory on the VPS, relative to the SSH user's
 // home directory.
-const DefaultSSHDir = "hearthgate-edge"
+const DefaultSSHDir = "hearthgate"
 
 // Size caps. Every value that reaches a rendered file or an SSH command is
 // checked against its pattern and these caps before anything renders.
@@ -128,6 +128,11 @@ type TLSSettings struct {
 	Email string // optional ACME contact
 }
 
+// Endpoint is the WireGuard endpoint the home gateway dials.
+func (s *Settings) Endpoint() string {
+	return net.JoinHostPort(s.Edge.Address, strconv.Itoa(orDefault(s.Edge.WireGuardPort, DefaultWireGuardPort)))
+}
+
 // SSHHost is the host Hearthgate connects to over SSH, or "" with SSH off.
 func (s *Settings) SSHHost() string {
 	switch {
@@ -137,6 +142,30 @@ func (s *Settings) SSHHost() string {
 		return s.Edge.SSH.Host
 	}
 	return s.Edge.Address
+}
+
+// SSHTarget is user@host for SSH, or "" when SSH is off.
+func (s *Settings) SSHTarget() string {
+	if s.Edge.SSH == nil {
+		return ""
+	}
+	return s.Edge.SSH.User + "@" + s.SSHHost()
+}
+
+// SSHPort is the SSH port (DefaultSSHPort when SSH is off or unset).
+func (s *Settings) SSHPort() int {
+	if s.Edge.SSH == nil {
+		return DefaultSSHPort
+	}
+	return orDefault(s.Edge.SSH.Port, DefaultSSHPort)
+}
+
+// SSHDir is the edge directory on the VPS (DefaultSSHDir when SSH is off).
+func (s *Settings) SSHDir() string {
+	if s.Edge.SSH == nil {
+		return DefaultSSHDir
+	}
+	return s.Edge.SSH.Dir
 }
 
 // Upstream is the address edge nginx relays the agent's port to:
@@ -323,7 +352,7 @@ func ParseSettings(data []byte) (*Settings, error) {
 		if !reSSHUser.MatchString(ssh.User) {
 			fail("edge.ssh.user %q must be a user name (letters, digits, '_', '.', '-'; at most %d)", ssh.User, MaxSSHUserLen)
 		}
-		if !validSSHDir(ssh.Dir) {
+		if !ValidSSHDir(ssh.Dir) {
 			fail("edge.ssh.dir %q may only contain letters, digits, '/', '_', '.', '-', no '..', at most %d characters", ssh.Dir, MaxSSHDirLen)
 		}
 		s.Edge.SSH = ssh
@@ -441,7 +470,8 @@ func (s *Settings) Encode() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func validSSHDir(d string) bool {
+// ValidSSHDir reports whether d satisfies the edge.ssh.dir grammar.
+func ValidSSHDir(d string) bool {
 	return len(d) <= MaxSSHDirLen && reDir.MatchString(d) && !strings.Contains(d, "..") && !strings.HasPrefix(d, "-")
 }
 

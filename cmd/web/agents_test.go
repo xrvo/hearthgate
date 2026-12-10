@@ -22,7 +22,7 @@ import (
 func (c *configHarness) agentList() string {
 	var got []string
 	for _, a := range c.cfg().Agents {
-		got = append(got, a.Name+" "+a.Target.String()+" "+strconv.Itoa(a.Listen))
+		got = append(got, a.Name+" "+a.Target.String()+" "+strconv.Itoa(a.Port))
 	}
 	return strings.Join(got, "|")
 }
@@ -80,23 +80,6 @@ func TestAgentFormsOfferTheNextFreePort(t *testing.T) {
 	wantContains(t, "new", c.body("/agents/new"), `value="45801"`)
 	wantContains(t, "edit", c.body("/agents/edit?name=beszel"), `value="beszel-agent:45876"`, `name="port"`, `value="45876"`)
 	wantContains(t, "edit", c.body("/agents/edit?name=a"), `value="45800"`)
-}
-
-// An older file's agent on a port hubs can't use (the old listen form) is
-// listed with the reason, and its form offers a free port.
-func TestAgentOutOfRangeFromAnOlderFile(t *testing.T) {
-	c := newConfigHarness(t, configTestDoc+"  old: old-agent:9100\n")
-	c.adopt()
-	body := c.body("/agents")
-	wantContains(t, "/agents", body, "old-agent:9100", "isn't a port hubs can use")
-	if strings.Contains(body, "gateway:9100") {
-		t.Error("gateway:9100 shown for a port hubs can't use")
-	}
-	wantContains(t, "edit", c.body("/agents/edit?name=old"), `value="old-agent:9100"`, `value="45800"`)
-	wantRedirect(t, c.send("/agents/edit", "name", "old", "target", "old-agent:9100"), "/agents?msg=saved")
-	if got := c.agentList(); got != "beszel beszel-agent:45876 45876|old old-agent:9100 45800" {
-		t.Errorf("agents = %q", got)
-	}
 }
 
 // Hostile names, targets and ports are refused with a 422 and leave the
@@ -198,8 +181,8 @@ func waitChecked(t *testing.T, c *configHarness, f *agentCheckRemote, n int) {
 // CM3: an agent shown down says why, from the edge, at most once a minute;
 // a host agent that timed out shows its INPUT rule; without SSH nothing runs.
 func TestAgentsDownSaysWhy(t *testing.T) {
-	doc := strings.Replace(configTestDoc, "address: 198.51.100.7   # the VPS", "address: 198.51.100.7   # the VPS\n  ssh: me@198.51.100.7", 1) +
-		"  node: {target: host:9100, listen: 45801}\n  ok: {target: ok-agent:1, listen: 45802}\n"
+	doc := strings.Replace(configTestDoc, "address: 198.51.100.7   # the VPS", "address: 198.51.100.7   # the VPS\n  ssh:\n    user: me", 1) +
+		"  node: {target: host:9100, port: 45801}\n  ok: {target: ok-agent:1, port: 45802}\n"
 	c := newConfigHarness(t, doc)
 	c.adopt()
 	st := &fake.Store{}
@@ -210,7 +193,7 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	}})
 	c.s.store = st
 	f := &agentCheckRemote{out: "45876 noname\n45801 timeout\n45802 open\n"}
-	c.s.agentEdge().remote = func(*config.Config) (project.CheckRemote, func()) { return f, func() {} }
+	c.s.agentEdge().remote = func(*config.Settings) (project.CheckRemote, func()) { return f, func() {} }
 
 	wantContains(t, "/agents", c.body("/agents"), "Down", "Answering", "Asking the edge why")
 	waitChecked(t, c, f, 1)
@@ -237,7 +220,7 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	c2.adopt()
 	c2.s.store = st
 	f2 := &agentCheckRemote{}
-	c2.s.agentEdge().remote = func(*config.Config) (project.CheckRemote, func()) { return f2, func() {} }
+	c2.s.agentEdge().remote = func(*config.Settings) (project.CheckRemote, func()) { return f2, func() {} }
 	body = c2.body("/agents")
 	time.Sleep(50 * time.Millisecond)
 	if f2.count() != 0 || strings.Contains(body, "Asking the edge") || !strings.Contains(body, "Down") {

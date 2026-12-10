@@ -439,7 +439,7 @@ func TestLiveReturnsWhenTheClientCancels(t *testing.T) {
 // tried would be dropped from the stream.
 func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	o := newOpsHarness(t)
-	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh: deploy@198.51.100.7\n", 1)
+	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
 	o.pending.set(doc + opsTestAgent)
 	o.apply()
 
