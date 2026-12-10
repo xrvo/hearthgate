@@ -226,6 +226,7 @@ func (p *PublicProbe) path(ctx context.Context, cfg *config.Settings, t ProbeTar
 		var unverified *tls.CertificateVerificationError
 		if errors.As(err, &unverified) && len(unverified.UnverifiedCertificates) > 0 {
 			s.CertExpiry = unverified.UnverifiedCertificates[0].NotAfter
+			s.CertIssued = unverified.UnverifiedCertificates[0].NotBefore
 		}
 		f := project.TLSFailure(cfg, hostname, addr, err)
 		if f.Hop == project.HopGateway {
@@ -238,6 +239,7 @@ func (p *PublicProbe) path(ctx context.Context, cfg *config.Settings, t ProbeTar
 	now := p.clock.Now()
 	if len(certs) > 0 {
 		s.CertExpiry = certs[0].NotAfter
+		s.CertIssued = certs[0].NotBefore
 	}
 	if f := project.CertificateFinding(cfg, hostname, addr, certs, now); f.Status != project.StatusOK {
 		if !usable(certs, hostname, now) {
@@ -390,7 +392,7 @@ func dnsResult(a project.DNSAnswer) (DNSResult, []string) {
 
 // usable reports whether a visitor's browser could still use the
 // certificate: it is there, names hostname and has not expired. One that
-// works but has under CertificateRenewalWarning left only warns.
+// works but is project.CertificateLate only warns.
 func usable(certs []*x509.Certificate, hostname string, now time.Time) bool {
 	return len(certs) > 0 && certs[0].VerifyHostname(hostname) == nil && now.Before(certs[0].NotAfter)
 }

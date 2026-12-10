@@ -350,8 +350,8 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 	cert := hostTile{Label: "Certificate", Value: "–", Sub: "not seen yet"}
 	if p, ok := r.LatestProbe(name); ok && !p.CertExpiry.IsZero() {
 		days := certDays(p.CertExpiry, now)
-		cert.Value, cert.Warn = plural(days, "day"), days < 14
-		cert.Sub = caLabel(cfg.TLS.CA) + " · Caddy renews it with 30 days left"
+		cert.Value, cert.Warn = plural(days, "day"), project.CertificateLate(p.CertIssued, p.CertExpiry, now)
+		cert.Sub = caLabel(cfg.TLS.CA) + " · Caddy renews it with a third of its lifetime left"
 		switch {
 		case days < 0:
 			cert.Value, cert.Sub = "expired", "and not renewed: docker compose logs caddy"

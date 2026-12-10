@@ -155,6 +155,7 @@ type ProbeSample struct {
 
 	HTTPStatus    int       // the HEAD answer's status; 0 when there was none
 	CertExpiry    time.Time // the leaf certificate's NotAfter; zero when none was seen
+	CertIssued    time.Time // the same certificate's NotBefore, for project.CertificateLate
 	HandshakeOnly bool      // the mode this sample was taken in
 }
 
@@ -489,7 +490,7 @@ const (
 	EventTunnelDown       EventKind = "tunnel.down"              //
 	EventTunnelUp         EventKind = "tunnel.up"                //
 	EventCertRenewed      EventKind = "certificate.renewed"      // Hostname, Expiry (the new one): the expiry jumped forward
-	EventCertNotRenewing  EventKind = "certificate.not_renewing" // Hostname, Expiry: within project.CertificateRenewalWarning
+	EventCertNotRenewing  EventKind = "certificate.not_renewing" // Hostname, Expiry: project.CertificateLate
 	EventDNSChanged       EventKind = "dns.changed"              // Hostname, Addrs (the new answer; nil when it no longer resolves)
 	EventEdgeFilesChanged EventKind = "edge.files_changed"       // Files: edge bundle files changed at home, waiting to be copied
 	EventEdgeFilesCopied  EventKind = "edge.files_copied"        // Files, By: marked copied by the user, an SSH push or the poll
