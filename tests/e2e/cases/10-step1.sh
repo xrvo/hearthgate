@@ -101,3 +101,6 @@ if fetch_ok new.e2e.test 60; then pass "new.e2e.test answers through the edge"; 
 caddy_after=$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$caddy_id")
 if [ "$caddy_before" = "$caddy_after" ]; then pass "Caddy was not restarted (it reloads caddy.json by itself)"; else fail "Caddy was not restarted ($caddy_before -> $caddy_after)"; fi
 if ui_wait 20 /review 'Nothing to apply'; then pass "after Apply nothing is pending"; else fail "after Apply nothing is pending"; fi
+if docker run --rm -v "${HOME_PROJECT}_hearthgate:/v:ro" "$ALPINE" sh -c 'test -f /v/.lock && test ! -e /v/generated'; then pass "the data volume holds .lock directly and no generated/ directory"; else fail "the data volume holds .lock directly and no generated/ directory"; fi
+rc=$(ui_post /settings /config/tls --data-urlencode ca=internal)
+if [ "$rc" = 404 ]; then pass "removed POST /config/tls returns 404"; else fail "removed POST /config/tls returns 404 ($rc)"; fi

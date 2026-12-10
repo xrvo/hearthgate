@@ -181,3 +181,5 @@ rc=closed
 [ "$(ui_code "$SETUP_SSH")" = 200 ] && rc=$(ui_post "$SETUP_SSH" /setup/finish)
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 if ui_wait 60 /review 'Nothing to apply'; then pass "after the SSH install nothing is pending"; else fail "after the SSH install nothing is pending"; fi
+cfg_yml=$(vol_cat "${HOME_PROJECT}_hearthgate" hearthgate.yml 2>/dev/null || true)
+if grep -qE '^[[:space:]]*user:[[:space:]]*hearthgate$' <<<"$cfg_yml" && ! grep -qE '^[[:space:]]*(ssh_port|https_port|http_port):' <<<"$cfg_yml"; then pass "hearthgate.yml uses the unified Settings schema for SSH"; else fail "hearthgate.yml uses the unified Settings schema for SSH"; echo "$cfg_yml" | head -20; fi
