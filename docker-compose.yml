@@ -75,10 +75,10 @@ services:
       - wireguard:/out/wireguard
       - caddy:/out/caddy
     networks:
-      lan:  { gw_priority: 1, interface_name: eth0 }   # published port and default route here (Linux follows gw_priority;
-                                              # Docker Desktop follows neither it nor name order and picked lan 20 of 20
-                                              # times with lan as eth0; the UI answers on either address)
-      mgmt: { interface_name: eth1 }          # probes agents at gateway:P like a hub; UI connections from mgmt and dmz are reset
+      lan: {}                                 # published port and default route here: Docker picks the network whose name
+                                              # sorts first (hearthgate-lan before hearthgate-mgmt). Docker Desktop sometimes
+                                              # picks mgmt; the UI answers there too. Hearthgate warns if its route isn't on lan
+      mgmt: {}                                # probes agents at gateway:P like a hub; UI connections from mgmt and dmz are reset
 
 networks:
   dmz:                                        # join this from the apps you publish

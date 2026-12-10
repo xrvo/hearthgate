@@ -16,7 +16,8 @@
 #   by the peer only, so on Linux a mgmt or dmz container must not reach
 #   it at its lan address either: Docker keeps its networks apart. Docker
 #   Desktop routes between them (see README), so that check is skipped there.
-#   Hearthgate's interfaces are pinned: eth0 on lan, eth1 on mgmt.
+#   Hearthgate's default route is on lan (DK3/DK4: Docker picks it by
+#   network name), and its start-up log has no route warning.
 # - The Edge page's checks run ProbeHome against the real edge: 443 and 80
 #   answer, 22, 53, 2019, 45899 and the agent's port stay closed.
 #
@@ -145,13 +146,16 @@ else
 	if ce2_fetch_ok app.e2e.test 30; then pass "after the probes app.e2e.test still answers"; else fail "after the probes app.e2e.test still answers"; fi
 
 	echo "-- the UI from mgmt and dmz"
-	# interface_name in docker-compose.yml, read inside Hearthgate's namespace.
-	ifs=$(docker run --rm --network "container:$hg" "$ALPINE" ip -o -4 addr show 2>&1 || true)
-	if grep -qE "^[0-9]+: eth0 +inet $HG_LAN/" <<<"$ifs" && grep -qE "^[0-9]+: eth1 +inet $HG_MGMT/" <<<"$ifs"; then
-		pass "Hearthgate's eth0 is on hearthgate-lan ($HG_LAN) and eth1 on hearthgate-mgmt ($HG_MGMT)"
+	# DK4: no gw_priority in docker-compose.yml; Docker picks by network name.
+	# Read inside Hearthgate's namespace: the default route's interface holds
+	# its lan address, and the start-up log has no DK3 route warning.
+	rt=$(docker run --rm --network "container:$hg" "$ALPINE" sh -c 'd=$(ip -4 route show default | sed -n "s/.* dev \([^ ]*\).*/\1/p;q"); ip -o -4 addr show dev "$d"' 2>&1 || true)
+	if grep -qE " inet $HG_LAN/" <<<"$rt"; then
+		pass "Hearthgate's default route is on hearthgate-lan ($HG_LAN)"
 	else
-		fail "Hearthgate's eth0 is on hearthgate-lan ($HG_LAN) and eth1 on hearthgate-mgmt ($HG_MGMT): $(awk '{print $2, $4}' <<<"$ifs" | tr '\n' ' ')"
+		fail "Hearthgate's default route is on hearthgate-lan ($HG_LAN): $(awk '{print $2, $4}' <<<"$rt" | tr '\n' ' ')"
 	fi
+	if docker logs "$hg" 2>&1 | grep -q "default route"; then fail "Hearthgate's start-up log has no default-route warning"; else pass "Hearthgate's start-up log has no default-route warning"; fi
 	lan_out=$(docker run --rm --network hearthgate-lan "$ALPINE" wget -q -T 5 --no-check-certificate -O- "https://$HG_LAN:8484/login" 2>&1 || true)
 	says "control: from hearthgate-lan, https://$HG_LAN:8484 serves the sign-in page" "<title>Sign in" "$lan_out"
 	# reset_from <description> <output of a wget to the UI>: reset before TLS, no page.
