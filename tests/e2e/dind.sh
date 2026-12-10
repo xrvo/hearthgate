@@ -72,11 +72,13 @@ trap cleanup EXIT
 # dind prepares the container for a nested dockerd (cgroups, mounts), then
 # runs the loop; --init reaps what the restarted dockerd leaves behind. The
 # nftables backend needs the nft tool, which docker:dind doesn't ship.
-pre=:
-[ "$BACKEND" = nftables ] && pre='apk add -q --no-cache nftables >/dev/null'
+# Engines before 28.2 have no --firewall-backend flag; iptables is their only
+# backend and every engine's default, so the flag is passed for nftables only.
+pre=: fw=
+[ "$BACKEND" = nftables ] && pre='apk add -q --no-cache nftables >/dev/null' fw=--firewall-backend=nftables
 docker run -d --privileged --init --name "$NAME" -e DOCKER_TLS_CERTDIR= \
 	-v "$ROOT:$ROOT" --entrypoint dind "$DIND_IMAGE" sh -c "$pre; while :; do
-		dockerd --host=unix:///var/run/docker.sock --firewall-backend=$BACKEND >>/var/log/dockerd.log 2>&1
+		dockerd --host=unix:///var/run/docker.sock $fw >>/var/log/dockerd.log 2>&1
 		sleep 1
 	done" >/dev/null
 for _ in $(seq 1 60); do sb docker info >/dev/null 2>&1 && break; sleep 1; done
