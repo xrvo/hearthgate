@@ -29,10 +29,8 @@ type composeService struct {
 	Environment map[string]string `yaml:"environment"`
 	Ports       []string          `yaml:"ports"`
 	Networks    map[string]struct {
-		IPv4       string   `yaml:"ipv4_address"`
-		Aliases    []string `yaml:"aliases"`
-		GwPriority int      `yaml:"gw_priority"`
-		IfName     string   `yaml:"interface_name"` // CY9
+		IPv4    string   `yaml:"ipv4_address"`
+		Aliases []string `yaml:"aliases"`
 	} `yaml:"networks"`
 	DependsOn map[string]struct {
 		Condition string `yaml:"condition"`
@@ -288,15 +286,21 @@ func TestHearthgateService(t *testing.T) {
 	if !slices.Equal(hg.Ports, []string{"8484:8484"}) {
 		t.Errorf("hearthgate ports %v", hg.Ports)
 	}
-	if len(hg.Networks) != 2 || hg.Networks["lan"].GwPriority != 1 {
-		t.Errorf("hearthgate networks %+v, want lan (gw_priority 1) and mgmt", hg.Networks)
+	if _, ok := hg.Networks["lan"]; len(hg.Networks) != 2 || !ok {
+		t.Errorf("hearthgate networks %+v, want lan and mgmt", hg.Networks)
 	}
 	if _, ok := hg.Networks["mgmt"]; !ok {
 		t.Error("hearthgate must join mgmt to probe the agents")
 	}
-	// CY9: Docker Desktop doesn't follow name order (CY8); lan is pinned to eth0.
-	if lan, mgmt := hg.Networks["lan"].IfName, hg.Networks["mgmt"].IfName; lan != "eth0" || mgmt != "eth1" {
-		t.Errorf("hearthgate's interface names lan=%q mgmt=%q, want eth0 and eth1", lan, mgmt)
+	// DK4: no gw_priority or interface_name, which need Docker 28.1 and a
+	// recent Compose. Docker takes the default route and published port from
+	// the network whose name sorts first, so lan's must sort before mgmt's;
+	// Hearthgate checks its route at start (cmd/web/routecheck.go).
+	if raw := homeComposeText(t); strings.Contains(raw, "gw_priority") || strings.Contains(raw, "interface_name") {
+		t.Error("docker-compose.yml uses gw_priority or interface_name, which older Docker and Compose refuse")
+	}
+	if lan, mgmt := c.Networks["lan"].Name, c.Networks["mgmt"].Name; lan >= mgmt {
+		t.Errorf("network %q must sort before %q: Docker gives Hearthgate its default route from the first", lan, mgmt)
 	}
 	if lan := c.Networks["lan"].Name; lan != "hearthgate-lan" {
 		t.Errorf("the UI's network is %q, want hearthgate-lan", lan)
