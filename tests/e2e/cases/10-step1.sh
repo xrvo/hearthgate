@@ -10,7 +10,9 @@
 
 echo "== Step 1: fresh install, the wizard over HTTP, the manual edge path"
 STEP1_OK=0
-home up -d >/dev/null 2>&1 || true
+# The stack's own error, when it can't start (an engine too old, say), ahead of
+# the failures that follow from it.
+up_out=$(home up -d 2>&1) || { echo "home up -d failed:"; tail -5 <<<"$up_out"; }
 hg_id=$(home ps -q hearthgate)
 if ui_claim "$hg_id"; then pass "the setup code from the log claims the UI and the password signs in"; else fail "the setup code from the log claims the UI and the password signs in"; fi
 if ui_wait 30 /setup 'name="addr"'; then pass "with no settings the wizard opens at Your VPS"; else fail "with no settings the wizard opens at Your VPS"; fi
