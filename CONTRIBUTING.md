@@ -35,6 +35,12 @@ bash tests/e2e/run.sh
 
 The end-to-end test runs on a Linux engine with the iptables firewall backend and, via `tests/e2e/dind.sh`, with Docker's nftables firewall backend and a Docker daemon restart (inside a Docker-in-Docker sandbox that leaves your host's Docker daemon, firewall and containers untouched: `bash tests/e2e/dind.sh` or `bash tests/e2e/dind.sh nftables`). It also passes on Docker Desktop for Mac on Apple Silicon, with Homebrew's bash (`run.sh` needs bash 4.4 or later and says so). Docker Desktop on Windows or Intel Macs and rootless Docker are untested.
 
+To run the home stack with your own build, give the image the name `docker-compose.yml` uses, so Compose finds it locally and does not pull the release:
+
+```sh
+docker build -t "$(sed -n 's/^ *image: \(ghcr\.io\/xrvo\/hearthgate:.*\)/\1/p' docker-compose.yml)" .
+```
+
 ## Rules for changes
 
 1. **Stock images, and no scripts in compose.** Both stacks run `linuxserver/wireguard`, Caddy and nginx as published, plus the Hearthgate image at home. No `command:` that runs a shell, no entrypoint scripts, no mounted scripts, no YAML anchors. Each hardening line says why at the end: `# hardening: …` for a power taken away, `# needed: …` for one given back. `TestComposeFilesFollowTheRules` and `TestHardeningLinesSayWhy` check both compose files.
@@ -68,7 +74,7 @@ The release workflow fails before publishing anything if the two versions differ
 
 ## Documentation
 
-The website and documentation at [hearthgate.io](https://hearthgate.io) are built from a separate repository, [xrvo/hearthgate-site](https://github.com/xrvo/hearthgate-site). Its pages are written from this README and the source, so a change to behaviour needs a change there too. That repository's README lists which page follows which file here. The pages most likely to need it are the quick start, the configuration reference and troubleshooting, which quotes the messages the UI shows.
+The website and documentation at [hearthgate.io](https://hearthgate.io) are built from a separate repository, [xrvo/hearthgate-site](https://github.com/xrvo/hearthgate-site). The README is the overview; the site holds the detail it leaves out (the edge's files, agents, troubleshooting, configuration and the full security model), written from the source. A change to behaviour needs a change there too. That repository's README lists which page follows which file here. The pages most likely to need it are the quick start, the configuration reference and troubleshooting, which quotes the messages the UI shows.
 
 ## The web UI
 
