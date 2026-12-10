@@ -86,7 +86,5 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
           # The README's early-release notice, repeated until the design is
           # declared stable. --notes is prepended to the generated notes.
-          notice='> [!WARNING]
-          > **Early release.** Hearthgate is under active development, with large breaking changes. Features, the compose
-          > file and stored data may change between releases with no upgrade path. Pin a version tag and expect to reinstall.'
+          notice='> **Early release.** Releases may change the compose file and stored data with no upgrade path: pin a version tag.'
           gh release create "$GITHUB_REF_NAME" docker-compose.yml --verify-tag --generate-notes --notes "$notice" $pre
