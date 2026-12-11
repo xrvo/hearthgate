@@ -80,8 +80,9 @@ func DialFrom(ctx context.Context, local netip.Addr, remote netip.AddrPort) (net
 }
 
 // UIReachTargets are the host's addresses on mgmt with the published UI port:
-// the first address of the network's ip_range (Docker 29 gives the gateway
-// that one) and of its subnet (older Docker).
+// the first address of the network's ip_range (the gateway Docker gives a
+// network with an ip_range: seen on 25.0 and 29) and of its subnet (Docker's
+// usual gateway, kept in case an engine differs).
 func UIReachTargets() []netip.AddrPort {
 	rng := netip.MustParsePrefix(config.MgmtRange)
 	sub := netip.MustParsePrefix(config.MgmtSubnet)

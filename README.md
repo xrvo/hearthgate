@@ -170,6 +170,8 @@ nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' m
 
 Save the rule with your system's firewall persistence. For nftables, save `nft list table ip hearthgate` with `table ip hearthgate` and `flush table ip hearthgate` above it, and no `flush ruleset`, which would also remove Docker's tables. Docker Desktop has no host firewall for this: keep apps you don't trust off both networks.
 
+The rules and the Dashboard's check use port 8484. If you publish the UI on another host port in `docker-compose.yml`, put that port in the rules instead; the Dashboard won't warn for it.
+
 ## Limitations
 
 - **HTTP services only.** Raw TCP and UDP publishing are planned.
