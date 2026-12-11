@@ -4,6 +4,7 @@ package render_test
 // decisions 9 and 13) and for README's commands matching what the UI shows.
 
 import (
+	"fmt"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -122,9 +123,11 @@ func TestReadmeMatchesUI(t *testing.T) {
 		t.Fatal("cmd/web/main.go no longer prints the reset-password command")
 	}
 	want := map[string]string{
-		"reset-password":   m[1],
-		"restart":          render.ActionHomeRestartWireGuard.Commands()[0],
-		"DOCKER-USER rule": monitor.UIReachRule,
+		"reset-password": m[1],
+		"restart":        render.ActionHomeRestartWireGuard.Commands()[0],
+	}
+	for i, r := range monitor.UIReachRules {
+		want[fmt.Sprintf("iptables rule %d", i+1)] = r
 	}
 	for what, s := range want {
 		if !strings.Contains(readme, s) {

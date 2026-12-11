@@ -20,6 +20,7 @@ func TestUIReachNotice(t *testing.T) {
 	h := newHarness(t)
 	token := h.claim()
 	const rule = "iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP"
+	const input = "iptables -I INPUT -s 10.210.1.0/24,10.210.2.0/24 -p tcp --dport 8484 -j DROP" // DK9
 
 	// No check running (a server without monitoring): no notice.
 	if body := h.get("/", token).Body.String(); strings.Contains(body, "DOCKER-USER") {
@@ -46,7 +47,7 @@ func TestUIReachNotice(t *testing.T) {
 		open = tc.open
 		h.s.uireach.Check(context.Background())
 		body := h.get("/", token).Body.String()
-		if got := strings.Contains(body, rule); got != tc.open {
+		if got := strings.Contains(body, rule) && strings.Contains(body, input); got != tc.open {
 			t.Errorf("%s: rule shown %v", tc.name, got)
 		}
 		// CY5: and the nftables commands, one per line, escaped.
