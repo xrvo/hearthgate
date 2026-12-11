@@ -50,7 +50,7 @@ else
 	# container sees it. The port is still checked closed; only which DROP
 	# stopped it can't be seen, so that part is skipped with the reason.
 	BRIDGE_NF=$(cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || echo 0)
-	[ "$BRIDGE_NF" = 1 ] && echo "  note  this host filters bridged traffic (br_netfilter is loaded): the WireGuard DROP-counter checks are skipped; sudo modprobe -r br_netfilter runs them"
+	[ "$BRIDGE_NF" = 1 ] && echo "  note  this host filters bridged traffic (br_netfilter is loaded): the WireGuard DROP-counter checks are skipped (failed with E2E_STRICT=1); sudo modprobe -r br_netfilter runs them"
 	# reaches <description> <probe> <ip> <port>: a control; the connect must succeed.
 	reaches() { if tcp_open "$2" "$3" "$4"; then pass "$1"; else fail "$1 ($3:$4 does not answer: the probe itself is broken)"; fi; }
 	# blocked <description> <probe> <wg-container> <rules-file> <ip> <port>: the
@@ -64,7 +64,10 @@ else
 		fi
 		after=$(drops "$3")
 		if [ "${after:-0}" -gt "${before:-0}" ]; then pass "$1"
-		elif [ "$BRIDGE_NF" = 1 ]; then skip "$1: closed, but this host's firewall sees bridged traffic first (br_netfilter), so $4's DROP counters can't show it stopped it"
+		elif [ "$BRIDGE_NF" = 1 ]; then
+			# TR1: E2E_STRICT=1 (CI) makes this a failure, so CI can't pass without the counter checks.
+			if [ "${E2E_STRICT:-}" = 1 ]; then fail "$1: closed, but this host's firewall sees bridged traffic first (br_netfilter), so $4's DROP counters can't show it stopped it (E2E_STRICT)"
+			else skip "$1: closed, but this host's firewall sees bridged traffic first (br_netfilter), so $4's DROP counters can't show it stopped it"; fi
 		else fail "$1: refused, but $4's DROP policies did not count it, so the probe never reached that firewall"; fi
 	}
 	# probe <name> <network> <route...>: a throwaway alpine with NET_ADMIN on the network, the routes added.
