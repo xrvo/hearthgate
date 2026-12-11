@@ -392,6 +392,10 @@ var (
 	// when it can't see the probes (the store isn't wired), and a third of
 	// how long it waits for a probe round when it can.
 	homeReloadWait = monitor.GatewayStatusInterval
+	// TR2: how often waitHomeReload looks for a probe round, and the
+	// lookup runChecks resolves names with; tests replace both.
+	homeReloadTick                = time.Second
+	checksLookup   project.Lookup = net.DefaultResolver.LookupHost
 )
 
 func defaultApplySteps() applySteps {
@@ -415,7 +419,7 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 		return
 	}
 	timer.Reset(3 * homeReloadWait)
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(homeReloadTick) // TR2
 	defer tick.Stop()
 	for {
 		if g, ok := o.s.store.LatestGateway(); ok && g.At.After(since) { // CM2: a probe round since the write
@@ -438,7 +442,7 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 // and with SSH the home firewall probed from the edge (as the full checks do).
 func runChecks(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) {
 	p.Emit(project.Event{Kind: project.EventStep, Step: "dns", Title: "DNS"})
-	project.CheckDNS(ctx, net.DefaultResolver.LookupHost, cfg, project.FindingsTo(p, "dns"))
+	project.CheckDNS(ctx, checksLookup, cfg, project.FindingsTo(p, "dns")) // TR2: was net.DefaultResolver.LookupHost
 	p.Emit(project.Event{Kind: project.EventStep, Step: "endpoints", Title: "Public endpoints"})
 	project.CheckEndpoints(ctx, cfg, project.FindingsTo(p, "endpoints"))
 	if c != nil {
