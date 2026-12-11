@@ -14,9 +14,12 @@ import (
 )
 
 func TestUIReachRule(t *testing.T) {
-	const want = "iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP"
-	if UIReachRule != want {
-		t.Errorf("rule\n got %s\nwant %s", UIReachRule, want)
+	want := []string{
+		"iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP",
+		"iptables -I INPUT -s 10.210.1.0/24,10.210.2.0/24 -p tcp --dport 8484 -j DROP",
+	}
+	if fmt.Sprintf("%q", UIReachRules) != fmt.Sprintf("%q", want) {
+		t.Errorf("rules\n got %q\nwant %q", UIReachRules, want)
 	}
 }
 
@@ -155,7 +158,7 @@ func TestUIReachWatch(t *testing.T) {
 	f.open[UIReachTargets()[0]] = true
 	w.Check(context.Background())
 	w.Check(context.Background())
-	if res := w.Last(); !res.Reachable || len(logs) != 2 || !strings.Contains(logs[1], UIReachRule) {
+	if res := w.Last(); !res.Reachable || len(logs) != 2 || !strings.Contains(logs[1], "Block them on the Docker host: "+strings.Join(UIReachRules, " && ")+";") {
 		t.Fatalf("open: %+v, logs %q", res, logs)
 	}
 	// And the nftables commands, as one line dind.sh can split.

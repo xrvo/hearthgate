@@ -31,11 +31,20 @@ const (
 	UIReachTimeout  = PathConnectTimeout // per address dialed
 )
 
-// UIReachRule is the host rule the Dashboard shows when the check connects:
-// it drops connections from dmz and mgmt to the published UI port. (iptables
-// inserts one rule per source.)
-var UIReachRule = "iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +
-	" -p tcp -m conntrack --ctorigdstport " + strconv.Itoa(config.UIPort) + " --ctdir ORIGINAL -j DROP"
+// UIReachRules are the host rules the Dashboard shows when the check
+// connects: they drop connections from dmz and mgmt to the published UI
+// port. (iptables inserts one rule per source.) DOCKER-USER catches what
+// Docker forwards; INPUT catches what Docker before 28 hands to docker-proxy
+// instead, as it does for a container dialing the host's own address (DK9;
+// tested on Docker 25.0 by tests/e2e/dind.sh with DIND_IMAGE).
+var UIReachRules = []string{
+	"iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +
+		" -p tcp -m conntrack --ctorigdstport " + strconv.Itoa(config.UIPort) + " --ctdir ORIGINAL -j DROP",
+	"iptables -I INPUT -s " + config.DMZSubnet + "," + config.MgmtSubnet + " -p tcp --dport " + strconv.Itoa(config.UIPort) + " -j DROP",
+}
+
+// uiReachRuleLine is UIReachRules as one shell line, for the log.
+var uiReachRuleLine = strings.Join(UIReachRules, " && ")
 
 // UIReachNftRules are the same rule for Docker's nftables firewall backend,
 // which has no DOCKER-USER chain: a table of Hearthgate's own on the
@@ -193,7 +202,7 @@ func (w *UIReachWatch) Check(ctx context.Context) UIReachResult {
 	case res.Reachable && !prev.Reachable:
 		// tests/e2e/dind.sh reads the commands back from this line.
 		w.logf("WARNING: the UI's published port answers at %s from Hearthgate's mgmt address %s, so apps on %s and %s can reach it. Block them on the Docker host: %s; with Docker's nftables firewall backend, instead: %s",
-			res.Addr, res.From, config.DMZNetwork, config.MgmtNetwork, UIReachRule, uiReachNftLine)
+			res.Addr, res.From, config.DMZNetwork, config.MgmtNetwork, uiReachRuleLine, uiReachNftLine)
 	case !res.Reachable && prev.Reachable:
 		w.logf("the UI's published port no longer answers from Hearthgate's mgmt address")
 	case !res.Ran && prev.At.IsZero():

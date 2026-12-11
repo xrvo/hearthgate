@@ -128,12 +128,18 @@ fail() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; }
 reach() { sb docker run --rm --network "$1" "$ALPINE" wget -q -T 4 --no-check-certificate -O /dev/null "https://$2:$UI_PORT/login" >/dev/null 2>&1; }
 # from_lan: this host fetches the UI's sign-in page at the sandbox's address.
 from_lan() { curl -sk --max-time 5 -o /dev/null -w '%{http_code}' "https://$SB_IP:$UI_PORT/login" | grep -q '^200$'; }
-gateway() { sb docker network inspect "$1" -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | awk '{print $1}'; }
+# The network's gateway is its bridge's address in the sandbox: engines before
+# 27 leave IPAM.Config's Gateway empty when the compose file sets only a subnet.
+gateway() {
+	local id
+	id=$(sb docker network inspect "$1" -f '{{.Id}}')
+	sb ip -4 -o addr show "br-${id:0:12}" | awk '{sub(/\/.*/, "", $4); print $4; exit}'
+}
 
 echo
 echo "== The README's rule for the $BACKEND backend: apps on dmz and mgmt don't reach the UI"
 SB_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$NAME" | awk '{print $1}')
-# The commands come from Hearthgate's own warning (monitor.UIReachRule and
+# The commands come from Hearthgate's own warning (monitor.UIReachRules and
 # UIReachNftRules, the Dashboard's text), which it logs once its check, 30 s
 # after start and then every 5 minutes, reaches the UI; they must equal the
 # README's.
@@ -141,7 +147,7 @@ if [ "$BACKEND" = nftables ]; then
 	readme_rule=$(sed -n '/^```sh$/,/^```$/p' "$ROOT/README.md" | grep '^nft ' || true)
 	if sb iptables -nL DOCKER-USER >/dev/null 2>&1; then echo "  (note: a DOCKER-USER chain exists)"; else echo "  (no DOCKER-USER chain with this backend)"; fi
 else
-	readme_rule=$(grep '^iptables -I DOCKER-USER ' "$ROOT/README.md" || true)
+	readme_rule=$(grep -E '^iptables -I (DOCKER-USER|INPUT) ' "$ROOT/README.md" || true)
 fi
 hg=$(sb docker ps -q --filter label=com.docker.compose.project=hearthgate-e2e --filter label=com.docker.compose.service=hearthgate | head -1)
 warning=
@@ -155,7 +161,7 @@ nftmark="; with Docker's nftables firewall backend, instead: "
 if [ "$BACKEND" = nftables ]; then
 	rule=$(printf '%s\n' "$warning" | sed -n "s/.*$nftmark//p" | sed 's/ && /\n/g')
 else
-	rule=$(printf '%s\n' "$warning" | sed -n "s/.*Block them on the Docker host: \(.*\)$nftmark.*/\1/p")
+	rule=$(printf '%s\n' "$warning" | sed -n "s/.*Block them on the Docker host: \(.*\)$nftmark.*/\1/p" | sed 's/ && /\n/g')
 fi
 if [ -z "$rule" ]; then
 	fail "Hearthgate logs the $BACKEND rule when apps can reach the UI (container ${hg:-not found})"
@@ -172,6 +178,9 @@ elif [ -z "$rule" ]; then
 	fail "the $BACKEND rule to check (none from Hearthgate's log)"
 else
 	targets=("hearthgate-dmz $(gateway hearthgate-dmz)" "hearthgate-dmz $SB_IP" "hearthgate-mgmt $(gateway hearthgate-mgmt)" "hearthgate-mgmt $SB_IP")
+	for t in "${targets[@]}"; do
+		[ -n "${t#* }" ] || { fail "the gateway of ${t% } (not found; rule not checked)"; targets=(); break; }
+	done
 	for t in "${targets[@]}"; do
 		set -- $t
 		if reach "$1" "$2"; then pass "without the rule, an app on $1 reaches the UI at $2:$UI_PORT"; else fail "without the rule, an app on $1 reaches the UI at $2:$UI_PORT (nothing to block)"; fi

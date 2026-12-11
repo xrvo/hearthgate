@@ -155,7 +155,10 @@ Docker publishes the UI's port on the host, so containers on `hearthgate-dmz` an
 
 ```sh
 iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP
+iptables -I INPUT -s 10.210.1.0/24,10.210.2.0/24 -p tcp --dport 8484 -j DROP
 ```
+
+The second rule is for Docker before 28, which hands these connections to `docker-proxy` instead of forwarding them.
 
 With Docker's nftables firewall backend there is no `DOCKER-USER` chain. Add a table of your own instead:
 
