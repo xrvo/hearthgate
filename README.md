@@ -179,7 +179,7 @@ If you publish the UI on a host port other than 8484, put that port in the rules
 - **The VPS address is set once,** in the wizard. A hostname can move to a new VPS through DNS (then one restart of home's WireGuard); an IP address can't, so use a hostname if you might move.
 - **"Applied" means written for Caddy.** Caddy has no admin API here, so a config it refused shows up as failing hostname probes.
 
-Also planned: optional CrowdSec in front of Caddy.
+Also planned: optional CrowdSec in front of Caddy, and pushing changes to home's WireGuard over an API, in place of the stopgap watcher in `docker-compose.yml` that polls `wg0.conf` and restarts the container.
 
 ## Alternatives
 

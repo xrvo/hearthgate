@@ -12,7 +12,7 @@ services:
   # The tunnel. Also routes tunnel traffic to Caddy, and hub traffic to agents on the VPS.
   wireguard:
     image: linuxserver/wireguard:1.0.20260223
-    restart: unless-stopped
+    restart: unless-stopped                   # needed: also starts it again after the watcher below exits to apply wg0.conf
     cap_drop: [ALL]                           # hardening: no root powers unless listed below
     cap_add: [NET_ADMIN]                      # needed: create wg0 and load its firewall (this container only)
     security_opt: [no-new-privileges:true]    # hardening: setuid programs can't raise privileges
@@ -27,6 +27,70 @@ services:
     networks:
       dmz:  { ipv4_address: 10.210.1.2 }      # sends tunnel traffic on to Caddy
       mgmt: { ipv4_address: 10.210.2.2, aliases: [gateway] }   # hubs connect to gateway:P to reach agents
+    # A stopgap, and an ugly one: a shell loop that polls wg0.conf, because the image reads it only at
+    # start and Hearthgate can't restart containers (it has no Docker socket). Pushing changes to
+    # WireGuard over an API, with no polling and no restart, is on the roadmap.
+    command:                                  # needed: the watcher, which the image runs as root once its start-up is done
+      - /bin/sh
+      - -c
+      - |
+        # Hearthgate's watcher. Every 2 s it reads the files in /config/wg_confs as data (this
+        # script never runs a line of them) and acts when they change and read the same twice in a
+        # row: a change to keys, peer or endpoint goes to wg0 in place (wg syncconf, the
+        # tunnel stays up); any other change, or wg0 going down, ends this script, which
+        # stops the container, and Docker starts it again (restart: unless-stopped), so the
+        # image brings wg0 up from wg0.conf with a fresh firewall, as a manual restart would.
+        # A version that fails is not tried again until the files change.
+        set -u
+        umask 077
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        IN=/config/wg_confs RUN=/run/hearthgate-watch POLL=2 MAX_BYTES=65536
+        log() { echo "[hearthgate-watch] $$*"; }
+        is_up() { ip link show wg0 >/dev/null 2>&1; }
+        # Capped, and only a regular file that is not a link: a FIFO must not stall the loop.
+        read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && timeout 5 head -c "$$MAX_BYTES" "$$1" 2>/dev/null; }
+        # h: a checksum of every file. ih: of what only a fresh start applies: wg0.conf's
+        # wg-quick lines (Address, MTU, PostUp, ...) and the other files (PostUp's rules).
+        scan() {
+          conf=$$(read_in "$$IN/wg0.conf") rest=""
+          for f in "$$IN"/*; do
+            [ "$$f" = "$$IN/wg0.conf" ] || rest="$$rest $$f $$(read_in "$$f" | sha256sum)"
+          done
+          ih=$$({ printf '%s\n' "$$conf" | grep -iE '^[[:space:]]*(Address|MTU|DNS|Table|PreUp|PreDown|PostUp|PostDown|SaveConfig)[[:space:]]*='; echo "$$rest"; } | sha256sum)
+          h=$$(printf '%s\n%s\n' "$$conf" "$$ih" | sha256sum)
+        }
+        mkdir -p "$$RUN"
+        scan
+        seen=$$h attempted="" applied="" applied_ih=""
+        if is_up; then
+          attempted=$$h applied=$$h applied_ih=$$ih
+          log "started: wg0 is up; watching wg0.conf for changes"
+        elif [ -n "$$conf" ]; then
+          attempted=$$h
+          log "started: wg0 is down, though wg0.conf is there (the lines above say why); waiting for it to change"
+        else
+          log "started: no wg0.conf yet; wg0 comes up once Hearthgate writes it"
+        fi
+        while sleep "$$POLL"; do
+          scan
+          if [ -n "$$conf" ] && [ "$$h" = "$$seen" ] &&
+            { [ "$$h" != "$$attempted" ] || { [ "$$h" = "$$applied" ] && ! is_up; }; }; then
+            attempted=$$h
+            # wg reads the config from a pipe: AppArmor's wg profile (Ubuntu) may deny it files.
+            if is_up && [ "$$ih" = "$$applied_ih" ] && printf '%s\n' "$$conf" >"$$RUN/wg0.conf" &&
+              wgconf=$$(wg-quick strip "$$RUN/wg0.conf") && printf '%s\n' "$$wgconf" | wg syncconf wg0 /dev/stdin; then
+              applied=$$h
+              log "wg0.conf changed: applied its keys and peer to wg0 in place"
+            elif [ "$$h" = "$$applied" ]; then
+              log "wg0 went down: restarting this container to bring it up again"
+              exit 0
+            else
+              log "wg0.conf changed: restarting this container so WireGuard starts afresh from it"
+              exit 0
+            fi
+          fi
+          seen=$$h
+        done
 
   # TLS and routing to your apps. Reloads by itself when Hearthgate rewrites its config.
   caddy:
