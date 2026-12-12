@@ -241,7 +241,8 @@ func serve(ctx context.Context, o options) int {
 		ui.Close()
 		return fail(err)
 	}
-	ln = refuseMgmt(ln) // CM2 / CY9: peers on mgmt, dmz or link-local are reset before TLS
+	ln = refuseMgmt(ln)        // CM2 / CY9: peers on mgmt, dmz or link-local are reset before TLS
+	ln = redirectPlainHTTP(ln) // UX6: plain HTTP on this port gets a redirect to https://
 	srv := newHTTPServer(ui, cert, o.errw)
 
 	fmt.Fprintf(o.out, "Hearthgate web UI %s%s: listening for HTTPS on port %s\n", version, monitor.TimingNote(), portOf(ln.Addr()))
