@@ -245,9 +245,15 @@ func TestCSRFAndOrigin(t *testing.T) {
 	if csrf == otherCSRF {
 		t.Fatal("two sessions share a CSRF token")
 	}
+	// TR8: change the first character, whatever it is ("x"+csrf[1:] was the
+	// real token whenever it started with x, 1 run in 64).
+	wrong := "x" + csrf[1:]
+	if csrf[0] == 'x' {
+		wrong = "y" + csrf[1:]
+	}
 	for name, w := range map[string]func() int{
 		"no token":           func() int { return h.request("POST", "/logout", token, url.Values{}).Code },
-		"wrong token":        func() int { return h.request("POST", "/logout", token, url.Values{csrfField: {"x" + csrf[1:]}}).Code },
+		"wrong token":        func() int { return h.request("POST", "/logout", token, url.Values{csrfField: {wrong}}).Code },
 		"another's token":    func() int { return h.request("POST", "/logout", token, url.Values{csrfField: {otherCSRF}}).Code },
 		"token in the query": func() int { return h.request("POST", "/logout?csrf="+url.QueryEscape(csrf), token, url.Values{}).Code },
 		"another site": func() int {
