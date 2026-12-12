@@ -182,15 +182,22 @@ function effective() {
   return root.getAttribute("data-theme") || (dark.matches ? "dark" : "light");
 }
 
+// pressed shows the theme that is on (data-on picks the icon: a moon in the
+// light theme, a sun in the dark one) and names what a click does.
 function pressed() {
+  const on = effective();
+  const label = on === "dark" ? "Switch to light theme" : "Switch to dark theme";
   document.querySelectorAll("[data-theme-toggle]").forEach((b) => {
-    b.setAttribute("aria-pressed", String(effective() === "dark"));
+    b.setAttribute("data-on", on);
+    b.setAttribute("aria-label", label);
+    b.setAttribute("title", label);
   });
 }
 
 const saved = stored();
 if (saved) root.setAttribute("data-theme", saved);
 pressed();
+if (dark.addEventListener) dark.addEventListener("change", pressed);
 
 document.addEventListener("click", (e) => {
   if (!(e.target instanceof Element) || !e.target.closest("[data-theme-toggle]")) return;

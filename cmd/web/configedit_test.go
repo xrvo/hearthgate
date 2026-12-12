@@ -385,7 +385,8 @@ func TestConfigHostileValuesRenderInert(t *testing.T) {
 	c.adopt()
 	w := c.post("/settings/tls", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
 	wantStatus(t, w, http.StatusUnprocessableEntity)
-	if b := w.Body.String(); strings.Contains(b, evil) || strings.Contains(b, "<svg") {
+	// UX1: the layout's theme toggle draws its icons with <svg>, so look for the injected one.
+	if b := w.Body.String(); strings.Contains(b, evil) || strings.Contains(b, "<svg onload") {
 		t.Errorf("form errors unescaped:\n%s", b)
 	}
 }
