@@ -113,7 +113,7 @@ func (e *edgeHarness) fakeSteps() {
 			e.call("compose " + action + " " + c.Target)
 			return nil
 		},
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, files render.Files, _ project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error) {
 			e.call("send " + step + " " + c.Target)
 			e.mu.Lock()
 			e.pushed = files

@@ -226,7 +226,7 @@ func TestAddressChangeWithSSHUpdatesTheEdge(t *testing.T) {
 	th.s.edgeSSH = func() bool { return true }
 	sent := make(chan render.Files, 1)
 	th.s.edge().steps = edgeSteps{
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, _ project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error) {
 			sent <- edge
 			return &project.EdgeSend{Same: project.EdgeFilePaths}, nil
 		},

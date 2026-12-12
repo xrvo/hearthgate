@@ -4,6 +4,10 @@
 # key (shown as information, matching ssh-keygen -lf there) and signs in with
 # it in the same run, with no step to trust it, and "Install the edge" sends
 # the edge its files and starts it. Home's WireGuard picks up its wg0.conf by itself, and the web path works.
+# A file of the user's already in ~/hearthgate stops the first install with a
+# question, before anything is written; "Replace them and install" installs
+# and leaves that file, marking the directory as this Hearthgate's, so the
+# next install doesn't ask.
 #
 # The stand-in VPS is a container (e2e-vps): sshd, the docker CLI with the
 # compose plugin on the engine's socket, and a `hearthgate` user in the
@@ -148,8 +152,16 @@ vps_fp=$(docker exec "$VPS" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/
 says "the page shows the pinned fingerprint, as ssh-keygen -lf prints it on the VPS ($vps_fp)" "Pinned the VPS’s host key ED25519 ${vps_fp:-no fingerprint}" "$(page "$SETUP_SSH" | tr -s ' \n' ' ')"
 if grep -q 'action="/setup/ssh/trust"' <<<"$(ui_get "$SETUP_SSH")"; then fail "no trust step on first contact"; else pass "no trust step on first contact"; fi
 
+# A file Hearthgate didn't put in ~/hearthgate: the install asks first.
+vps_sh 'mkdir -p hearthgate && echo mine > hearthgate/notes.txt' || true
 rc=$(op_post "$SETUP_SSH" /setup/ssh/deploy)
-if [ "$rc" = 303 ]; then pass "Install the edge starts"; else fail "Install the edge starts ($rc)"; fi
+if [ "$rc" = 303 ] && ui_wait 60 "$SETUP_SSH" 'Replace them and install'; then pass "an install into a ~/hearthgate with someone else's file stops and asks"; else fail "an install into a ~/hearthgate with someone else's file stops and asks ($rc)"; ui_text /ops | cut -c1-600; fi
+says "the question names the file" "~/hearthgate on the VPS already has files Hearthgate didn't put there: notes.txt." "$(page "$SETUP_SSH" | tr -s ' \n' ' ')"
+left=$(ls -A "$VPS_EDGE" 2>/dev/null | tr '\n' ' ' || true)
+if [ "$left" = "notes.txt " ]; then pass "nothing was written before the answer"; else fail "nothing was written before the answer (the directory holds: $left)"; fi
+
+rc=$(op_post "$SETUP_SSH" /setup/ssh/deploy --data-urlencode confirm=replace)
+if [ "$rc" = 303 ]; then pass "Replace them and install starts the install"; else fail "Replace them and install starts the install ($rc)"; fi
 running=""
 for _ in $(seq 1 60); do
 	running=$(edge ps --services --status running 2>/dev/null | sort | tr '\n' ' ' || true)
@@ -162,6 +174,10 @@ else
 	fail "the edge's files are on the VPS and both containers run ('$running')"
 	ui_text /ops | cut -c1-600
 fi
+if [ "$(cat "$VPS_EDGE/notes.txt" 2>/dev/null)" = mine ]; then pass "the user's file is still there after the install"; else fail "the user's file is still there after the install"; fi
+key_fp=$(docker exec "$VPS" sh -c "echo '$key_line' | ssh-keygen -lf -" 2>/dev/null | awk '{print $2}' || true)
+owner=$(cat "$VPS_EDGE/.hearthgate-owner" 2>/dev/null || true)
+if [ -n "$key_fp" ] && [ "$owner" = "$key_fp" ]; then pass "~/hearthgate/.hearthgate-owner holds Hearthgate's key fingerprint"; else fail "~/hearthgate/.hearthgate-owner holds Hearthgate's key fingerprint ('$owner', key '$key_fp')"; fi
 # The modes as the VPS sees them, read with its stat (macOS stat has no -c).
 modes=$(docker exec "$VPS" stat -c %a "$VPS_EDGE" "$VPS_EDGE/wireguard/wg0.conf" 2>/dev/null | tr '\n' ' ' || true)
 if [ "$modes" = "700 644 " ]; then pass "the edge directory is 0700 and its wg0.conf 0644"; else fail "the edge directory is 0700 and its wg0.conf 0644 (got $modes)"; fi
@@ -180,5 +196,8 @@ rc=closed
 [ "$(ui_code "$SETUP_SSH")" = 200 ] && rc=$(ui_post "$SETUP_SSH" /setup/finish)
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 if ui_wait 60 /review 'Nothing to apply'; then pass "after the SSH install nothing is pending"; else fail "after the SSH install nothing is pending"; fi
+# Installing again: the directory is Hearthgate's now, so nothing asks.
+rc=$(op_post /edge /edge/push)
+if [ "$rc" = 303 ] && ui_wait 60 /ops 'nothing to send' && ! grep -q "put there" <<<"$(page /ops)"; then pass "a second install doesn't ask"; else fail "a second install doesn't ask ($rc)"; ui_text /ops | cut -c1-600; fi
 cfg_yml=$(vol_cat "${HOME_PROJECT}_hearthgate" hearthgate.yml 2>/dev/null || true)
 if grep -qE '^[[:space:]]*user:[[:space:]]*hearthgate$' <<<"$cfg_yml" && ! grep -qE '^[[:space:]]*(ssh_port|https_port|http_port):' <<<"$cfg_yml"; then pass "hearthgate.yml uses the unified Settings schema for SSH"; else fail "hearthgate.yml uses the unified Settings schema for SSH"; echo "$cfg_yml" | head -20; fi

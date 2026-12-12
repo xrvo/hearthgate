@@ -22,7 +22,11 @@ none. Data: opsView. */}}
 {{- if .Last}}
 <p class="op-last mono small">{{.Last}}</p>
 {{- end}}
-{{- if not .Running}}{{template "ops-result" .Result}}{{end}}
+{{- if not .Running}}{{template "ops-result" .Result}}
+{{- with .Result.Replace}}
+<form class="op-replace" method="post" action="{{.}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit">Replace them and install</button></form>
+<p class="small muted">Hearthgate writes its own files over any of the same name and leaves the others as they are.</p>
+{{- end}}{{end}}
 </section>{{end}}{{end}}
 
 {{/* ops-result: what an ended operation says. Data: opResult. */}}

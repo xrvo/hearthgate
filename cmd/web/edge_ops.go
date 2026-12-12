@@ -50,8 +50,9 @@ const (
 type edgeSteps struct {
 	compose func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, action string) error
 	// send installs or updates the edge with edge's files (by path in the
-	// edge directory), sending only those that differ (CH2).
-	send       func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error)
+	// edge directory), sending only those that differ (CH2), after asking
+	// what the edge directory holds (project.SendEdge).
+	send       func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, owner project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error)
 	waitTunnel func(ctx context.Context, c *remote.Client, cfg *config.Settings, wait time.Duration, p project.Progress) error
 	logs       func(ctx context.Context, c *remote.Client, cfg *config.Settings, service string, tail int, p project.Progress) error
 	query      func(ctx context.Context, c *remote.Client, cfg *config.Settings, paths []string) (*project.EdgeState, error)
@@ -77,8 +78,8 @@ func defaultEdgeSteps() edgeSteps {
 			}
 			return fmt.Errorf("unknown edge action %q", action)
 		},
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
-			return project.SendEdge(ctx, c, cfg, edge, step, p)
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, owner project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error) {
+			return project.SendEdge(ctx, c, cfg, edge, owner, step, p)
 		},
 		waitTunnel: project.WaitForTunnel,
 		logs: func(ctx context.Context, c *remote.Client, cfg *config.Settings, service string, tail int, p project.Progress) error {
@@ -308,6 +309,13 @@ func (s *server) edgeDownPost(w http.ResponseWriter, r *http.Request) {
 // "Update the edge to match": the edge drifted from what Hearthgate wrote,
 // or runs older images.
 func (s *server) pushSpec(update bool) opSpec {
+	return s.installSpec(update, false, "/edge/push")
+}
+
+// installSpec is pushSpec, with replace set once the user said to install
+// over files in the edge directory that Hearthgate didn't put there. When
+// it stops to ask, its result offers that, posting to from.
+func (s *server) installSpec(update, replace bool, from string) opSpec {
 	title, done, kind := "Installing the edge files", "The edge has the current files", "edge-push"
 	if update {
 		title, done, kind = "Updating the edge", "The edge matches home", "edge-update"
@@ -319,7 +327,7 @@ func (s *server) pushSpec(update bool) opSpec {
 			if err != nil {
 				return opResult{}, err
 			}
-			return s.installEdge(ctx, cfg, c, bundle, p)
+			return s.installEdge(ctx, cfg, c, bundle, replace, from, p)
 		})
 }
 
@@ -330,9 +338,14 @@ const (
 )
 
 // installEdge sends bundle (paths relative to the edge directory), records
-// what the edge has, and waits for the tunnel when it restarted.
-func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, p project.Progress) (opResult, error) {
-	res, err := s.sendEdgeFiles(ctx, cfg, c, bundle, stepPush, p)
+// what the edge has, and waits for the tunnel when it restarted. An edge
+// directory holding files Hearthgate didn't put there stops it, unless
+// replace, with a result that asks, posting to from.
+func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, replace bool, from string, p project.Progress) (opResult, error) {
+	res, err := s.sendEdgeFiles(ctx, cfg, c, bundle, replace, stepPush, p)
+	if taken := (*project.EdgeDirTaken)(nil); errors.As(err, &taken) {
+		return opResult{Replace: from}, err
+	}
 	if err != nil {
 		return opResult{Link: "/edge"}, err
 	}
@@ -350,9 +363,17 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remot
 
 // sendEdgeFiles sends the edge bundle's files that differ there (CH2), then
 // marks the files the edge has now, sent or already there, in
-// edge-copied.json. Its error says whether the edge took the files.
-func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
-	res, err := s.edge().steps.send(ctx, c, cfg, bundle, step, p)
+// edge-copied.json. Its error says whether the edge took the files; it is a
+// *project.EdgeDirTaken when the edge directory holds files Hearthgate
+// didn't put there and replace is false. The edge directory is marked with
+// Hearthgate's deploy key fingerprint, which tells its own installs apart.
+func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, replace bool, step string, p project.Progress) (*project.EdgeSend, error) {
+	k, err := s.readDeployKey()
+	if err != nil {
+		return nil, fmt.Errorf("Hearthgate's SSH key can't be read: %w", err)
+	}
+	owner := project.EdgeOwner{ID: strings.TrimPrefix(k.Fingerprint, "ED25519 "), Replace: replace}
+	res, err := s.edge().steps.send(ctx, c, cfg, bundle, owner, step, p)
 	if res != nil {
 		if has := res.Has(); len(has) > 0 {
 			if _, merr := s.markEdgeCopied(bundle, has, markedByPush); merr != nil {
@@ -385,7 +406,7 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 	}
 	s := o.s
 	c := s.client(pd.cfg)
-	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), stepEdge, p)
+	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), false, stepEdge, p)
 	if err != nil {
 		return false, err
 	}
@@ -395,8 +416,11 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 	return true, ctx.Err()
 }
 
+// edgePushPost installs the edge files; confirm=replace is the answer to
+// the question an install asks when the edge directory holds files
+// Hearthgate didn't put there. The install looks at the directory again.
 func (s *server) edgePushPost(w http.ResponseWriter, r *http.Request) {
-	s.startEdgeOp(w, r, s.pushSpec(r.PostFormValue("update") == "1"))
+	s.startEdgeOp(w, r, s.installSpec(r.PostFormValue("update") == "1", r.PostFormValue("confirm") == "replace", "/edge/push"))
 }
 
 // ---------------------------------------------------------------------------
