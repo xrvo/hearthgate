@@ -218,12 +218,12 @@ cd {{.Cmds.Dir}}
 <div class="note info" role="status"><span>Testing the connection as <span class="mono">{{.Target}}</span> …</span></div>
 {{- else if .NewFPs}}
 <div class="note info wcol">
-<strong>{{if .KnownFPs}}A different host key from{{else}}First connection to{{end}} <span class="mono">{{.Target}}</span></strong>
-<span>The VPS presented this host key. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</span>
+<strong>A different host key from <span class="mono">{{.Target}}</span></strong>
+<span>The VPS presented this host key, not the one Hearthgate pinned. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</span>
 {{- range .NewFPs}}
 <span class="mono small wrap">{{.}}</span>
 {{- end}}
-{{- if .KnownFPs}}<span class="small">It would replace the key Hearthgate trusted for this address. Trust it only if you reinstalled or replaced the VPS.</span>{{end}}
+<span class="small">It would replace the key Hearthgate pinned for this address: {{range $i, $fp := .KnownFPs}}{{if $i}} {{end}}<span class="mono wrap">{{$fp}}</span>{{end}}. Trust it only if you reinstalled or replaced the VPS.</span>
 <div class="actions">
 <form method="post" action="/setup/ssh/trust">{{template "csrf" $}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/setup/ssh/cancel">{{template "csrf" $}}<button class="btn2" type="submit">It doesn’t match</button></form>
@@ -238,6 +238,9 @@ cd {{.Cmds.Dir}}
 <form method="post" action="/setup/ssh/deploy">{{template "csrf" $}}<button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Install the edge</button></form>
 {{- else}}
 <div class="note warn" role="status"><span>That test is too old, or for another user. Test the connection again.</span></div>
+{{- end}}
+{{- with .PinnedFP}}
+<p class="hint">Pinned the VPS’s host key <span class="mono wrap">{{.}}</span>.</p>
 {{- end}}
 {{- end}}{{end}}{{end}}
 {{- end}}{{end}}{{end}}

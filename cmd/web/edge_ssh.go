@@ -4,11 +4,13 @@
 // Hearthgate makes its ed25519 key at first start, in its data folder
 // (/data), and shows its authorized_keys line. "Test connection"
 // takes a user, host (default edge.address) and port (default 22): it first
-// captures the VPS's host key without signing in. A key known_hosts does not
-// pin is shown, with its SHA256 fingerprint and the ssh-keygen command that
-// prints it on the VPS, until the user trusts it ("It matches: trust it"),
-// which pins it in known_hosts in the data folder. The next test then signs
-// in, strictly, and runs the preflight. "Turn on SSH access" writes the
+// captures the VPS's host key without signing in. With no key pinned for the
+// address, it pins that one in known_hosts in the data folder (trust on first
+// use: the VPS is not trusted anyway) and goes on. A key that differs from a
+// pinned one is shown beside it, with its SHA256 fingerprint and the
+// ssh-keygen command that prints it on the VPS, until the user trusts it ("It
+// matches: trust it"); the next test then goes on. Going on is signing in,
+// strictly, and running the preflight. "Turn on SSH access" writes the
 // tested user@host and port to hearthgate.yml, only after a passed test
 // within sshTestValid.
 package main
@@ -200,6 +202,12 @@ func (s *server) pinHostKey(host string, port int, key ssh.PublicKey) error {
 	if err != nil {
 		return err
 	}
+	return s.pinHostKeyLocked(old, host, port, key)
+}
+
+// pinHostKeyLocked is pinHostKey on known_hosts as read (old), with
+// knownHostsMu held.
+func (s *server) pinHostKeyLocked(old []byte, host string, port int, key ssh.PublicKey) error {
 	name := remote.KnownHostsName(host, port)
 	var out bytes.Buffer
 	for _, line := range strings.Split(string(old), "\n") {
@@ -407,15 +415,17 @@ type sshTest struct {
 	Done   bool   // the test finished
 	Passed bool   // Hearthgate signed in, with the pinned host key, and the VPS can run the edge
 	Err    string // why a test that stopped early did not pass
-	// NewFPs is the host key the VPS presented when known_hosts does not
-	// pin it, waiting for the user to compare and trust it; KeygenCmd
-	// prints its fingerprint on the VPS. KnownFPs are the keys known_hosts
-	// pins for the address: when there are some, the new key would replace
-	// them.
+	// NewFPs is the host key the VPS presented when it differs from the
+	// keys known_hosts pins for the address (KnownFPs), waiting for the
+	// user to compare and trust it; KeygenCmd prints its fingerprint on
+	// the VPS. With no key pinned, the test pins the one presented itself
+	// (PinnedFP) and goes on: the VPS is not trusted anyway, so comparing a
+	// first key buys nothing.
 	NewFPs    []string
 	KeygenCmd string
 	KnownFPs  []string
-	Trusted   bool // the host key is pinned: it was before the test, or the user trusted it since
+	PinnedFP  string // the key this test pinned on first contact
+	Trusted   bool   // the host key is pinned: it was before the test, this test pinned it, or the user trusted it since
 	// JustTrusted: the user trusted the key this test showed; the next test
 	// signs in with it.
 	JustTrusted bool
@@ -480,9 +490,10 @@ func (s *server) sshTestPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // sshTestSpec tests SSH as cand.SSHTarget() on cand.SSHPort(). It first captures the
-// host key without signing in; one known_hosts does not pin is kept for the
-// user to compare, and the test ends there. With the key pinned, it signs in
-// strictly and checks the VPS can run the edge (the preflight).
+// host key without signing in. With no key pinned for the address, it pins
+// that one (trust on first use); a key that differs from a pinned one is kept
+// for the user to compare, and the test ends there. With the key pinned, it
+// signs in strictly and checks the VPS can run the edge (the preflight).
 func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 	es := s.edge()
 	target := cand.SSHTarget()
@@ -532,12 +543,29 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 				return opResult{Failed: true, FailTitle: "SSH to " + target + " didn't work",
 					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
 			}
+			if !hk.Pinned && len(res.KnownFPs) == 0 {
+				switch pinned, err := s.pinFirstKey(t.ID, host, port, hk.Key); {
+				case err != nil:
+					return opResult{}, fmt.Errorf("saving the host key in known_hosts: %w", err)
+				case pinned:
+					hk.Pinned = true
+					res.PinnedFP = hk.Type + " " + hk.Fingerprint
+					res.KnownFPs = []string{res.PinnedFP}
+					p.Emit(project.Event{Kind: project.EventLog, Step: "ssh-test", Text: "Pinned the VPS’s host key " + res.PinnedFP + "."})
+				default:
+					// Cancelled or replaced, or a key was pinned meanwhile.
+					if known, err = s.readKnownHosts(); err != nil {
+						return opResult{}, err
+					}
+					res.KnownFPs = pinnedFPs(known, host, port)
+				}
+			}
 			if !hk.Pinned {
 				res.NewFPs, res.KeygenCmd, res.newKey = []string{hk.Type + " " + hk.Fingerprint}, hk.KeygenCmd, hk.Key
 				res.seal()
 				finished = true
 				es.finishTest(&res)
-				return opResult{Text: "The VPS answered. Compare its host key on the page before you trust it; then test again to sign in.", Link: "/edge?setup=1"}, nil
+				return opResult{Text: "The VPS presented a different host key from the one pinned. Compare it on the page before you trust it; then test again to sign in.", Link: "/edge?setup=1"}, nil
 			}
 			res.Trusted = true
 
@@ -562,6 +590,28 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 			return opResult{Text: "Connected, and Docker with the compose plugin runs there. You can turn on SSH access.", Link: "/edge?setup=1"}, nil
 		},
 	}
+}
+
+// pinFirstKey pins key for host and port when the test id is still the
+// current, unfinished one and known_hosts pins no key for the address yet. It
+// reports whether it pinned. Lock order as trustTest: es.mu -> knownHostsMu.
+func (s *server) pinFirstKey(id uint64, host string, port int, key ssh.PublicKey) (bool, error) {
+	es := s.edge()
+	es.mu.Lock()
+	defer es.mu.Unlock()
+	if t := es.test; t == nil || t.ID != id || t.Done {
+		return false, nil
+	}
+	knownHostsMu.Lock()
+	defer knownHostsMu.Unlock()
+	known, err := s.readKnownHosts()
+	if err != nil {
+		return false, err
+	}
+	if len(remote.PinnedKeys(known, host, port)) > 0 {
+		return false, nil
+	}
+	return true, s.pinHostKeyLocked(known, host, port, key)
 }
 
 func hostOf(target string) string {

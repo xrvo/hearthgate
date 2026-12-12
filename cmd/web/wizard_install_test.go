@@ -22,6 +22,9 @@ import (
 
 const wizHostKey = wizAddr + " ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
+// wizHostKey2 is the VPS's key after it changed.
+const wizHostKey2 = wizAddr + " ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1"
+
 // generated returns a harness that has run Generate.
 func newGeneratedHarness(t *testing.T) *wizHarness {
 	t.Helper()
@@ -79,26 +82,47 @@ func TestWizardSSHPath(t *testing.T) {
 		t.Fatal("edge.ssh was set without a test")
 	}
 
-	// Test: the first contact's host key waits for the user; nothing signs in.
+	// Test, first contact: the test pins the host key the VPS presents,
+	// shows it as information, and signs in with it; there is no trust step.
 	run := w.testSSH("ubuntu", nil)
 	if !run.OK {
 		t.Fatalf("test: %s", run.Title)
 	}
-	if c := w.callList(); !slices.Equal(c, []string{"capture ubuntu@" + wizAddr}) {
+	if c := w.callList(); !slices.Equal(c, []string{"capture ubuntu@" + wizAddr, "preflight ubuntu@" + wizAddr}) {
 		t.Errorf("calls %v", c)
 	}
+	if kh, _ := w.s.readKnownHosts(); string(kh) != wizHostKey+"\n" {
+		t.Errorf("known_hosts after first contact: %q", kh)
+	}
 	p = w.page("?step=install&how=ssh&user=ubuntu")
-	for _, want := range []string{"First connection to <span class=\"mono\">ubuntu@" + wizAddr, "ED25519 SHA256:", "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "It matches: trust it", "It doesn’t match"} {
+	for _, want := range []string{"Connected as", "Install the edge</button>", "Pinned the VPS’s host key <span class=\"mono wrap\">" + htmlText(fpOf(t, wizHostKey))} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q:\n%s", want, p)
+		}
+	}
+	for _, bad := range []string{"First connection", "It matches: trust it", "/setup/ssh/trust"} {
+		if strings.Contains(p, bad) {
+			t.Errorf("%q on first contact:\n%s", bad, p)
+		}
+	}
+
+	// A changed host key stops the test: both keys are shown, nothing signs
+	// in, and SSH can't be turned on.
+	w.hostKey = wizHostKey2
+	w.testSSH("ubuntu", nil)
+	if c := w.callList(); c[len(c)-1] != "capture ubuntu@"+wizAddr {
+		t.Errorf("signed in to a changed key: %v", c)
+	}
+	p = w.page("?step=install&how=ssh&user=ubuntu")
+	for _, want := range []string{"A different host key from <span class=\"mono\">ubuntu@" + wizAddr, htmlText(fpOf(t, wizHostKey)), htmlText(fpOf(t, wizHostKey2)),
+		"ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "It matches: trust it", "It doesn’t match"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("no %q:\n%s", want, p)
 		}
 	}
 	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&msg=test-first&step=install")
 	if strings.Contains(w.configText(), "ssh:") {
-		t.Fatal("edge.ssh was set before the host key was trusted")
-	}
-	if kh, _ := w.s.readKnownHosts(); len(kh) != 0 {
-		t.Errorf("known_hosts before trust: %q", kh)
+		t.Fatal("edge.ssh was set before the changed host key was trusted")
 	}
 
 	// "It doesn't match": nothing is saved, and the test is forgotten.
@@ -106,7 +130,7 @@ func TestWizardSSHPath(t *testing.T) {
 	if p := w.page("?step=install&how=ssh&msg=mismatch"); !strings.Contains(p, "Not connected, and nothing was saved") {
 		t.Errorf("no warning:\n%s", p)
 	}
-	if kh, _ := w.s.readKnownHosts(); len(kh) != 0 {
+	if kh, _ := w.s.readKnownHosts(); string(kh) != wizHostKey+"\n" {
 		t.Errorf("known_hosts after a mismatch: %q", kh)
 	}
 	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&msg=test-first&step=install")
@@ -114,7 +138,7 @@ func TestWizardSSHPath(t *testing.T) {
 	// Test again, trust it.
 	w.testSSH("ubuntu", nil)
 	wantRedirect(t, w.post("/setup/ssh/trust", url.Values{"test": {trustToken(t, w.page("?step=install&how=ssh"))}}), "/setup?how=ssh&msg=trusted&step=install")
-	if kh, _ := w.s.readKnownHosts(); !strings.Contains(string(kh), wizHostKey) {
+	if kh, _ := w.s.readKnownHosts(); string(kh) != wizHostKey2+"\n" {
 		t.Errorf("known_hosts: %q", kh)
 	}
 	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&msg=test-first&step=install")
@@ -224,10 +248,7 @@ func TestWizardAdvancedOptions(t *testing.T) {
 	if dir, port := w.s.wizard().installOptions(parseOK(t, w.configText())); dir != "edge2" || port != 2222 {
 		t.Errorf("a stale form changed options: dir=%q port=%d", dir, port)
 	}
-	// Trusting and deploying persists dir and port into edge.ssh.
-	wantRedirect(t, w.post("/setup/ssh/trust", url.Values{"test": {trustToken(t, w.page("?step=install&how=ssh&user=ubuntu"))}}),
-		"/setup?how=ssh&msg=trusted&step=install")
-	w.testSSH("ubuntu", url.Values{"dir": {"edge2"}, "ssh-port": {"2222"}})
+	// Deploying persists dir and port into edge.ssh.
 	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup?how=ssh&step=install")
 	if run := w.lastOp(); !run.OK {
 		t.Fatalf("deploy: %+v", run.Result)
@@ -511,7 +532,7 @@ func TestWizardLiveRegions(t *testing.T) {
 	w.testSSH("ubuntu", nil)
 	reg, _ := v.Region("setup-ssh")
 	h, _ := reg.Render(context.Background(), w.s, in)
-	if !strings.Contains(string(h), "It matches: trust it") || !strings.Contains(string(h), `value="`+w.csrfToken+`"`) {
+	if !strings.Contains(string(h), "Pinned the VPS’s host key") || !strings.Contains(string(h), `value="`+w.csrfToken+`"`) {
 		t.Errorf("setup-ssh: %s", h)
 	}
 	// Once the wizard has closed, the regions are empty.

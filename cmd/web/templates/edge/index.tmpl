@@ -113,7 +113,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <dl class="kv">
 <dt>Hearthgate’s own key</dt><dd class="mono small">{{.Access.KeyFP}}</dd>
 {{- with .Access.KeyLine}}<dt>Its authorized_keys line</dt><dd class="mono small wrap">{{.}}</dd>{{end}}
-<dt>VPS host key, pinned in known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none pinned: Hearthgate connects to no host it hasn’t been told to trust. Turn SSH access off and set it up again to compare the VPS’s key.{{end}}{{end}}</dd>
+<dt>VPS host key, pinned in known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none pinned: Hearthgate connects to no host whose key isn’t pinned. Turn SSH access off and set it up again: the connection test pins the key the VPS presents.{{end}}{{end}}</dd>
 </dl>
 <form method="post" action="/edge/ssh/off" class="actions">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}}>Turn off SSH access</button><span class="hint">Removes edge.ssh from hearthgate.yml. The dashboard keeps working from home; only this panel locks.</span></form>
 </div>
@@ -155,12 +155,12 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <p class="note info" role="status">Testing the connection to {{.Target}} …</p>
 {{- else if .NewFPs}}
 <div class="note info">
-<strong>{{if .KnownFPs}}A different host key from {{.Target}}{{else}}First connection to {{.Target}}{{end}}</strong>
-<p>The VPS presented this host key. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</p>
+<strong>A different host key from {{.Target}}</strong>
+<p>The VPS presented this host key, not the one Hearthgate pinned. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</p>
 {{- range .NewFPs}}
 <p class="mono small wrap">{{.}}</p>
 {{- end}}
-{{- if .KnownFPs}}<p class="small">It would replace the key Hearthgate trusted for this address: {{range $i, $fp := .KnownFPs}}{{if $i}} {{end}}<span class="mono wrap">{{$fp}}</span>{{end}}. Trust it only if you reinstalled or replaced the VPS.</p>{{end}}
+<p class="small">It would replace the key Hearthgate pinned for this address: {{range $i, $fp := .KnownFPs}}{{if $i}} {{end}}<span class="mono wrap">{{$fp}}</span>{{end}}. Trust it only if you reinstalled or replaced the VPS.</p>
 <div class="actions">
 <form method="post" action="/edge/ssh/trust">{{template "csrf" $.Data}}<input type="hidden" name="test" value="{{.Token}}"><button class="btn" type="submit">It matches: trust it</button></form>
 <form method="post" action="/edge/ssh/cancel">{{template "csrf" $.Data}}<button class="btn2" type="submit">It doesn’t match</button></form>
@@ -172,6 +172,9 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> The output at the top of the page says why. Fix that and test again.</p>
 {{- else}}
 <div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there. The host key is pinned in Hearthgate’s known_hosts.</p></div>
+{{- end}}
+{{- with .PinnedFP}}
+<p class="hint">Pinned the VPS’s host key <span class="mono wrap">{{.}}</span>.</p>
 {{- end}}
 {{- end}}
 <div class="actions">

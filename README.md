@@ -75,7 +75,7 @@ docker compose logs hearthgate       # the certificate fingerprint and a one-tim
 sudo useradd -m -s /bin/sh -G docker hearthgate
 ```
 
-Give the wizard (or the Edge page) that user and the VPS's address, and add the public key it shows to the user's `authorized_keys`. **Test connection** shows the VPS's host key fingerprint: check it against `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the VPS before you trust it. Hearthgate pins that key, installs the edge, and from then on updates it, starts and stops it, and shows its logs and checks. A user in the `docker` group is root on the VPS in all but name, and so is this key.
+Give the wizard (or the Edge page) that user and the VPS's address, and add the public key it shows to the user's `authorized_keys`. **Test connection** pins the host key the VPS presents the first time and shows its fingerprint; if that key later changes, every SSH action stops until you compare the new one (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the VPS) and trust it. Hearthgate then installs the edge, and from then on updates it, starts and stops it, and shows its logs and checks. A user in the `docker` group is root on the VPS in all but name, and so is this key.
 
 **By hand.** Choose **I'll copy the files over myself** in the wizard, download `hearthgate-edge.tar.gz`, copy it to the VPS and run:
 

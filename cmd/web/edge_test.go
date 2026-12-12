@@ -429,37 +429,25 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		t.Fatalf("ssh ran: %v", e.callList())
 	}
 
-	// First contact: the host key is shown, not trusted, and nothing signs in.
-	r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}})
-	if !r.OK {
-		t.Fatalf("test: %+v", r.Result)
-	}
-	if c := e.callList(); !slices.Equal(c, []string{"capture " + edgeTestTarget}) {
-		t.Errorf("calls %v", c)
-	}
-	if e.knownHosts() != "" {
-		t.Error("the host key was trusted before the user confirmed it")
-	}
-	fp := fpOf(t, edgeTestHostKey)
-	if body := e.page(""); !strings.Contains(body, htmlText(fp)) || !strings.Contains(body, "It matches: trust it") ||
-		!strings.Contains(body, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
-		t.Errorf("the new host key isn't shown for confirmation:\n%s", body)
-	}
-	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
-
-	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, e.page(""))}}), "/edge?setup=1&msg=trusted")
-	if got := e.knownHosts(); got != edgeTestHostKey+"\n" {
-		t.Errorf("known_hosts: %q", got)
-	}
-	// Trusted, but not signed in yet.
-	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
-
-	// A failed preflight doesn't let SSH on.
+	// First contact: the test pins the host key the VPS presents, shows it as
+	// information, and signs in with it in the same run. A failed preflight
+	// doesn't let SSH on.
 	e.preflight = func(c *remote.Client) []project.Finding {
 		return []project.Finding{{Status: project.StatusFail, Message: "the VPS is not ready"}}
 	}
 	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); r.OK {
 		t.Error("a failed test ended OK")
+	}
+	if c := e.callList(); !slices.Equal(c, []string{"capture " + edgeTestTarget, "preflight " + edgeTestTarget}) {
+		t.Errorf("calls %v", c)
+	}
+	if got := e.knownHosts(); got != edgeTestHostKey+"\n" {
+		t.Errorf("known_hosts: %q", got)
+	}
+	fp := fpOf(t, edgeTestHostKey)
+	if body := e.page(""); !strings.Contains(body, "Pinned the VPS’s host key <span class=\"mono wrap\">"+htmlText(fp)) ||
+		strings.Contains(body, "It matches: trust it") || strings.Contains(body, "/edge/ssh/trust") {
+		t.Errorf("the pinned key isn't shown as information, or a trust step is:\n%s", body)
 	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
 
@@ -519,13 +507,9 @@ func TestEdgeSSHOtherHostAndPort(t *testing.T) {
 	if body := e.page("?setup=1&user=admin&host=ssh.example.net&port=2222"); !strings.Contains(body, "ssh -p 2222 admin@ssh.example.net") {
 		t.Errorf("the command for the other host and port:\n%s", body)
 	}
-	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, e.page(""))}}), "/edge?setup=1&msg=trusted")
 	_, rest, _ := strings.Cut(edgeTestHostKey, " ")
 	if got := e.knownHosts(); got != "[ssh.example.net]:2222 "+rest+"\n" {
 		t.Errorf("known_hosts %q", got)
-	}
-	if r := e.postOp("/edge/ssh/test", q); !r.OK {
-		t.Fatalf("second test: %+v", r.Result)
 	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
 	cfg, err := readConfig(e.dir)

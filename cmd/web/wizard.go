@@ -412,7 +412,7 @@ type wizNote struct{ Class, Text string }
 
 var wizMessages = map[string]wizNote{
 	"bad-user":   {"bad", "Enter only the user name, such as ubuntu: the address comes from the first step."},
-	"test-first": {"warn", "Test the connection first, and trust the host key it shows."},
+	"test-first": {"warn", "Test the connection first."},
 	"trusted":    {"ok", "The host key is saved in Hearthgate’s known_hosts."},
 	"mismatch":   {"bad", "Not connected, and nothing was saved. Don’t go on until you know why the keys differ: something may be intercepting the connection to your VPS."},
 	"saved":      {"ok", "Saved."},
