@@ -356,7 +356,7 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remot
 		if ctx.Err() != nil {
 			return opResult{}, ctx.Err()
 		}
-		return opResult{Link: "/edge"}, errors.New("home has not connected to the edge, which has its files and runs: most likely the tunnel's UDP port is blocked on the way to the VPS\nThe output lists the other causes.")
+		return opResult{Link: "/edge"}, errors.New("home has not connected to the edge, which has its files and runs\nThe output lists the possible causes.")
 	}
 	return opResult{}, nil
 }
