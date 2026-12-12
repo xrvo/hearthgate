@@ -42,13 +42,13 @@ func TestTunnelMessages(t *testing.T) {
 			title: "The edge isn't running.", text: "containers are stopped", post: "/edge/up"},
 		{name: "timeout, edge up, no handshake",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Edge: running, WGPort: 51820},
-			title: "Home can't reach the edge.", text: "the VPS's address changed, UDP 51820 is blocked"},
+			title: "Home can't reach the edge.", text: "most likely UDP 51820 is blocked", post: "/edge/check"},
 		{name: "timeout, no SSH",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), WGPort: 51999},
-			title: "No tunnel to the edge.", text: "UDP 51999"},
+			title: "No tunnel to the edge.", text: "UDP 51999", post: "/edge/check"},
 		{name: "timeout, SSH but no fresh poll",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, WGPort: 51820},
-			title: "No tunnel to the edge.", text: "checks the VPS's address"},
+			title: "No tunnel to the edge.", text: "checks the VPS's address", post: "/edge/check"},
 		{name: "timeout, edge not installed",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Edge: &monitor.EdgeSample{}},
 			title: "The edge isn't installed.", post: "/edge/push"},
@@ -57,13 +57,13 @@ func TestTunnelMessages(t *testing.T) {
 			title: "The edge runs older files.", text: "send it the current ones", post: "/edge/push", update: true},
 		{name: "old hash, no SSH",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelOldFiles)},
-			title: "The edge runs older files.", text: "Copy the edge files", link: "/edge"},
+			title: "The edge runs older files.", text: "Copy the current ones", link: "/edge"},
 		{name: "current hash",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelUp)},
 			title: "The tunnel is up."},
 		{name: "45899 refused",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelNoInterface)},
-			title: "Home WireGuard has no tunnel interface.", text: "Check its log on the Docker host",
+			title: "Home WireGuard has no tunnel interface.", text: "Its log on the Docker host says why",
 			cmds: []string{"docker compose logs --tail 50 wireguard"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +72,7 @@ func TestTunnelMessages(t *testing.T) {
 				t.Fatalf("%d messages: %+v", len(msgs), msgs)
 			}
 			m := msgs[0]
-			if m.Title != tc.title || !strings.Contains(m.Text, tc.text) || m.Post != tc.post || m.Update != tc.update || m.Link != tc.link {
+			if m.Title != tc.title || !strings.Contains(m.Text+" "+m.More, tc.text) || m.Post != tc.post || m.Update != tc.update || m.Link != tc.link {
 				t.Errorf("got %+v", m)
 			}
 			if strings.Join(m.Commands, "|") != strings.Join(tc.cmds, "|") {
@@ -97,7 +97,7 @@ func TestTunnelMessages(t *testing.T) {
 		t.Errorf("changed address: %+v", msgs)
 	}
 	c.Rewritten, c.Err = false, errAddressPending
-	if m := tunnelMessages(tunnelInput{Change: c})[0]; m.Link != "/review" || !strings.Contains(m.Text, "waiting to be applied") {
+	if m := tunnelMessages(tunnelInput{Change: c})[0]; m.Link != "/review" || !strings.Contains(m.More, "waiting to be applied") {
 		t.Errorf("pending: %+v", m)
 	}
 }

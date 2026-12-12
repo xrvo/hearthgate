@@ -356,7 +356,7 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remot
 		if ctx.Err() != nil {
 			return opResult{}, ctx.Err()
 		}
-		return opResult{Link: "/edge"}, errors.New("home has not connected to the edge. The edge has its files and is running, so this is about the home side or the path to it")
+		return opResult{Link: "/edge"}, errors.New("home has not connected to the edge, which has its files and runs: most likely the tunnel's UDP port is blocked on the way to the VPS\nThe output lists the other causes.")
 	}
 	return opResult{}, nil
 }
@@ -433,7 +433,7 @@ func (s *server) statusSpec() opSpec {
 			s.inspectEdge(ctx, cfg, c, p)
 			if fails := s.ops.fails(); fails > 0 {
 				return opResult{Failed: true, FailTitle: "The edge has " + plural(fails, "problem"),
-					Text: "Fix the first one and look again: later ones often follow from it."}, nil
+					Text: s.ops.firstFail(), More: "Later problems often follow from the first one, so start there."}, nil
 			}
 			return opResult{}, nil
 		})
@@ -618,7 +618,7 @@ func (s *server) checksSpec() opSpec {
 			}
 			if fails := s.ops.fails(); fails > 0 {
 				return opResult{Failed: true, FailTitle: plural(fails, "check") + " failed",
-					Text: "Fix the first failure and check again: later failures often follow from it.", Link: "/edge"}, nil
+					Text: s.ops.firstFail(), More: "Later failures often follow from the first one, so start there.", Link: "/edge"}, nil
 			}
 			return opResult{}, nil
 		}}

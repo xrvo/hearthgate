@@ -3,7 +3,7 @@ command each change needs and a warning when one restarts a tunnel. Data:
 reviewData. The diffs come redacted from internal/project (no keys). */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Review changes</h1>
-<p class="ink2">What applying hearthgate.yml changes. Hearthgate writes home’s files into their volumes; changed edge files are for you to copy to the VPS, with the commands they need.</p></div>
+<p class="ink2">What applying hearthgate.yml changes, file by file.</p></div>
 {{- if .Moved}}
 <p class="notice warn" role="alert">The changes moved since you opened this page, so nothing was applied. Here they are as they stand now.</p>
 {{- end}}
@@ -48,9 +48,11 @@ reviewData. The diffs come redacted from internal/project (no keys). */}}
 {{- end}}
 {{- if .EdgeNext}}
 {{- if .SSH}}{{/* CH2: Apply sends them */}}
-<p class="hint">Apply sends the files that differ to the VPS over SSH, then in <code>{{.EdgeDir}}</code> runs {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+<p class="hint">Apply sends the files that differ to the VPS over SSH and runs what they need there.</p>
+<details class="more"><summary>More</summary><p class="moretext">In <code>{{.EdgeDir}}</code> it runs {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p></details>
 {{- else}}
-<p class="hint">SSH access is off: after applying, copy them to the VPS from the Edge page, then in <code>{{.EdgeDir}}</code> run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
+<p class="hint">SSH access is off, so after applying, copy them to the VPS from the Edge page.</p>
+<details class="more"><summary>The commands on the VPS</summary><p class="moretext">In <code>{{.EdgeDir}}</code>, run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p></details>
 {{- end}}
 {{- end}}
 </section>

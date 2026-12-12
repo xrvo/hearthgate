@@ -38,7 +38,8 @@ every minute. */}}
 {{- with .ConfigErr}}<p class="note warn" role="status">{{.}}</p>{{end}}
 {{- if .StaleFiles}}
 <div class="note warn" role="status">
-<p><strong>{{.StaleFiles}} edge {{if eq .StaleFiles 1}}file{{else}}files{{end}} changed.</strong> Copy {{if eq .StaleFiles 1}}it{{else}}them{{end}} to the VPS and restart the edge there. Until you do, it runs the previous {{if eq .StaleFiles 1}}one{{else}}ones{{end}}. <a class="btn2" href="/edge">Show the edge files</a></p>
+<p><strong>{{.StaleFiles}} edge {{if eq .StaleFiles 1}}file{{else}}files{{end}} changed.</strong> Copy {{if eq .StaleFiles 1}}it{{else}}them{{end}} to the VPS from the Edge page. <a class="btn2" href="/edge">Show the edge files</a></p>
+{{- template "more" "Until you do, the edge runs the files it has, and the Edge page shows the commands that restart it with the new ones."}}
 </div>
 {{- end}}{{end}}
 

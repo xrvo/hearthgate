@@ -38,8 +38,8 @@ func init() {
 }
 
 var agentMessages = map[string]string{
-	"added":   "Added. Apply it from Review when you're ready: edge nginx reloads, and the tunnel stays up.",
-	"saved":   "Saved. Apply it from Review when you're ready: edge nginx reloads, and the tunnel stays up.",
+	"added":   "Added. Apply it from Review when you're ready; the tunnel stays up.",
+	"saved":   "Saved. Apply it from Review when you're ready; the tunnel stays up.",
 	"removed": "Removed. Apply it from Review when you're ready.",
 }
 

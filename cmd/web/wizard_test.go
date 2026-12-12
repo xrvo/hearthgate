@@ -401,7 +401,7 @@ func TestWizardDNSDrivesTheCertificateRecommendation(t *testing.T) {
 				t.Errorf("preselected %v, want %s", selected, c.want)
 			}
 			if c.want == "internal" {
-				if !strings.Contains(html, "recommended until DNS is ready") || !strings.Contains(html, "Start with self-signed certificates") {
+				if !strings.Contains(html, "recommended until DNS is ready") || !strings.Contains(html, "start with self-signed certificates") {
 					t.Errorf("no recommendation for self-signed:\n%s", html)
 				}
 			} else if !strings.Contains(html, "· recommended") || strings.Contains(html, "until DNS is ready") {
@@ -450,7 +450,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	w.s.wizard().d.Email = ""
 	review := w.page("/review")
 	for _, want := range []string{"address: " + wizAddr, wizHost + ": immich-server:2283", "Managed by the Hearthgate web UI",
-		"<span class=\"kbd\">state.json</span>", "looks up the VPS address"} {
+		"<span class=\"kbd\">state.json</span>", "both WireGuard key pairs"} {
 		if !strings.Contains(review, want) {
 			t.Errorf("review: no %q\n%s", want, review)
 		}

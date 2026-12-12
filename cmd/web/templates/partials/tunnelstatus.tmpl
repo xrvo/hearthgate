@@ -17,6 +17,7 @@ html/template escapes it anyway. */}}
 {{- else if .Link}}
 <p><a href="{{.Link}}">{{.LinkText}}</a></p>
 {{- end}}
+{{- template "more" .More}}
 </div></div>
 {{- end}}
 {{- end}}{{end}}

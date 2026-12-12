@@ -14,6 +14,8 @@ func (s *server) finishSave(w http.ResponseWriter, r *http.Request, err error, o
 	switch {
 	case err == nil:
 		http.Redirect(w, r, ok, http.StatusSeeOther)
+	case errors.Is(err, errConfigMissing): // the setup gate keeps this away; the wizard writes the file
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
 	case errors.Is(err, errConfigInvalid):
 		again(http.StatusUnprocessableEntity, "")
 	case configRefusal(err) != "":
@@ -41,6 +43,10 @@ func (s *server) loadConfig(w http.ResponseWriter, r *http.Request) (*configFile
 	if err != nil {
 		s.log.Printf("reading hearthgate.yml: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "hearthgate.yml can't be read", sentence(err.Error()))
+		return nil, false
+	}
+	if f.Missing() { // the setup gate keeps this away; the wizard writes the file
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
 		return nil, false
 	}
 	return f, true

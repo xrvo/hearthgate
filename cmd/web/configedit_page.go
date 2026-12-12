@@ -79,6 +79,10 @@ func (s *server) renderConfig(w http.ResponseWriter, r *http.Request, status int
 		s.message(w, r, http.StatusInternalServerError, "hearthgate.yml can't be read", sentence(err.Error()))
 		return
 	}
+	if f.Missing() { // the setup gate keeps this away; the wizard writes the file
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
 	d.File, d.Text, d.CSRF = f, string(f.Raw), mustSession(r).csrf
 	if f.Outside() {
 		if out, _, err := adoption(f); err != nil {

@@ -126,37 +126,38 @@ func (d *wizDNS) view(addr, host string) wizDNSView {
 	}
 	if !d.matches(addr, host) {
 		return wizDNSView{Title: "DNS not checked yet",
-			Body: "Continue checks whether " + name + " points at your VPS. You can also check it now."}
+			Body: "Continue checks whether " + name + " points at your VPS."}
 	}
 	vps := strings.Join(d.Edge, " or ")
 	switch d.Kind {
 	case dnsOK:
 		return wizDNSView{"ok", name + " points at your VPS",
-			"It resolves to " + strings.Join(d.Addrs, ", ") + ". Certificates will be issued the first time someone visits."}
+			"It resolves to " + strings.Join(d.Addrs, ", ") + "; certificates come with the first visit."}
 	case dnsElsewhere:
 		return wizDNSView{"warn", name + " points somewhere else",
-			"It resolves to " + strings.Join(d.Stray, ", ") + ", not your VPS at " + vps + ". Change its A record to " + vps + ". You can carry on and fix it later."}
+			"Change its A record to " + vps + " (it resolves to " + strings.Join(d.Stray, ", ") + "); you can carry on and fix it later."}
 	case dnsProxied:
 		return wizDNSView{"warn", name + " is behind a CDN proxy",
-			"It resolves to a Cloudflare proxy address. Set the record to DNS only: a proxy ends TLS itself, which is what Hearthgate avoids, and certificates can’t be issued through it. You can carry on and fix it later."}
+			"Set its record to DNS only: certificates can’t be issued through a proxy. You can carry on and fix it later."}
 	case dnsMissing:
 		return wizDNSView{"info", "No DNS record for " + name + " yet",
-			"Add an A record pointing at " + vps + ". New records can take a few minutes to appear. You can carry on and check again later."}
+			"Add an A record pointing at " + vps + "; you can carry on and check again later."}
 	}
 	return wizDNSView{"warn", addr + " doesn’t resolve from here",
-		"Hearthgate can’t compare " + name + " with it until it does. Check the address in the first step."}
+		"Check the address in the first step: Hearthgate can’t compare " + name + " with it until it resolves."}
 }
 
 // notReady is the sentence on the certificate step when DNS doesn't point at
-// the VPS yet.
-func (d *wizDNS) notReady() string {
+// the VPS yet, and the reason behind it.
+func (d *wizDNS) notReady() (text, more string) {
 	what := map[string]string{
 		dnsMissing:    " has no DNS record yet",
 		dnsProxied:    " is behind a CDN proxy",
 		dnsElsewhere:  " points somewhere other than your VPS",
 		dnsEdgeAbsent: " can’t be compared with your VPS’s address",
 	}[d.Kind]
-	return d.Host + what + " (see the previous step). Let’s Encrypt can only issue a certificate once it points straight at your VPS, and each failed attempt counts against its rate limits. Start with self-signed certificates and switch in Settings once DNS is fixed."
+	return d.Host + what + ", so start with self-signed certificates and switch in Settings once DNS is fixed.",
+		"Let’s Encrypt can only issue a certificate once it points straight at your VPS (see the previous step), and each failed attempt counts against its rate limits."
 }
 
 // ---------------------------------------------------------------------------

@@ -36,8 +36,7 @@ func TestMapPartialScenarios(t *testing.T) {
 			"Running · up 6 d 4 h", `href="/hostnames/docs.example.com"`, "gateway:45876",
 		},
 		"tunnel-down": {
-			"The tunnel is the first broken hop.", "Try this: if the home stack is not running",
-			"<code>docker compose ps</code>",
+			"The tunnel is the first broken hop.", "Try this: open 51820/udp in the VPS firewall",
 			`class="link s-bad status-critical first"`, `class="xm"`, "tunnel down",
 		},
 		"app-down": {

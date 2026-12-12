@@ -25,7 +25,7 @@ none. Data: opsView. */}}
 {{- if not .Running}}{{template "ops-result" .Result}}
 {{- with .Result.Replace}}
 <form class="op-replace" method="post" action="{{.}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit">Replace them and install</button></form>
-<p class="small muted">Hearthgate writes its own files over any of the same name and leaves the others as they are.</p>
+{{template "more" "Hearthgate writes its own files over any of the same name and leaves the others as they are."}}
 {{- end}}{{end}}
 </section>{{end}}{{end}}
 
@@ -37,11 +37,13 @@ none. Data: opsView. */}}
 {{- if .Next}}
 <p class="op-next">At home, in the folder with Hearthgate’s compose file, run {{range $i, $c := .Next}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.{{with .NextWhy}} {{.}}{{end}}</p>
 {{- end}}
-{{- if .EdgeNext}}
-<p class="op-next">On the VPS, in <code>{{.EdgeDir}}</code>, run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p>
-{{- end}}
 {{- if eq .Link "/edge"}}
 <p><a href="/edge">Go to the Edge page</a></p>
+{{- end}}
+{{- template "more" .More}}
+{{- if .EdgeNext}}
+<details class="more"><summary>The commands on the VPS</summary>
+<p class="op-next">In <code>{{.EdgeDir}}</code>, run {{range $i, $c := .EdgeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}.</p></details>
 {{- end}}
 {{- end}}
 

@@ -15,9 +15,7 @@
 {{- end}}
 {{- template "configedit-errors" .Errs}}
 {{template "configedit-banner" .File}}
-{{- if .File.Missing}}
-<div class="card cardp"><p>There is no hearthgate.yml yet. Finish the setup first.</p></div>
-{{- else if .File.Err}}
+{{- if .File.Err}}
 <div class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></div>
 {{- else}}
 <section class="card cardp" aria-label="Agents">

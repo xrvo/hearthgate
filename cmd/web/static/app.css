@@ -721,3 +721,10 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
   .link:not(.wmap .link) .lb > .si { display: inline-block; margin-right: 4px; vertical-align: -2px; }
   .link:not(.wmap .link) .lb .age { white-space: nowrap; }
 }
+
+/* ---- UX7 ---- */
+/* A message's "More": the detail behind its one sentence, folded. The text
+   keeps its line breaks (an explanation's list of things to check). */
+details.more { margin-top: 6px; }
+details.more > summary { font-size: 13px; }
+.moretext { margin: 6px 0 0; white-space: pre-line; font-size: 13px; color: var(--ink2); overflow-wrap: anywhere; }

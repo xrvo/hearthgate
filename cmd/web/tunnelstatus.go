@@ -33,7 +33,8 @@ const tunnelEdgeFresh = 16 * time.Minute
 type tunnelMsg struct {
 	Kind     string   // "ok", "warn" or "bad": the notice's look
 	Title    string   // the first words, in bold
-	Text     string   // the rest
+	Text     string   // the rest: one sentence at most
+	More     string   // the detail, folded under "More", or ""
 	Commands []string // to run on the Docker host, one per block
 	Post     string   // a button posting here (an SSH operation), or ""
 	Button   string   // its label
@@ -75,18 +76,19 @@ func tunnelMessages(in tunnelInput) []tunnelMsg {
 		out = append(out, tunnelMsg{Kind: "ok", Title: "The tunnel is up.", Text: "The edge runs the files Hearthgate generated."})
 	case monitor.TunnelOldFiles:
 		m := tunnelMsg{Kind: "warn", Title: "The edge runs older files.",
-			Text: "The tunnel is up, but the edge's answer on " + probe + " isn't the one for the files Hearthgate last generated."}
+			More: "The tunnel is up, but the edge's answer on " + probe + " isn't the one for the files Hearthgate last generated."}
 		if in.SSH {
-			m.Text += " Hearthgate can send it the current ones."
+			m.Text = "Hearthgate can send it the current ones."
 			m.Post, m.Button, m.Update = "/edge/push", "Update the edge", true
 		} else {
-			m.Text += " Copy the edge files to the VPS and run the commands shown with them."
+			m.Text = "Copy the current ones to the VPS from the Edge page."
 			m.Link, m.LinkText = "/edge", "Edge files"
 		}
 		out = append(out, m)
 	case monitor.TunnelNoInterface:
 		out = append(out, tunnelMsg{Kind: "bad", Title: "Home WireGuard has no tunnel interface.",
-			Text:     "Hearthgate's probe of " + probe + " was refused at once, which happens when home WireGuard didn't bring up its tunnel, for example after a bad wg0.conf. Check its log on the Docker host:",
+			Text:     "Its log on the Docker host says why:",
+			More:     "Hearthgate's probe of " + probe + " was refused at once, which happens when home WireGuard didn't bring up its tunnel, for example after a bad wg0.conf.",
 			Commands: []string{"docker compose logs --tail 50 wireguard"}})
 	case monitor.TunnelDown:
 		out = append(out, downMessage(in, port, probe))
@@ -99,7 +101,7 @@ func tunnelMessages(in tunnelInput) []tunnelMsg {
 func downMessage(in tunnelInput, port, probe string) tunnelMsg {
 	addr := " Hearthgate checks the VPS's address every 10 s and says here if it changed."
 	if in.Change != nil {
-		addr = " The VPS's address changed (above)."
+		addr = ""
 	}
 	if e := in.Edge; e != nil {
 		if !e.Installed {
@@ -112,13 +114,25 @@ func downMessage(in tunnelInput, port, probe string) tunnelMsg {
 				Text: "Hearthgate reached the VPS over SSH, and the edge's containers are stopped.",
 				Post: "/edge/up", Button: "Start the edge"}
 		}
-		return tunnelMsg{Kind: "bad", Title: "Home can't reach the edge.",
-			Text: "The edge is running, but WireGuard there has no recent handshake from home. Either the VPS's address changed, UDP " + port +
-				" is blocked on the way to the VPS (its firewall or provider), or the keys are out of step: apply again so both sides get the current files." + addr}
+		m := tunnelMsg{Kind: "bad", Title: "Home can't reach the edge.",
+			Text: "The edge runs but has no handshake from home: most likely UDP " + port + " is blocked by the VPS's firewall or provider.",
+			Post: "/edge/check", Button: "Run checks",
+			More: "If the port is open, the keys may be out of step: apply again so both sides get the current files." + addr}
+		if in.Change != nil {
+			m.Text = "The edge runs but has no handshake from home, whose wg0.conf still has the VPS's old address (above)."
+			m.More = "If that isn't it, UDP " + port + " may be blocked by the VPS's firewall or provider, or the keys may be out of step: apply again so both sides get the current files."
+		}
+		return m
 	}
-	return tunnelMsg{Kind: "bad", Title: "No tunnel to the edge.",
-		Text: "Hearthgate's probe of " + probe + " got no answer. The edge may be stopped, the VPS's address may have changed, or UDP " + port +
+	m := tunnelMsg{Kind: "bad", Title: "No tunnel to the edge.",
+		Text: "Most likely the edge is stopped or UDP " + port + " is blocked on the way to the VPS; the checks narrow it down.",
+		Post: "/edge/check", Button: "Run checks",
+		More: "Hearthgate's probe of " + probe + " got no answer. The edge may be stopped, the VPS's address may have changed, or UDP " + port +
 			" may be blocked on the way to the VPS." + addr}
+	if in.Change != nil {
+		m.Text = "The VPS's address changed (above), which is the likeliest reason."
+	}
+	return m
 }
 
 // edgeRunning reports whether every edge service runs.
@@ -140,17 +154,19 @@ func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 	m := tunnelMsg{Kind: "warn", Title: fmt.Sprintf("The VPS's address changed from %s to %s.", c.From, c.To)}
 	switch {
 	case c.Rewritten:
-		m.Text = fmt.Sprintf("%s now resolves to %s, and Hearthgate wrote it into home's wg0.conf, which home WireGuard picks up by itself.", c.Name, c.To)
+		m.Text = "Hearthgate wrote it into home's wg0.conf, which home WireGuard picks up by itself."
+		m.More = fmt.Sprintf("%s now resolves to %s.", c.Name, c.To)
 		if ssh {
-			m.Text = "Hearthgate also sends the edge its files there if they differ. " + m.Text
+			m.More += " Hearthgate also sends the edge its files there if they differ."
 		}
 	case errors.Is(c.Err, errAddressPending):
-		m.Text = "Hearthgate didn't write it, because changes are waiting to be applied. Review and apply them, which writes the new address too."
+		m.Text = "Apply the changes waiting in Review, which writes the new address too."
+		m.More = "Hearthgate didn't write it itself, because other changes are waiting to be applied."
 		m.Link, m.LinkText = "/review", "Review the changes"
 	default:
-		m.Text = "Hearthgate couldn't write it into home's wg0.conf. Apply the changes again from Review."
+		m.Text = "Hearthgate couldn't write it into home's wg0.conf: apply again from Review."
 		if c.Err != nil {
-			m.Text = "Hearthgate couldn't write it into home's wg0.conf (" + capLine(c.Err.Error()) + "). Apply again from Review."
+			m.More = sentence(capLine(c.Err.Error()))
 		}
 		m.Link, m.LinkText = "/review", "Review"
 	}
