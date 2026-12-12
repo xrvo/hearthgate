@@ -414,7 +414,7 @@ type sshTest struct {
 	At     time.Time
 	Done   bool   // the test finished
 	Passed bool   // Hearthgate signed in, with the pinned host key, and the VPS can run the edge
-	Err    string // why a test that stopped early did not pass
+	Err    string // the cause found, one sentence, when the test didn't pass
 	// NewFPs is the host key the VPS presented when it differs from the
 	// keys known_hosts pins for the address (KnownFPs), waiting for the
 	// user to compare and trust it; KeygenCmd prints its fingerprint on
@@ -517,7 +517,7 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 				msg := "The test stopped before it finished."
 				switch {
 				case err != nil:
-					msg = sentence(err.Error())
+					msg, _ = splitCause(err.Error())
 				case !finished:
 					msg = "The test hit an internal error before it finished."
 				}
@@ -537,11 +537,12 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 					return opResult{}, ctx.Err()
 				}
 				project.FindingsTo(p, "ssh-test")(project.Finding{Status: project.StatusFail, Message: err.Error()})
+				res.Err, _ = splitCause(err.Error())
 				res.seal()
 				finished = true
 				es.finishTest(&res)
 				return opResult{Failed: true, FailTitle: "SSH to " + target + " didn't work",
-					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
+					Text: res.Err, More: "The output says what to check. Fix that, and test again.", Link: "/edge?setup=1"}, nil
 			}
 			if !hk.Pinned && len(res.KnownFPs) == 0 {
 				switch pinned, err := s.pinFirstKey(t.ID, host, port, hk.Key); {
@@ -565,7 +566,7 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 				res.seal()
 				finished = true
 				es.finishTest(&res)
-				return opResult{Text: "The VPS presented a different host key from the one pinned. Compare it on the page before you trust it; then test again to sign in.", Link: "/edge?setup=1"}, nil
+				return opResult{Text: "The VPS presented a different host key from the one pinned: compare it on the page before you trust it.", Link: "/edge?setup=1"}, nil
 			}
 			res.Trusted = true
 
@@ -573,6 +574,9 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 			es.steps.preflight(ctx, c, cand, func(f project.Finding) {
 				if f.Status == project.StatusFail {
 					fails++
+					if res.Err == "" {
+						res.Err = findingCause(f)
+					}
 				}
 				project.FindingsTo(p, "ssh-test")(f)
 			})
@@ -585,11 +589,21 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 			es.finishTest(&res)
 			if !res.Passed {
 				return opResult{Failed: true, FailTitle: "SSH to " + target + " didn't work",
-					Text: "See the output for why, fix that, and test again.", Link: "/edge?setup=1"}, nil
+					Text: res.Err, More: "The output says what to check. Fix that, and test again.", Link: "/edge?setup=1"}, nil
 			}
-			return opResult{Text: "Connected, and Docker with the compose plugin runs there. You can turn on SSH access.", Link: "/edge?setup=1"}, nil
+			return opResult{Text: "Connected, and Docker with the compose plugin runs there.", Link: "/edge?setup=1"}, nil
 		},
 	}
+}
+
+// findingCause is a failed check as one sentence: the first line of its
+// detail, which names what was found, or else its message.
+func findingCause(f project.Finding) string {
+	if f.Detail != "" {
+		c, _ := splitCause(f.Detail)
+		return c
+	}
+	return sentence(f.Message)
 }
 
 // pinFirstKey pins key for host and port when the test id is still the

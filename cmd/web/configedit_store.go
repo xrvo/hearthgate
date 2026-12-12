@@ -435,8 +435,6 @@ func configRefusal(err error) string {
 		return "hearthgate.yml changed since this page was shown, so nothing was saved. Here it is as it is now."
 	case errors.Is(err, errConfigOutside):
 		return "hearthgate.yml was changed outside Hearthgate, so nothing was saved. Review the change and adopt it first."
-	case errors.Is(err, errConfigMissing):
-		return "There is no hearthgate.yml yet. Finish the setup first."
 	case errors.Is(err, errConfigNoUndo):
 		return "The last change can't be undone from here: it adopted the file, set Hearthgate up, or turned SSH access on or off."
 	case errors.Is(err, errConfigSSH):

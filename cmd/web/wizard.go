@@ -422,7 +422,7 @@ var wizMessages = map[string]wizNote{
 	"bad-user":   {"bad", "Enter only the user name, such as ubuntu: the address comes from the first step."},
 	"test-first": {"warn", "Test the connection first."},
 	"trusted":    {"ok", "The host key is saved in Hearthgate’s known_hosts."},
-	"mismatch":   {"bad", "Not connected, and nothing was saved. Don’t go on until you know why the keys differ: something may be intercepting the connection to your VPS."},
+	"mismatch":   {"bad", "Not connected, and nothing was saved: find out why the keys differ before you go on, as something may be intercepting the connection to your VPS."},
 	"saved":      {"ok", "Saved."},
 	"key":        {"bad", "Hearthgate couldn’t make its SSH key."},
 }
@@ -450,6 +450,7 @@ type wizPage struct {
 	Container    string
 	DNS          wizDNSView
 	DNSNote      string
+	DNSMore      string // the reason behind DNSNote
 	CAs          []wizCAView
 	Email        string
 	YAML         string
@@ -594,7 +595,7 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 	}
 	pg.DNS = d.DNS.view(d.Addr, d.Host)
 	if d.DNS.matches(d.Addr, d.Host) && d.DNS.Kind != dnsOK {
-		pg.DNSNote = d.DNS.notReady()
+		pg.DNSNote, pg.DNSMore = d.DNS.notReady()
 	}
 	pg.CAs = wizCAViews(d.CA, d.DNS.recommends(d.Addr, d.Host))
 	if n == stepReview {
@@ -857,7 +858,8 @@ func (s *server) generateSpec() opSpec {
 				s.control.Kick(monitor.SourceProbe)
 			}
 			topics.Notify(monitorChanges)
-			return opResult{Text: "Both key pairs are made, home’s files are written, and the edge files are ready to install. Home’s WireGuard and Caddy pick up their files by themselves within a few seconds.",
+			return opResult{Text: "Home is set up, and the edge files are ready to install.",
+				More: "Both key pairs are made and home’s files are written. Home’s WireGuard and Caddy pick up their files by themselves within a few seconds.",
 				Link: stepPath(stepInstall)}, nil
 		},
 	}

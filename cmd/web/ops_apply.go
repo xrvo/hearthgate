@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -336,10 +335,6 @@ func (s *server) reviewPage(w http.ResponseWriter, r *http.Request) {
 
 func reviewError(err error) string {
 	switch {
-	case errors.Is(err, errNotSetUp):
-		return "Hearthgate isn't set up yet, so there is nothing to apply. Finish the setup first."
-	case errors.Is(err, fs.ErrNotExist):
-		return "There is no hearthgate.yml yet, so there is nothing to apply."
 	}
 	return sentence("the saved hearthgate.yml can't be applied: " + err.Error())
 }
@@ -462,7 +457,7 @@ const (
 
 // homeWireGuardText is Apply's result when home's WireGuard has new files
 // to pick up, which it does by itself after Apply ends.
-const homeWireGuardText = "Home has its new files. Home’s WireGuard picks them up by itself within a few seconds, which can drop the tunnel briefly."
+const homeWireGuardText = "Home has its new files: home’s WireGuard picks them up by itself within seconds, which can drop the tunnel briefly."
 
 // applySpec is Apply for pd: write the home files, keep the edge files,
 // give the edge part to sendEdge or to the user, and run the checks when
@@ -548,7 +543,10 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 				if n := o.fails() - before; n > 0 {
 					res.Failed = true
 					res.FailTitle = "Applied " + what + ", but " + plural(n, "check") + " failed"
-					res.Text = "Fix the first failure and check again: later failures often follow from it."
+					res.Text = "Start with the first failure: later ones often follow from it."
+					if before == 0 {
+						res.Text, res.More = o.firstFail(), "Later failures often follow from the first one, so start there."
+					}
 				}
 			}
 			if res.Text == "" && homeWG {
@@ -572,8 +570,8 @@ func (o *opsState) handOverEdge(pd *pending, edge project.Changes, p project.Pro
 	o.record(monitor.Event{At: o.now(), Kind: monitor.EventEdgeFilesChanged, Files: paths})
 	o.notify(view.TopicPending)
 	res.EdgeNext, res.EdgeDir, res.Link = commands(edge), edgeDirShown(pd.cfg.SSHDir()), "/edge"
-	res.Text = "Home has its new files. The edge needs updating: copy " + plural(len(paths), "changed file") +
-		" to the VPS (each one, or all as one .tar.gz, from the Edge page), run the commands below there, then mark it done on the Edge page."
+	res.Text = "Home has its new files; copy the " + plural(len(paths), "changed edge file") + " to the VPS from the Edge page."
+	res.More = "The Edge page has each file and all of them as one .tar.gz; once they are on the VPS and the commands below have run there, mark it done on that page."
 }
 
 // kickAfterApply asks the sampler for a fresh probe, and for an edge poll
@@ -587,6 +585,17 @@ func (s *server) kickAfterApply(sent bool) {
 	if sent {
 		s.kickEdgePoll()
 	}
+}
+
+// firstFail is the current operation's first failed check, as one
+// sentence, or "".
+func (o *opsState) firstFail() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cur == nil {
+		return ""
+	}
+	return o.cur.Fail1
 }
 
 // fails returns the failed checks of the current operation.

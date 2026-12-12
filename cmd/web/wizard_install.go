@@ -64,6 +64,7 @@ type wizInstall struct {
 	GenFresh     bool
 
 	HTTPSPort int
+	WG        int // the tunnel's UDP port on the VPS
 	Dir       string
 	SSHPort   int
 	DirErrs   []string
@@ -120,7 +121,7 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 	}
 	dir, sshPort := s.wizard().installOptions(cfg)
 	in := &wizInstall{
-		How: how, GenFresh: gen, HTTPSPort: config.PublicHTTPSPort,
+		How: how, GenFresh: gen, HTTPSPort: config.PublicHTTPSPort, WG: cfg.Edge.WireGuardPort,
 		Dir: dir, SSHPort: sshPort, Busy: s.ops.running(),
 		SSHOn: cfg.Edge.SSH != nil, Target: cfg.SSHTarget(), Cmds: manualCommands(dir, nil), Files: edgeFiles, // an install needs only up -d
 	}
@@ -313,7 +314,7 @@ func (s *server) setupSSHTrust(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errNoPassedTest):
 		http.Redirect(w, r, wizardInstallRedirect("ssh", "msg", "test-first"), http.StatusSeeOther)
 	case errors.Is(err, errStaleTest):
-		s.message(w, r, http.StatusConflict, "Nothing was trusted", "The host key you were shown is not the one from the latest connection test. Go back, compare the key shown now, and trust it if it matches.")
+		s.message(w, r, http.StatusConflict, "Nothing was trusted", "The key you were shown isn’t the one from the latest connection test: go back and compare the key shown now.")
 	case err != nil:
 		s.log.Printf("setup: saving the host key: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "Not saved", "The host key couldn't be saved in known_hosts.")
@@ -606,11 +607,10 @@ func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
 		out.Hints = project.TunnelHints(cfg)
 	}
 	if out.Done {
-		out.Body = in.Host + " is published through " + cfg.Edge.Address + ". "
+		out.Body = in.Host + " is published through " + cfg.Edge.Address + "."
 		if certWarn {
-			out.Body += "Its certificate comes once DNS points at the VPS; the dashboard will show when. "
+			out.Body += " Its certificate comes once DNS points at the VPS."
 		}
-		out.Body += "From here on, the dashboard shows the path, the tunnel and every hostname live."
 	}
 	return out
 }

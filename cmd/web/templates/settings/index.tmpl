@@ -31,8 +31,6 @@
 <div class="actions"><button class="btn" type="submit">Save the certificate settings</button></div>
 </form>
 </section>
-{{- else if .File.Missing}}
-<section class="card cardp"><p>There is no hearthgate.yml yet. Finish the setup first.</p></section>
 {{- else if .File.Err}}
 <section class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></section>
 {{- end}}

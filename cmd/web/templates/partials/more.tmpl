@@ -1,0 +1,5 @@
+{{/* more: a message's detail (the other possible causes, the manual way,
+the explanation's other lines), folded under "More" so the message itself
+stays one sentence. Line breaks in the text are kept. Data: string; nothing
+is shown when it is empty. */}}
+{{define "more"}}{{with .}}<details class="more"><summary>More</summary><p class="moretext">{{.}}</p></details>{{end}}{{end}}

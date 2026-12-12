@@ -202,7 +202,7 @@ func TLSFailure(cfg *config.Settings, hostname, addr string, err error) Finding 
 		f.Message = fmt.Sprintf("%s: the certificate served through %s is not valid: %s", hostname, addr, formatTLSError(hostname, err))
 		f.Hints = []string{
 			fmt.Sprintf("a certificate is issued the first time a hostname is requested, and only if DNS for %s points at %s", hostname, cfg.Edge.Address),
-			"if you are testing with tls.ca set to letsencrypt-staging or internal, set it in hearthgate.yml so check expects that",
+			"if you use letsencrypt-staging or internal certificates, choose that in Settings so the checks expect it",
 			caddyLogs,
 		}
 	default:

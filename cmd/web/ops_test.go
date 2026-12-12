@@ -641,7 +641,7 @@ func TestApplyEdgeChangeHandsOverTheFiles(t *testing.T) {
 	wantStrings(t, "steps", stepStates(r), []string{"write done", "edge done"})
 	wantStrings(t, "edge commands", r.Result.EdgeNext, []string{"docker compose exec -T nginx nginx -t", "docker compose exec -T nginx nginx -s reload"})
 	if !r.OK || r.Result.Link != "/edge" || r.Result.EdgeDir != "~/hearthgate" || len(r.Result.Next) != 0 ||
-		!strings.Contains(r.Result.Text, "The edge needs updating") {
+		!strings.Contains(r.Result.Text, "copy the 1 changed edge file to the VPS from the Edge page") {
 		t.Errorf("result: %+v", r.Result)
 	}
 	files, err := o.s.readEdgeFiles()
@@ -655,7 +655,7 @@ func TestApplyEdgeChangeHandsOverTheFiles(t *testing.T) {
 		t.Errorf("still pending after Apply: %v", after.changes)
 	}
 	body := o.get("/password", o.token).Body.String()
-	for _, want := range []string{`<a href="/edge">Go to the Edge page</a>`, "On the VPS, in <code>~/hearthgate</code>, run <code>docker compose exec -T nginx nginx -t</code>"} {
+	for _, want := range []string{`<a href="/edge">Go to the Edge page</a>`, "In <code>~/hearthgate</code>, run <code>docker compose exec -T nginx nginx -t</code>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("result: no %s in\n%s", want, body)
 		}

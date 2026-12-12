@@ -273,7 +273,7 @@ func (c *Client) explain(p problem, output string) string {
 
 	case problemHostKeyUnknown:
 		line("Hearthgate has no trusted host key for %s on port %d, so it did not connect.", c.host(), c.Port)
-		line("Run the connection test on the Edge page: it shows the VPS's host key for you to compare and trust.")
+		line("Run the connection test on the Edge page: it pins the key the VPS presents.")
 		line("This is expected after the VPS address or the SSH port changed.")
 
 	case problemHostKeyChanged:

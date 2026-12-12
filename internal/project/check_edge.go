@@ -276,12 +276,13 @@ func ParseHomeProbe(out string) map[int]string {
 	return results
 }
 
-// TunnelHints lists why home would not be connected to the edge: the hints
-// under a failed tunnel hop (HopTunnel).
+// TunnelHints lists why home would not be connected to the edge, likeliest
+// first: the hints under a failed tunnel hop (HopTunnel). Pages show the
+// first one and fold the others.
 func TunnelHints(cfg *config.Settings) []string {
 	return []string{
-		"if the home stack is not running, start it: " + composeUp + " (`docker compose ps` shows whether the gateway is healthy)",
 		fmt.Sprintf("open %d/udp in the VPS firewall and in the provider's security group: home dials out to that port", cfg.Edge.WireGuardPort),
+		"if the home stack is not running, start it: " + composeUp + " (`docker compose ps` shows whether the gateway is healthy)",
 		fmt.Sprintf("check edge.address (%s) in hearthgate.yml: it is the address home connects to", cfg.Edge.Address),
 	}
 }

@@ -8,7 +8,7 @@ a live region. */}}
 <div class="pagehead">
 <div><h1 class="h1">Edge</h1>
 {{- if not .Err}}
-<p class="ink2">{{if .SSHOn}}The VPS at {{.Address}}. It holds no certificates and no configuration, only what it needs to pass traffic through. Hearthgate reaches it over SSH as {{.SSH}}.{{else}}The VPS at {{.Address}}. It holds no certificates and no configuration. Hearthgate has no SSH access, so you install the edge yourself, but it still sees from home whether the edge works.{{end}}</p>
+<p class="ink2">{{if .SSHOn}}The VPS at {{.Address}}, which Hearthgate reaches over SSH as {{.SSH}}. It holds no certificates and no configuration.{{else}}The VPS at {{.Address}}. Without SSH access you install the edge yourself; Hearthgate still sees from home whether it works.{{end}}</p>
 {{- end}}
 </div>
 {{- if not .Err}}
@@ -23,7 +23,7 @@ a live region. */}}
 {{- else}}
 {{template "tunnel-status" $.Tunnel}}{{/* CR1 */}}
 {{- if and .HasStale (not .SSHOn)}}
-<p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed since you last marked it done. Copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS and run the commands below, under Edge files.</p>
+<p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed: copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS, under Edge files below.</p>
 {{- end}}
 
 {{/* "What Hearthgate sees from home" tiles go here, above Remote control.
@@ -35,20 +35,20 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <div class="sechead"><h2 id="rc-t" class="h2">Remote control</h2></div>
 {{- if .Stale}}
 <div class="note warn">
-<p><strong>The edge may not have the current files.</strong> {{if eq (len .Stale) 1}}One changed{{else}}They changed{{end}} while SSH was off: {{range $i, $f := .Stale}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}. Hearthgate can install them now.</p>
+<p><strong>The edge may not have the current files.</strong> {{if eq (len .Stale) 1}}One changed{{else}}They changed{{end}} while SSH was off: {{range $i, $f := .Stale}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
 <form method="post" action="/edge/push">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}}>Install the edge files</button></form>
 </div>
 {{- end}}
 {{- if .Drift}}{{/* CH2: drift from what Hearthgate wrote (edge-applied.json) */}}
 <div class="note warn">
-<p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}. Updating sends Hearthgate’s version again and runs what it needs.</p>
+<p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
 <form method="post" action="/edge/push">{{template "csrf" $.Data}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}}>Update the edge to match</button></form>
 </div>
 {{- end}}
 {{- if .Outdated}}
 <div class="note info">
 <strong>The edge runs older images than home</strong>
-<p>Home was upgraded. Updating installs the images home now names and restarts the edge, which takes the published hostnames offline for a few seconds.</p>
+<p>Updating restarts the edge, so the published hostnames go offline for a few seconds.</p>
 <table class="tbl"><thead><tr><th>Container</th><th>On the edge</th><th>Home names</th></tr></thead><tbody>
 {{- range .Outdated}}
 <tr><td><strong>{{.Service}}</strong></td><td class="mono">{{.Edge}}</td><td class="mono">{{.Home}}</td></tr>
@@ -113,7 +113,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <dl class="kv">
 <dt>Hearthgate’s own key</dt><dd class="mono small">{{.Access.KeyFP}}</dd>
 {{- with .Access.KeyLine}}<dt>Its authorized_keys line</dt><dd class="mono small wrap">{{.}}</dd>{{end}}
-<dt>VPS host key, pinned in known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none pinned: Hearthgate connects to no host whose key isn’t pinned. Turn SSH access off and set it up again: the connection test pins the key the VPS presents.{{end}}{{end}}</dd>
+<dt>VPS host key, pinned in known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none pinned, so Hearthgate doesn’t connect. Turn SSH access off and set it up again: the connection test pins the key.{{end}}{{end}}</dd>
 </dl>
 <form method="post" action="/edge/ssh/off" class="actions">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}}>Turn off SSH access</button><span class="hint">Removes edge.ssh from hearthgate.yml. The dashboard keeps working from home; only this panel locks.</span></form>
 </div>
@@ -147,7 +147,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 </form>
 {{- if .AuthCmd}}
 <div><strong>Authorise Hearthgate’s key on the VPS</strong><p class="hint">From a computer that can already log in to the VPS, run:</p><pre class="term">ssh <span data-follow="sp" data-port="-p # " data-empty="{{if ne .DefPort 22}}-p {{.DefPort}} {{end}}">{{if ne .Port 22}}-p {{.Port}} {{end}}</span>{{template "edge-ssh-target" .}}{{.AuthTail}}</pre>
-<p class="hint">Or add this line to <span class="mono">~/.ssh/authorized_keys</span> of that user yourself:</p><pre class="term wrap">{{.Key.Line}}</pre></div>
+<details class="more"><summary>Or add the line by hand</summary><p class="hint">Add it to <span class="mono">~/.ssh/authorized_keys</span> of that user:</p><pre class="term wrap">{{.Key.Line}}</pre></details></div>
 {{- end}}
 <form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}" data-follow="su"><input type="hidden" name="host" value="{{.Host}}" data-follow="sh"><input type="hidden" name="port" value="{{.Port}}" data-follow="sp"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}}{{if not $.Data.Busy}} data-needs="su"{{end}}>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{template "edge-ssh-target" .}}<span data-follow="sp" data-port=" on port #" data-empty="{{if ne .DefPort 22}} on port {{.DefPort}}{{end}}">{{if ne .Port 22}} on port {{.Port}}{{end}}</span> and checks that docker runs there.</span></form>
 {{- with .Test}}
@@ -167,11 +167,11 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 </div>
 </div>
 {{- else if .JustTrusted}}
-<p class="note info" role="status"><strong>The host key of {{.Target}} is trusted.</strong> Test again: Hearthgate signs in with it and checks that docker runs there.</p>
+<p class="note info" role="status"><strong>The host key of {{.Target}} is trusted.</strong> Test again to sign in with it.</p>
 {{- else if not .Passed}}
-<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> The output at the top of the page says why. Fix that and test again.</p>
+<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> {{with .Err}}{{.}}{{else}}The output at the top of the page says why.{{end}}</p>
 {{- else}}
-<div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there. The host key is pinned in Hearthgate’s known_hosts.</p></div>
+<div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there.</p></div>
 {{- end}}
 {{- with .PinnedFP}}
 <p class="hint">Pinned the VPS’s host key <span class="mono wrap">{{.}}</span>.</p>
@@ -188,10 +188,16 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 
 <section class="card cardp" aria-labelledby="ef-t">
 <div class="sechead"><h2 id="ef-t" class="h2">Edge files</h2>{{if not .FilesErr}}<span class="pill {{if .HasStale}}p-warn{{else}}p-ok{{end}}">{{if .HasStale}}The edge needs updating{{else}}Up to date{{end}}</span>{{end}}</div>
-<p class="hint">Without SSH you put these on the VPS yourself, as they stand after the last Apply. Hearthgate can’t see that you did, so mark it done once you have.</p>
+{{- if .SSHOn}}
+<p class="hint">Hearthgate installs these over SSH.</p>
+{{- else}}
+<p class="hint">Copy these to the VPS, then mark it done: Hearthgate can’t see that you did.</p>
+{{- end}}
 {{- with .FilesErr}}
 <p>{{.}}</p>
 {{- else}}
+{{- $open := false}}{{range .Files}}{{if .Open}}{{$open = true}}{{end}}{{end}}
+{{- if .SSHOn}}<details class="more"{{if $open}} open{{end}}><summary>Copy them by hand instead</summary>{{end}}
 <p class="hint">The first time, make the directories:</p>
 <pre class="term">{{.Commands.Mkdir}}</pre>
 {{- range .Files}}
@@ -218,6 +224,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <form method="post" action="/edge/copied">{{template "csrf" .}}<input type="hidden" name="hash" value="{{.Hash}}"><input type="hidden" name="check" value="1"><button class="btn2" type="submit"{{if .Busy}} disabled{{end}}>Mark it done and run the checks</button></form>
 </div>
 <p class="hint">With the download, on the VPS: <span class="kbd">{{.Commands.Extract}}</span>, then <span class="kbd">cd {{.Commands.Dir}}</span> and {{range $i, $c := .Commands.Run}}{{if $i}}, then {{end}}<span class="kbd">{{$c}}</span>{{end}}.</p>
+{{- if .SSHOn}}</details>{{end}}
 {{- end}}
 </section>
 {{- end}}

@@ -89,7 +89,10 @@ type opSpec struct {
 
 // opResult is what an operation says when it ends.
 type opResult struct {
-	Text string   // one or two sentences
+	Text string // one sentence: what happened, or the cause found
+	// More is the detail behind Text (an explanation's other lines, the
+	// other possible causes), shown folded under "More"; "" for none.
+	More string
 	Next []string // commands the user runs next at home, each shown as code
 	// NextWhy says why Next is the user's to run.
 	NextWhy string
@@ -118,8 +121,9 @@ type opRun struct {
 	OK      bool
 	Steps   []opStep
 	Lines   []opLine
-	Dropped int // lines dropped from the front
-	Fails   int // failed checks
+	Dropped int    // lines dropped from the front
+	Fails   int    // failed checks
+	Fail1   string // the first failed check, as one sentence
 	Result  opResult
 	closed  bool   // the user closed the strip
 	done    string // spec.Done, for settleTunnelWait (CX6)
@@ -276,6 +280,9 @@ func (o *opsState) event(run *opRun, e project.Event) {
 			f := *e.Finding
 			if f.Status == project.StatusFail {
 				run.Fails++
+				if run.Fail1 == "" {
+					run.Fail1 = findingCause(f)
+				}
 				if i := run.step(e.Step); i >= 0 {
 					run.Steps[i].failed = true
 				}
@@ -297,7 +304,8 @@ func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 	switch {
 	case err != nil:
 		run.Title = spec.Title + ": stopped"
-		res.Text, res.Failed, res.FailTitle = sentence(err.Error()), false, ""
+		res.Text, res.More = splitCause(err.Error())
+		res.Failed, res.FailTitle = false, ""
 	case res.Failed:
 		run.Title = res.FailTitle
 		if run.Title == "" {
@@ -390,6 +398,14 @@ func findingLines(f project.Finding) []string {
 }
 
 // sentence ends s with a full stop and starts it with a capital.
+// splitCause splits an error's text into its first line, as a sentence,
+// and the rest: an explained failure names the cause on its first line and
+// what to check on the lines after it.
+func splitCause(s string) (cause, more string) {
+	first, rest, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return sentence(first), strings.TrimSpace(rest)
+}
+
 func sentence(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {

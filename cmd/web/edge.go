@@ -369,15 +369,15 @@ func (s *server) edgeSignature() string {
 // only these, never text from the request.
 var edgeMessages = map[string]struct{ Class, Text string }{
 	"copied":       {"ok", "Marked the edge updated."},
-	"moved":        {"warn", "The edge files changed since you opened this page, so nothing was marked. Here they are as they stand now."},
-	"ssh-on":       {"ok", "SSH access is on: saved edge.ssh to hearthgate.yml. The remote control panel is live."},
-	"ssh-off":      {"ok", "SSH access is off: removed edge.ssh from hearthgate.yml. Hearthgate no longer connects to the VPS; the key stays, so turning it back on needs only a new test."},
-	"trusted":      {"ok", "Saved the VPS’s host key. Hearthgate checks it on every connection."},
+	"moved":        {"warn", "The edge files changed since you opened this page, so nothing was marked: here they are as they stand now."},
+	"ssh-on":       {"ok", "SSH access is on: Hearthgate saved edge.ssh to hearthgate.yml."},
+	"ssh-off":      {"ok", "SSH access is off: Hearthgate no longer connects to the VPS, and keeps its key for a new test."},
+	"trusted":      {"ok", "Saved the VPS’s host key: Hearthgate checks it on every connection."},
 	"test-first":   {"warn", "Test the connection first, then turn SSH access on."},
-	"stale-test":   {"warn", "The key you were shown is not the one from the latest test, so nothing was trusted. Compare the key shown now, then trust it or test again."},
+	"stale-test":   {"warn", "The key you were shown isn’t the one from the latest test, so nothing was trusted: compare the key shown now."},
 	"bad-user":     {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},
 	"stop-first":   {"warn", "Confirm stopping the edge first. Nothing was changed."},
-	"follow-other": {"warn", "Another session is following the edge’s logs. It stops when that session stops it, signs out, or after 10 minutes."},
+	"follow-other": {"warn", "Another session is following the edge’s logs, for 10 minutes at most."},
 	"no-service":   {"warn", "Pick the wireguard or the nginx container."},
 }
 
@@ -491,16 +491,10 @@ func contains(list []string, s string) bool {
 }
 
 func edgeConfigError(err error) string {
-	if errors.Is(err, fs.ErrNotExist) {
-		return "There is no hearthgate.yml yet. Finish the setup first."
-	}
 	return sentence("hearthgate.yml can't be read: " + err.Error())
 }
 
 func edgeFilesError(err error) string {
-	if errors.Is(err, errNoEdgeFiles) {
-		return "The edge files haven't been generated yet. Finish the setup first."
-	}
 	return sentence("the edge files can't be read: " + err.Error())
 }
 
@@ -548,6 +542,10 @@ func manualCommands(dir string, stale []string) edgeCommands {
 // (project.BundleEdge), at their modes, to unpack in the edge directory.
 func (s *server) edgeBundle(w http.ResponseWriter, r *http.Request) {
 	bundle, err := s.readEdgeFiles()
+	if errors.Is(err, errNoEdgeFiles) { // reachable before Generate: the wizard makes them
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		s.message(w, r, http.StatusConflict, "No edge files", edgeFilesError(err))
 		return
