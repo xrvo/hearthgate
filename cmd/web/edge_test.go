@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -411,7 +412,7 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body := e.page("?setup=1&user=ubuntu"); !strings.Contains(body, htmlText(k.Line)) || !strings.Contains(body, "ssh ubuntu@198.51.100.7 &#39;umask 077") ||
+	if body := e.page("?setup=1&user=ubuntu"); !strings.Contains(body, htmlText(k.Line)) || !strings.Contains(withoutSpans(body), "ssh ubuntu@198.51.100.7 &#39;umask 077") ||
 		!strings.Contains(body, `name="host" value="198.51.100.7"`) || !strings.Contains(body, `name="port" value="22"`) {
 		t.Errorf("the setup doesn't show the authorized_keys command and the defaults:\n%s", body)
 	}
@@ -504,7 +505,7 @@ func TestEdgeSSHOtherHostAndPort(t *testing.T) {
 	if r := e.postOp("/edge/ssh/test", q); !r.OK {
 		t.Fatalf("test: %+v", r.Result)
 	}
-	if body := e.page("?setup=1&user=admin&host=ssh.example.net&port=2222"); !strings.Contains(body, "ssh -p 2222 admin@ssh.example.net") {
+	if body := e.page("?setup=1&user=admin&host=ssh.example.net&port=2222"); !strings.Contains(withoutSpans(body), "ssh -p 2222 admin@ssh.example.net") {
 		t.Errorf("the command for the other host and port:\n%s", body)
 	}
 	_, rest, _ := strings.Cut(edgeTestHostKey, " ")
@@ -520,6 +521,12 @@ func TestEdgeSSHOtherHostAndPort(t *testing.T) {
 
 // htmlText is s as html/template writes it in text.
 func htmlText(s string) string { return strings.ReplaceAll(s, "+", "&#43;") }
+
+// withoutSpans drops the span tags, which mark the parts of the SSH command
+// that follow the fields as they are typed, so a test can read the command.
+func withoutSpans(s string) string { return spanTag.ReplaceAllString(s, "") }
+
+var spanTag = regexp.MustCompile(`</?span[^>]*>`)
 
 // Plan A Verification: edge logs with HTML, ANSI and huge lines render
 // escaped and capped.

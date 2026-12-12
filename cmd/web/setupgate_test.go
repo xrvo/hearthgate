@@ -41,7 +41,7 @@ func TestPagesWaitForSetup(t *testing.T) {
 	token := h.claim()
 	csrf := h.csrf(token)
 	blocked := []string{"/", "/edge", "/hostnames", "/agents", "/activity", "/settings", "/config", "/review", "/hostnames/new"}
-	allowed := []string{"/setup", "/setup/restore", "/password", "/settings/backup", "/settings/support", "/ops"}
+	allowed := []string{"/setup/vps", "/setup/restore", "/password", "/settings/backup", "/settings/support", "/ops"}
 	check := func(when string, done bool) {
 		t.Helper()
 		for _, p := range blocked {

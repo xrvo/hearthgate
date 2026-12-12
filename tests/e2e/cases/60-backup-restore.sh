@@ -65,7 +65,7 @@ else
 	home up -d >/dev/null 2>&1 || true
 	docker run -d --name e2e-app --network hearthgate-dmz "$WHOAMI" >/dev/null
 	if ui_claim "$(home ps -q hearthgate)"; then pass "the fresh install is claimed with its new setup code"; else fail "the fresh install is claimed with its new setup code"; fi
-	says "the wizard's first step offers a restore" "/setup/restore" "$(ui_get /setup)"
+	says "the wizard's first step offers a restore" "/setup/restore" "$(ui_get /setup/vps)"
 
 	# A wrong passphrase: refused in the UI, nothing written.
 	rc=$(restore_post "$BK" "not-the-$BK_PASS" "$RUN/restore-wrong.html")

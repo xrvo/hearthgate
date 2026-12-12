@@ -723,6 +723,14 @@ type setupView struct {
 	Running   bool // the test runs
 	Ready     bool // Turn on SSH access is allowed
 	TestedFor bool // the test is of the user, host and port shown
+
+	// The target and the command in parts, so the page marks the user,
+	// the host and the port for app.js to follow as they are typed: TUser
+	// is User or "<user>", THost the host SSH dials, AuthTail what runs on
+	// the VPS. DefHost and DefPort are what an empty field means.
+	TUser, THost, AuthTail string
+	DefHost                string
+	DefPort                int
 }
 
 // setupView builds the setup from the query (user, host, port), or else from
@@ -763,19 +771,22 @@ func (s *server) setupView(cfg *config.Settings, q url.Values) *setupView {
 		port = cfg.SSHPort()
 	}
 	v.Host, v.Port = host, port
-	target := "<user>@" + cfg.Edge.Address
+	v.DefHost, v.DefPort = cfg.Edge.Address, cfg.SSHPort()
+	v.TUser, v.THost = "<user>", cfg.Edge.Address
 	if cand, err := s.candidate(user, host, port, ""); user != "" && err == nil && cand.Edge.SSH != nil {
-		v.User, target = user, cand.SSHTarget()
+		v.User, v.TUser, v.THost = user, user, cand.SSHHost()
 	} else if hc, err := s.candidate("user", host, port, ""); err == nil {
-		target = "<user>@" + hc.SSHHost()
+		v.THost = hc.SSHHost()
 	}
+	target := v.TUser + "@" + v.THost
 	v.Target = target
 	portFlag := ""
 	if port != config.DefaultSSHPort {
 		portFlag = "-p " + strconv.Itoa(port) + " "
 	}
 	if k.Line != "" {
-		v.AuthCmd = "ssh " + portFlag + target + ` 'umask 077; mkdir -p ~/.ssh; echo "` + k.Line + `" >> ~/.ssh/authorized_keys'`
+		v.AuthTail = ` 'umask 077; mkdir -p ~/.ssh; echo "` + k.Line + `" >> ~/.ssh/authorized_keys'`
+		v.AuthCmd = "ssh " + portFlag + target + v.AuthTail
 	}
 	if t != nil {
 		v.Test = t

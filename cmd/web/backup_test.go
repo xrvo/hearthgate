@@ -189,7 +189,7 @@ func TestBackupNeedsASetup(t *testing.T) {
 func TestRestoreOnAFreshInstall(t *testing.T) {
 	file, from := makeBackup(t)
 	b := newBackupHarness(t)
-	if w := b.get("/setup", b.token); !strings.Contains(w.Body.String(), `href="/setup/restore"`) {
+	if w := b.get("/setup/vps", b.token); !strings.Contains(w.Body.String(), `href="/setup/restore"`) {
 		t.Errorf("the wizard's first step doesn't offer a restore\n%s", w.Body)
 	}
 	if w := b.get("/setup/restore", b.token); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `name="replace"`) ||
