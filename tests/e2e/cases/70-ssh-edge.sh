@@ -1,9 +1,9 @@
 # SSH edge install: the wizard installs the edge over SSH. A fresh
 # home is set up through the wizard with its SSH path: Hearthgate makes its
-# key, the user authorises it on the VPS, the first test shows the VPS's host
-# key, the user compares it with ssh-keygen -lf there and trusts it, the next
-# test signs in strictly, and "Install the edge" sends the edge its files and
-# starts it. After `docker compose restart wireguard` the web path works.
+# key, the user authorises it on the VPS, the first test pins the VPS's host
+# key (shown as information, matching ssh-keygen -lf there) and signs in with
+# it in the same run, with no step to trust it, and "Install the edge" sends
+# the edge its files and starts it. After `docker compose restart wireguard` the web path works.
 #
 # The stand-in VPS is a container (e2e-vps): sshd, the docker CLI with the
 # compose plugin on the engine's socket, and a `hearthgate` user in the
@@ -139,16 +139,14 @@ ssh_test() {
 		--data-urlencode "ssh-host=$(ui_field "$html" ssh-host)" --data-urlencode "dir=$(ui_field "$html" dir)" \
 		--data-urlencode "ssh-port=$(ui_field "$html" ssh-port)"
 }
+# First contact: the test pins the host key the VPS presents and signs in
+# with it in the same run; there is nothing to trust.
 rc=$(ssh_test)
-if [ "$rc" = 303 ] && ui_wait 60 "$SETUP_SSH" 'action="/setup/ssh/trust"'; then pass "the first test stops at the VPS's host key, unsigned in"; else fail "the first test stops at the VPS's host key ($rc)"; ui_text "$SETUP_SSH" | cut -c1-400; fi
+if [ "$rc" = 303 ] && ui_wait 90 "$SETUP_SSH" 'Connected as'; then pass "the first test pins the VPS's host key, signs in with it and finds Docker and Compose"; else fail "the first test pins the host key and signs in ($rc)"; ui_text "$SETUP_SSH" | cut -c1-500; fi
+if vol_cat "${HOME_PROJECT}_hearthgate" known_hosts 2>/dev/null | grep -q "$VPS_NAME"; then pass "the first test wrote the host key to known_hosts"; else fail "the first test wrote the host key to known_hosts"; fi
 vps_fp=$(docker exec "$VPS" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | awk '{print $2}' || true)
-says "the page shows the fingerprint ssh-keygen -lf prints on the VPS ($vps_fp)" "${vps_fp:-no fingerprint}" "$(page "$SETUP_SSH")"
-says "the page names the command that prints it" "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" "$(ui_text "$SETUP_SSH")"
-html=$(ui_get "$SETUP_SSH")
-rc=$(ui_post "$SETUP_SSH" /setup/ssh/trust --data-urlencode "test=$(ui_field "$html" test)")
-if [ "$rc" = 303 ] && vol_cat "${HOME_PROJECT}_hearthgate" known_hosts 2>/dev/null | grep -q "$VPS_NAME"; then pass "It matches: trust it pins the host key in known_hosts"; else fail "trusting pins the host key in known_hosts ($rc)"; fi
-rc=$(ssh_test)
-if [ "$rc" = 303 ] && ui_wait 90 "$SETUP_SSH" 'Connected as'; then pass "the next test signs in with the pinned key and finds Docker and Compose"; else fail "the next test signs in with the pinned key ($rc)"; ui_text "$SETUP_SSH" | cut -c1-500; fi
+says "the page shows the pinned fingerprint, as ssh-keygen -lf prints it on the VPS ($vps_fp)" "Pinned the VPS’s host key ED25519 ${vps_fp:-no fingerprint}" "$(page "$SETUP_SSH" | tr -s ' \n' ' ')"
+if grep -q 'action="/setup/ssh/trust"' <<<"$(ui_get "$SETUP_SSH")"; then fail "no trust step on first contact"; else pass "no trust step on first contact"; fi
 
 rc=$(op_post "$SETUP_SSH" /setup/ssh/deploy)
 if [ "$rc" = 303 ]; then pass "Install the edge starts"; else fail "Install the edge starts ($rc)"; fi

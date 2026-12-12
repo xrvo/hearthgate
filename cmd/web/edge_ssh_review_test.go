@@ -76,6 +76,18 @@ func (e *edgeHarness) knownHosts() string {
 
 const edgeTestHostKey2 = "198.51.100.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1"
 
+// edgeTestHostKey3 is a third key for the VPS: pinned before a test, it
+// makes the key the test sees a changed one.
+const edgeTestHostKey3 = "198.51.100.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpZWFdWVVRTUlFQT05NTEtKSUhHRkVEQ0JBOTg3NjU0"
+
+// pin makes known_hosts the one line line.
+func (e *edgeHarness) pin(line string) {
+	e.t.Helper()
+	if err := writeFileAtomic(e.s.state, fileKnownHosts, []byte(line+"\n"), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 // Hearthgate's key is made when the server starts, in its data folder, as
 // OpenSSH writes one (ssh.MarshalPrivateKey), and the page shows its
 // authorized_keys line.
@@ -109,9 +121,9 @@ func TestSSHKeyMadeAtFirstStart(t *testing.T) {
 }
 
 // The whole test through the real client, against an SSH server in the test
-// standing in for the VPS: first contact shows the host key and signs in to
-// nothing; Trust pins it in known_hosts in the data folder; the next test
-// signs in with Hearthgate's key and runs the preflight.
+// standing in for the VPS: on first contact the test pins the host key in
+// known_hosts in the data folder, then signs in with Hearthgate's key and
+// runs the preflight, in the same run, with no step to trust the key.
 func TestSSHTestThroughTheRealClient(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	k, err := e.s.readDeployKey()
@@ -143,27 +155,15 @@ func TestSSHTestThroughTheRealClient(t *testing.T) {
 	e.s.edge().steps.capture, e.s.edge().steps.preflight = real.capture, real.preflight
 
 	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
-		t.Fatalf("first contact: %+v", r.Result)
+		t.Fatalf("first contact: %+v %v", r.Result, r.Lines)
 	}
-	if srv.Logins() != 0 || e.knownHosts() != "" {
-		t.Fatalf("first contact signed in (%d) or trusted (%q)", srv.Logins(), e.knownHosts())
+	if got, want := e.knownHosts(), remote.HostKeyLine("198.51.100.7", 22, srv.HostKey)+"\n"; got != want {
+		t.Errorf("known_hosts %q, want %q (ED25519 first)", got, want)
 	}
 	body := e.page("")
 	fp := "ED25519 " + ssh.FingerprintSHA256(srv.HostKey)
-	if !strings.Contains(body, htmlText(fp)) || !strings.Contains(body, "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") {
-		t.Fatalf("the host key isn't shown, ED25519 first:\n%s", body)
-	}
-	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
-	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {trustToken(t, body)}}), "/edge?setup=1&msg=trusted")
-	if got, want := e.knownHosts(), remote.HostKeyLine("198.51.100.7", 22, srv.HostKey)+"\n"; got != want {
-		t.Errorf("known_hosts %q, want %q", got, want)
-	}
-	if body := e.page(""); !strings.Contains(body, "is trusted.</strong> Test again") {
-		t.Errorf("no prompt to test again:\n%s", body)
-	}
-
-	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
-		t.Fatalf("second test: %+v %v", r.Result, r.Lines)
+	if !strings.Contains(body, "Pinned the VPS’s host key <span class=\"mono wrap\">"+htmlText(fp)) || trustTokenRE.MatchString(body) {
+		t.Errorf("the pinned key isn't shown as information, or a trust step is:\n%s", body)
 	}
 	if srv.Logins() != 1 {
 		t.Errorf("%d logins", srv.Logins())
@@ -240,6 +240,7 @@ func (e *edgeHarness) newKeyTest(key string) {
 // nothing.
 func TestSSHTrustNeedsTheTestThatWasShown(t *testing.T) {
 	e := newEdgeHarness(t, false)
+	e.pin(edgeTestHostKey3)
 	e.newKeyTest(edgeTestHostKey)
 	old := trustToken(t, e.page(""))
 	e.newKeyTest(edgeTestHostKey2)
@@ -250,7 +251,7 @@ func TestSSHTrustNeedsTheTestThatWasShown(t *testing.T) {
 
 	wantRedirect(t, e.post("/edge/ssh/trust", url.Values{"test": {old}}), "/edge?setup=1&msg=stale-test")
 	wantRedirect(t, e.post("/edge/ssh/trust", nil), "/edge?setup=1&msg=stale-test")
-	if got := e.knownHosts(); got != "" {
+	if got := e.knownHosts(); got != edgeTestHostKey3+"\n" {
 		t.Fatalf("a stale click trusted %q", got)
 	}
 	if body := e.page("?setup=1&msg=stale-test"); !strings.Contains(body, "nothing was trusted") {
@@ -319,6 +320,10 @@ func TestSSHCancelSticksWhileTheTestRuns(t *testing.T) {
 	if tt := e.s.edge().getTest(); tt != nil {
 		t.Errorf("the finished test came back after Cancel: %+v", tt)
 	}
+	// A cancelled first contact pins nothing.
+	if got := e.knownHosts(); got != "" {
+		t.Errorf("a cancelled test pinned %q", got)
+	}
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
 }
 
@@ -384,11 +389,12 @@ func TestSetupViewIgnoresInvalidPortQuery(t *testing.T) {
 	}
 }
 
-// SR1: concurrent trustTest and cancel never pin a cancelled test's key.
+// SR1: concurrent trustTest and cancel never pin a cancelled test's
+// changed key.
 func TestTrustTestSerializedWithCancel(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	for range 20 {
-		os.Remove(e.s.knownHostsPath())
+		e.pin(edgeTestHostKey3)
 		e.newKeyTest(edgeTestHostKey)
 		tok := e.s.edge().getTest().Token()
 		start := make(chan struct{})
@@ -408,7 +414,7 @@ func TestTrustTestSerializedWithCancel(t *testing.T) {
 		close(start)
 		wg.Wait()
 		kh := e.knownHosts()
-		if trustErr != nil && kh != "" {
+		if trustErr != nil && kh != edgeTestHostKey3+"\n" {
 			t.Fatalf("trustTest failed (%v) yet wrote known_hosts %q", trustErr, kh)
 		}
 		if trustErr == nil && kh != edgeTestHostKey+"\n" {

@@ -1,8 +1,8 @@
 // The wizard's last step, Install the edge.
 //
 // Over SSH ("recommended"): the user names the SSH user, authorises
-// Hearthgate's own deploy key, tests the connection and trusts the host key
-// (edge_ssh.go), then "Install the edge" turns edge.ssh on and pushes the
+// Hearthgate's own deploy key and tests the connection, which pins the host
+// key on first contact (edge_ssh.go), then "Install the edge" turns edge.ssh on and pushes the
 // files as an operation. Or by hand: the files, the commands and a download,
 // as on the Edge page. There is no "I've installed it" button on either path:
 // the page watches from home, through the sampler, for the edge answering on
@@ -300,7 +300,8 @@ func (s *server) setupSSHTest(w http.ResponseWriter, r *http.Request) {
 	s.startEdgeOpTo(w, r, s.sshTestSpec(cand), wizardInstallRedirect("ssh", "user", user))
 }
 
-// setupSSHTrust saves the host key the test saw ("It matches: trust it").
+// setupSSHTrust saves the host key the test saw when it differs from the
+// pinned one ("It matches: trust it").
 func (s *server) setupSSHTrust(w http.ResponseWriter, r *http.Request) {
 	if !s.wizardInstallOnly(w, r) {
 		return
