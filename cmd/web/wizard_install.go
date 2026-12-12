@@ -139,6 +139,9 @@ func (s *server) wizardInstallPage(csrf, how, user string, gen bool) (*wizPage, 
 	if ph == phaseInstall {
 		in.Watch = s.wizard().watch(cfg, how == "ssh")
 		q := url.Values{"setup": {"1"}}
+		if user == "" && s.edge().getTest() == nil {
+			user = "ubuntu" // the field's first value, so the command names it too
+		}
 		if user != "" {
 			q.Set("user", user)
 		}
@@ -249,16 +252,16 @@ func (o *opsState) lastGenerate() generateNote {
 // ---------------------------------------------------------------------------
 // The SSH path
 
-// wizardInstallRedirect is the install step with its query.
+// wizardInstallRedirect is the install step's page with its query.
 func wizardInstallRedirect(how string, extra ...string) string {
-	q := url.Values{"step": {"install"}}
+	q := url.Values{}
 	if how != "" {
 		q.Set("how", how)
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		q.Set(extra[i], extra[i+1])
 	}
-	return "/setup?" + q.Encode()
+	return withQuery(stepPath(stepInstall), q)
 }
 
 // setupSSHKey makes Hearthgate's own SSH key, which the user then authorises

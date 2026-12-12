@@ -1,6 +1,7 @@
 // Hearthgate web UI script. Every page works without it; it only makes the
-// page update by itself. It does five things: swap live regions, keep ages
-// ticking, grey stale values, show chart readouts and toggle the theme. It
+// page update by itself. It does six things: swap live regions, keep ages
+// ticking, grey stale values, show chart readouts, fill typed fields into the
+// commands that use them, and toggle the theme. It
 // runs under the CSP with Trusted Types (one policy, hg-swap), builds no HTML
 // from data, and every action stays a form post. Served only to a session,
 // from 'self'.
@@ -158,6 +159,38 @@ document.addEventListener("pointerout", (e) => {
   if (!(e.target instanceof Element)) return;
   const fig = e.target.closest("figure");
   if (fig && !(e.relatedTarget instanceof Node && fig.contains(e.relatedTarget))) unhover(fig);
+});
+
+// ---- Fields followed as typed ------------------------------------------
+
+// An element with data-follow="<input id>" follows that input as it is typed:
+// a hidden input takes its value; any other element shows it, with textContent
+// only. The text is data-empty while the input is empty; with data-port it is
+// the format with # replaced by the port, nothing for 22 (ssh's default), and
+// data-empty while the value isn't a port. A button with data-needs="<input
+// id>" is disabled while that input is empty. The server renders the same
+// from the values it was sent, so the page works without this.
+function followed(el, raw) {
+  const v = raw.trim();
+  const empty = el.getAttribute("data-empty") || "";
+  const format = el.getAttribute("data-port");
+  if (format === null) return v || empty;
+  const n = /^[0-9]{1,5}$/.test(v) ? parseInt(v, 10) : 0;
+  if (n < 1 || n > 65535) return empty;
+  return n === 22 ? "" : format.replace("#", String(n));
+}
+
+document.addEventListener("input", (e) => {
+  const input = e.target;
+  if (!(input instanceof HTMLInputElement) || !input.id) return;
+  document.querySelectorAll("[data-follow]").forEach((el) => {
+    if (el.getAttribute("data-follow") !== input.id) return;
+    if (el instanceof HTMLInputElement) el.value = input.value.trim();
+    else el.textContent = followed(el, input.value);
+  });
+  document.querySelectorAll("button[data-needs]").forEach((b) => {
+    if (b.getAttribute("data-needs") === input.id) b.disabled = input.value.trim() === "";
+  });
 });
 
 // ---- Theme --------------------------------------------------------------

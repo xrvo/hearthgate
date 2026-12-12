@@ -15,20 +15,25 @@ STEP1_OK=0
 up_out=$(home up -d 2>&1) || { echo "home up -d failed:"; tail -5 <<<"$up_out"; }
 hg_id=$(home ps -q hearthgate)
 if ui_claim "$hg_id"; then pass "the setup code from the log claims the UI and the password signs in"; else fail "the setup code from the log claims the UI and the password signs in"; fi
-if ui_wait 30 /setup 'name="addr"'; then pass "with no settings the wizard opens at Your VPS"; else fail "with no settings the wizard opens at Your VPS"; fi
+if ui_wait 30 /setup/vps 'name="addr"'; then pass "with no settings the wizard opens at Your VPS"; else fail "with no settings the wizard opens at Your VPS"; fi
 # UX3: until setup is done the other pages send the browser to the wizard.
 gate=$(for p in / /edge /hostnames /settings; do _uc -o /dev/null -w '%{http_code} %header{location};' "$UI$p" || true; done)
 if [ "$gate" = "303 /setup;303 /setup;303 /setup;303 /setup;" ] && [ "$(ui_code /settings/backup)" = 200 ]; then pass "before setup the pages redirect to the wizard, the backup page answers"; else fail "before setup the pages redirect to the wizard ($gate)"; fi
 
-wiz() { local step=$1; shift; ui_post "/setup?step=$step" /setup/save --data-urlencode "step=$step" --data-urlencode go=next "$@"; }
-rc1=$(wiz vps --data-urlencode "addr=$HOST_IP" --data-urlencode wg-port=51820)
+# UX4: one page per step; /setup goes to the step to go on with, an old ?step= link to its page.
+steps=$(for p in /setup "/setup?step=hostname"; do _uc -o /dev/null -w '%{http_code} %header{location};' "$UI$p" || true; done)
+if [ "$steps" = "303 /setup/vps;303 /setup/hostname;" ]; then pass "/setup and an old ?step= link go to the step's own page"; else fail "/setup and an old ?step= link go to the step's own page ($steps)"; fi
+wiz() { local step=$1; shift; ui_post "/setup/$step" /setup/save --data-urlencode "step=$step" --data-urlencode go=next "$@"; }
+loc1=$(ui_post_loc /setup/vps /setup/save --data-urlencode step=vps --data-urlencode go=next --data-urlencode "addr=$HOST_IP" --data-urlencode wg-port=51820)
+rc1=${loc1%% *}
+if [ "$loc1" = "303 /setup/hostname" ]; then pass "saving the VPS step goes to the hostname step's page"; else fail "saving the VPS step goes to the hostname step's page ($loc1)"; fi
 rc2=$(wiz hostname --data-urlencode host=app.e2e.test --data-urlencode target=e2e-app:80)
 rc3=$(wiz certificates --data-urlencode ca=internal --data-urlencode email=)
-rc4=$(ui_post "/setup?step=review" /setup/generate --data-urlencode step=review)
+rc4=$(ui_post /setup/review /setup/generate --data-urlencode step=review)
 if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS, hostname and certificate steps, then Generate"; else fail "the wizard takes the VPS, hostname and certificate steps, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
 
-if ui_wait 60 "/setup?step=install&how=manual" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup?step=install&how=manual" | cut -c1-400; fi
-refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text "/setup?step=install&how=manual")"
+if ui_wait 60 "/setup/install?how=manual" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup/install?how=manual" | cut -c1-400; fi
+refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text "/setup/install?how=manual")"
 if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q app.e2e.test; then
 	pass "home's wg0.conf and caddy.json are in their volumes"
 else
@@ -86,7 +91,7 @@ esac
 # Leave the wizard and mark the edge updated, as the user would.
 # The install step may already have closed by itself once the edge answered.
 rc=closed
-[ "$(ui_code "/setup?step=install&how=manual")" = 200 ] && rc=$(ui_post "/setup?step=install&how=manual" /setup/finish)
+[ "$(ui_code "/setup/install?how=manual")" = 200 ] && rc=$(ui_post "/setup/install?how=manual" /setup/finish)
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 edge_hash=$(ui_field /edge hash)
 rc=$(ui_post /edge /edge/copied --data-urlencode "hash=$edge_hash")

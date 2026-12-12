@@ -1,5 +1,6 @@
 // The setup wizard: five steps (Your VPS, First hostname, Certificates,
-// Review / Generate, Install the edge).
+// Review / Generate, Install the edge), each a page of its own at
+// /setup/<step>; /setup sends the browser to the step to go on with.
 //
 // The first four steps fill in a draft held in memory: nothing is written
 // until Generate, which saves hearthgate.yml through configedit_store.go (the
@@ -26,6 +27,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +40,10 @@ import (
 )
 
 func init() {
-	addRoute("GET", "/setup", (*server).setupPage)
+	addRoute("GET", "/setup", (*server).setupIndex)
+	for _, st := range wizSteps {
+		addRoute("GET", "/setup/"+st.Key, (*server).setupPage)
+	}
 	addRoute("POST", "/setup/save", (*server).setupSave)
 	addRoute("POST", "/setup/generate", (*server).setupGenerate)
 	addRoute("POST", "/setup/options", (*server).setupOptions)
@@ -106,6 +111,9 @@ type wizDraft struct {
 	CATouched    bool // the user picked an authority: the DNS result no longer decides
 	Email        string
 	DNS          *wizDNS
+	// Reached is the furthest step shown, so /setup returns to it rather
+	// than to a step with nothing left to answer.
+	Reached int
 }
 
 func newWizDraft() wizDraft {
@@ -464,7 +472,7 @@ func wizStepViews(cur int, links bool) []wizStepView {
 		case i < cur:
 			v.Class, state = "done", ", done"
 			if links {
-				v.Href = "/setup?step=" + st.Key
+				v.Href = stepPath(i)
 			}
 		case i == cur:
 			v.Class, state = "cur", ", current"
@@ -475,7 +483,57 @@ func wizStepViews(cur int, links bool) []wizStepView {
 	return out
 }
 
+// stepPath is step i's page.
+func stepPath(i int) string { return "/setup/" + wizSteps[i].Key }
+
+// withQuery is path with q, when q has any value.
+func withQuery(path string, q url.Values) string {
+	if len(q) == 0 {
+		return path
+	}
+	return path + "?" + q.Encode()
+}
+
+// setupIndex is /setup: it sends the browser to the step to go on with, the
+// first one not finished up to the furthest shown, or the install step once
+// the draft is generated. An old link's ?step=x goes to /setup/x with the
+// rest of its query, so bookmarks keep working.
+func (s *server) setupIndex(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Has("step") {
+		key := q.Get("step")
+		q.Del("step")
+		path := "/setup"
+		if stepIndex(key) >= 0 {
+			path = "/setup/" + key
+		}
+		http.Redirect(w, r, withQuery(path, q), http.StatusSeeOther)
+		return
+	}
+	ph, ok := s.wizardGate(w, r)
+	if !ok {
+		return
+	}
+	n := stepInstall
+	if ph == phaseDraft {
+		wz := s.wizard()
+		wz.mu.Lock()
+		n = wz.d.firstIncomplete(min(wz.d.Reached, stepReview))
+		wz.mu.Unlock()
+	}
+	http.Redirect(w, r, withQuery(stepPath(n), q), http.StatusSeeOther)
+}
+
+// setupPage is one step's page, /setup/<step>. A draft step whose earlier
+// steps aren't answered sends the browser to the first that isn't; before
+// Generate the install step has nothing to show, and after it the draft
+// steps are gone.
 func (s *server) setupPage(w http.ResponseWriter, r *http.Request) {
+	n := stepIndex(strings.TrimPrefix(r.URL.Path, "/setup/"))
+	if n < 0 {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
 	ph, ok := s.wizardGate(w, r)
 	if !ok {
 		return
@@ -484,20 +542,25 @@ func (s *server) setupPage(w http.ResponseWriter, r *http.Request) {
 	csrf := mustSession(r).csrf
 	note := wizMessageOf(q.Get("msg"))
 	if ph != phaseDraft {
+		if n != stepInstall {
+			http.Redirect(w, r, stepPath(stepInstall), http.StatusSeeOther)
+			return
+		}
 		s.renderWizardInstall(w, r, http.StatusOK, ph, csrf, q.Get("how"), q.Get("user"), note, nil)
 		return
 	}
-	n := stepIndex(q.Get("step"))
-	if n < 0 || n > stepReview {
-		n = stepVPS
+	if n == stepInstall {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
 	}
 	wz := s.wizard()
 	wz.mu.Lock()
 	if bad := wz.d.firstIncomplete(n); bad != n {
 		wz.mu.Unlock()
-		http.Redirect(w, r, "/setup?step="+wizSteps[bad].Key, http.StatusSeeOther)
+		http.Redirect(w, r, stepPath(bad), http.StatusSeeOther)
 		return
 	}
+	wz.d.Reached = max(wz.d.Reached, n)
 	pg := wz.draftPage(csrf, n, nil)
 	wz.mu.Unlock()
 	pg.Note = note
@@ -615,8 +678,9 @@ func (s *server) setupSave(w http.ResponseWriter, r *http.Request) {
 		d.Email = text("email")
 	}
 	goTo := func(i int) {
+		d.Reached = max(d.Reached, i)
 		wz.mu.Unlock()
-		http.Redirect(w, r, "/setup?step="+wizSteps[i].Key, http.StatusSeeOther)
+		http.Redirect(w, r, stepPath(i), http.StatusSeeOther)
 	}
 	action := r.PostFormValue("go")
 	if action == "back" && n > 0 {
@@ -688,7 +752,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		if bad := wz.d.firstIncomplete(stepReview); bad != stepReview {
 			wz.mu.Unlock()
-			http.Redirect(w, r, "/setup?step="+wizSteps[bad].Key, http.StatusSeeOther)
+			http.Redirect(w, r, stepPath(bad), http.StatusSeeOther)
 			return
 		}
 		doc := wz.d.doc()
@@ -753,7 +817,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 			"hearthgate.yml is saved. Only one operation runs at a time: wait for the one at the top of the page to finish, then generate again from the setup page.")
 		return
 	}
-	http.Redirect(w, r, "/setup?step=install", http.StatusSeeOther)
+	http.Redirect(w, r, stepPath(stepInstall), http.StatusSeeOther)
 }
 
 // dropEdits forgets the saved edits: the wizard's own save isn't a change
@@ -786,7 +850,7 @@ func (s *server) generateSpec() opSpec {
 				wz.mu.Unlock()
 			}()
 			if err := s.generateProject(ctx, cfg, p); err != nil {
-				return opResult{Link: "/setup?step=install"}, err
+				return opResult{Link: stepPath(stepInstall)}, err
 			}
 			if s.control != nil {
 				s.control.Kick(monitor.SourceGateway)
@@ -794,7 +858,7 @@ func (s *server) generateSpec() opSpec {
 			}
 			topics.Notify(monitorChanges)
 			return opResult{Text: "Both key pairs are made, home’s files are written, and the edge files are ready to install. Home’s WireGuard and Caddy pick up their files by themselves within a few seconds.",
-				Link: "/setup?step=install"}, nil
+				Link: stepPath(stepInstall)}, nil
 		},
 	}
 }

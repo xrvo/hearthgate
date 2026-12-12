@@ -146,10 +146,10 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <button class="btnq" type="submit">Show the command for this user</button>
 </form>
 {{- if .AuthCmd}}
-<div><strong>Authorise Hearthgate’s key on the VPS</strong><p class="hint">From a computer that can already log in to the VPS, run:</p><pre class="term">{{.AuthCmd}}</pre>
+<div><strong>Authorise Hearthgate’s key on the VPS</strong><p class="hint">From a computer that can already log in to the VPS, run:</p><pre class="term">ssh <span data-follow="sp" data-port="-p # " data-empty="{{if ne .DefPort 22}}-p {{.DefPort}} {{end}}">{{if ne .Port 22}}-p {{.Port}} {{end}}</span>{{template "edge-ssh-target" .}}{{.AuthTail}}</pre>
 <p class="hint">Or add this line to <span class="mono">~/.ssh/authorized_keys</span> of that user yourself:</p><pre class="term wrap">{{.Key.Line}}</pre></div>
 {{- end}}
-<form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="port" value="{{.Port}}"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}}>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{.Target}}{{if ne .Port 22}} on port {{.Port}}{{end}} and checks that docker runs there.</span></form>
+<form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}" data-follow="su"><input type="hidden" name="host" value="{{.Host}}" data-follow="sh"><input type="hidden" name="port" value="{{.Port}}" data-follow="sp"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}}{{if not $.Data.Busy}} data-needs="su"{{end}}>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{template "edge-ssh-target" .}}<span data-follow="sp" data-port=" on port #" data-empty="{{if ne .DefPort 22}} on port {{.DefPort}}{{end}}">{{if ne .Port 22}} on port {{.Port}}{{end}}</span> and checks that docker runs there.</span></form>
 {{- with .Test}}
 {{- if not .Done}}
 <p class="note info" role="status">Testing the connection to {{.Target}} …</p>
@@ -231,3 +231,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{- end}}
 {{- end}}
 </div>{{end}}{{end}}
+
+{{/* edge-ssh-target: user@host for the SSH setup, each part following its
+field as it is typed (app.js). Data: setupView. */}}
+{{define "edge-ssh-target"}}<span data-follow="su" data-empty="&lt;user&gt;">{{.TUser}}</span>@<span data-follow="sh" data-empty="{{.DefHost}}">{{.THost}}</span>{{end}}

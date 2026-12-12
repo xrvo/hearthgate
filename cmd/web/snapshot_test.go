@@ -76,7 +76,7 @@ func TestWriteSnapshots(t *testing.T) {
 	wz := newWizHarness(t)
 	for _, st := range wizSteps {
 		wz.fillTo(st.Key)
-		w := wz.get("/setup?step="+st.Key, wz.token)
+		w := wz.get("/setup/"+st.Key, wz.token)
 		if w.Code != 200 {
 			t.Logf("setup %s: %d %s", st.Key, w.Code, w.Header().Get("Location"))
 		}
@@ -88,8 +88,8 @@ func TestWriteSnapshots(t *testing.T) {
 	if run := wz.generate(); !run.OK {
 		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
 	}
-	write("setup-install-ssh.html", wz.page("?step=install&how=ssh"))
-	write("setup-install-manual.html", wz.page("?step=install&how=manual"))
+	write("setup-install-ssh.html", wz.page("/install?how=ssh"))
+	write("setup-install-manual.html", wz.page("/install?how=manual"))
 
 	// /claim before anyone has claimed, /login after.
 	h := newHarness(t)

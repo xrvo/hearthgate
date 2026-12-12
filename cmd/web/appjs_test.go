@@ -101,3 +101,16 @@ func TestAppJSNoDependencies(t *testing.T) {
 		}
 	}
 }
+
+// TestAppJSFollowsFields: the SSH command follows the user, host and port
+// fields as they are typed, through textContent (or a hidden input's value),
+// never markup.
+func TestAppJSFollowsFields(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, want := range []string{`addEventListener("input"`, `"[data-follow]"`, `getAttribute("data-follow")`,
+		`el.textContent = followed(`, `el.value = input.value.trim()`, `"data-port"`, `"data-empty"`, `"button[data-needs]"`} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+}
