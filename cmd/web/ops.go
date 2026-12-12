@@ -402,7 +402,7 @@ func sentence(s string) string {
 // settleTunnelWait (CX6) ends an edge install or update well after all when
 // it stopped only at "Wait for home to connect" and a probe through the
 // tunnel answered after it stopped: the edge took its files and home has
-// connected since (say, once home WireGuard was restarted), so the strip,
+// connected since (say, once home WireGuard brought its tunnel up), so the strip,
 // the wizard and the Dashboard stop showing "home has not connected". An
 // operation whose send failed, or a tunnel still down, changes nothing.
 func (o *opsState) settleTunnelWait(g monitor.GatewaySample) {

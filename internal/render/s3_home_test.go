@@ -67,7 +67,7 @@ func TestHomeTunnelGolden(t *testing.T) {
 	checkHomeGolden(t, files, HomeWireGuardConf, "home-wg0.conf.golden")
 	checkHomeGolden(t, files, HomeRules, "home-noflush.rules.golden")
 	for k := range files {
-		if FileAction[k] != ActionHomeRestartWireGuard {
+		if FileAction[k] != ActionHomeWireGuard {
 			t.Errorf("%s: action %d", k, FileAction[k])
 		}
 	}

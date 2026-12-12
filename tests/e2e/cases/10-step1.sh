@@ -1,6 +1,6 @@
 # Fresh install: on an empty directory, `up -d`, the wizard over
-# HTTP with the manual edge path, and `docker compose restart wireguard` give a
-# working web path; the app sees the client's address; :80 redirects to 443;
+# HTTP with the manual edge path give a working web path, home's WireGuard
+# picking up its wg0.conf by itself; the app sees the client's address; :80 redirects to 443;
 # a new published app reaches Caddy with no restart.
 #
 # Leaves for later cases: the stacks running, the UI claimed and signed in
@@ -28,7 +28,7 @@ rc4=$(ui_post "/setup?step=review" /setup/generate --data-urlencode step=review)
 if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS, hostname and certificate steps, then Generate"; else fail "the wizard takes the VPS, hostname and certificate steps, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
 
 if ui_wait 60 "/setup?step=install&how=manual" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup?step=install&how=manual" | cut -c1-400; fi
-says "the UI ends setup with docker compose restart wireguard" "docker compose restart wireguard" "$(ui_text /ops)$(ui_text "/setup?step=install&how=manual")"
+refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text "/setup?step=install&how=manual")"
 if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q app.e2e.test; then
 	pass "home's wg0.conf and caddy.json are in their volumes"
 else
@@ -44,12 +44,12 @@ else
 fi
 if edge up -d >/dev/null 2>&1; then pass "the edge starts from the unpacked files (docker compose up -d)"; else fail "the edge starts from the unpacked files"; edge up -d 2>&1 | tail -5 || true; fi
 docker run -d --name e2e-app --network hearthgate-dmz "$WHOAMI" >/dev/null
-if home restart wireguard >/dev/null 2>&1; then pass "docker compose restart wireguard"; else fail "docker compose restart wireguard"; fi
-if wait_handshake 60; then
+# Home's WireGuard picks up wg0.conf by itself: a container restart (about 8 s), then the handshake.
+if wait_handshake 90; then
 	STEP1_OK=1
-	pass "the tunnel comes up (WireGuard handshake)"
+	pass "the tunnel comes up by itself (WireGuard handshake)"
 else
-	fail "the tunnel comes up (WireGuard handshake)"
+	fail "the tunnel comes up by itself (WireGuard handshake)"
 	echo "--- home wireguard"; home logs --tail 15 wireguard 2>&1 || true
 	echo "--- edge wireguard"; edge logs --tail 15 wireguard 2>&1 || true
 fi

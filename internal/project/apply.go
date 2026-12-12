@@ -65,16 +65,17 @@ func plural(n int, word string) string {
 func (c Change) Commands() []string { return c.Action.Commands() }
 
 // Actions are the distinct actions the changes need, in render.Action order:
-// home's WireGuard restart, then the edge's (up, restart wireguard, nginx
-// test and reload). On the edge, ActionEdgeUp covers the other edge actions
-// (as on a first install), so they are left out beside it.
+// home's WireGuard (which applies its files by itself), then the edge's (up,
+// restart wireguard, nginx test and reload). On the edge, ActionEdgeUp
+// covers the other edge actions (as on a first install), so they are left
+// out beside it.
 func (cs Changes) Actions() []render.Action {
 	seen := map[render.Action]bool{}
 	for _, c := range cs {
 		seen[c.Action] = true
 	}
 	var out []render.Action
-	for a := render.ActionHomeRestartWireGuard; a <= render.ActionEdgeNginxReload; a++ {
+	for a := render.ActionHomeWireGuard; a <= render.ActionEdgeNginxReload; a++ {
 		if !seen[a] || (a > render.ActionEdgeUp && seen[render.ActionEdgeUp]) {
 			continue
 		}
@@ -345,6 +346,9 @@ func changeLine(c Change) string {
 		where = "The edge's " + rest + " changed"
 	}
 	cmds := c.Commands()
+	if c.Action == render.ActionHomeWireGuard {
+		return where + ": nothing to run (home WireGuard picks it up)."
+	}
 	if len(cmds) == 0 {
 		return where + ": nothing to run (Caddy loads it)."
 	}

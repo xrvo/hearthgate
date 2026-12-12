@@ -135,7 +135,7 @@ type Action int
 
 const (
 	ActionNone                 Action = iota // Caddy's --watch loads it
-	ActionHomeRestartWireGuard               // shown to the user; Hearthgate can't run it
+	ActionHomeWireGuard                      // home WireGuard's watcher applies it, restarting the container unless only keys and peer changed
 	ActionEdgeUp                             // also covers a first install
 	ActionEdgeRestartWireGuard               // drops the tunnel for a few seconds
 	ActionEdgeNginxReload                    // a failing nginx -t stops before the reload
@@ -144,19 +144,19 @@ const (
 // FileAction maps each S3 file to its action.
 var FileAction = map[string]Action{
 	HomeCaddyJSON:     ActionNone,
-	HomeWireGuardConf: ActionHomeRestartWireGuard,
-	HomeRules:         ActionHomeRestartWireGuard,
+	HomeWireGuardConf: ActionHomeWireGuard,
+	HomeRules:         ActionHomeWireGuard,
 	EdgeCompose:       ActionEdgeUp,
 	EdgeWireGuardConf: ActionEdgeRestartWireGuard,
 	EdgeRules:         ActionEdgeRestartWireGuard,
 	EdgeNginxConf:     ActionEdgeNginxReload,
 }
 
-// Commands are the action's commands, run (or shown) in the home project
-// directory or the edge directory, in order. They hold no value from settings.
+// Commands are the action's commands, run (or shown) in the edge directory,
+// in order; the home actions need none. They hold no value from settings.
 func (a Action) Commands() []string {
 	switch a {
-	case ActionHomeRestartWireGuard, ActionEdgeRestartWireGuard:
+	case ActionEdgeRestartWireGuard:
 		return []string{"docker compose restart wireguard"}
 	case ActionEdgeUp:
 		return []string{"docker compose up -d --remove-orphans"}

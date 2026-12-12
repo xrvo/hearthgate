@@ -500,7 +500,7 @@ func (b *mapBuilder) tunnel() MapLink {
 		}
 		if g.Status == TunnelNoInterface {
 			l.Value = value("no tunnel interface at home")
-			hint = "check home WireGuard's log, then restart it: docker compose restart wireguard"
+			hint = "check home WireGuard's log: docker compose logs --tail 50 wireguard"
 		}
 		problem = &mapProblem{state: MapBad, hop: project.HopTunnel,
 			msg: "the tunnel between the edge and home is down: " + TunnelWhy(g.Status), hint: hint}

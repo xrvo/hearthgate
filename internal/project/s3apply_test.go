@@ -162,10 +162,10 @@ func TestApplyPlanReportsEachFilesAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(changes) != 1 || changes[0].Path != render.HomeWireGuardConf ||
-		!slices.Equal(changes.Actions(), []render.Action{render.ActionHomeRestartWireGuard}) {
+		!slices.Equal(changes.Actions(), []render.Action{render.ActionHomeWireGuard}) {
 		t.Fatalf("new keys changed %+v", changes)
 	}
-	if last := (*events)[len(*events)-1].Text; last != "Wrote wireguard/wg0.conf: needs docker compose restart wireguard." {
+	if last := (*events)[len(*events)-1].Text; last != "Wrote wireguard/wg0.conf: nothing to run (home WireGuard picks it up)." {
 		t.Errorf("log = %q", last)
 	}
 	if got, _ := p.LoadState(); *got != *fresh {
@@ -381,7 +381,7 @@ func TestChangesActions(t *testing.T) {
 		{nil, nil},
 		{Changes{c(render.HomeCaddyJSON)}, nil},
 		{Changes{c(render.EdgeNginxConf), c(render.EdgeRules), c(render.EdgeWireGuardConf), c(render.HomeRules), c(render.HomeWireGuardConf)},
-			[]render.Action{render.ActionHomeRestartWireGuard, render.ActionEdgeRestartWireGuard, render.ActionEdgeNginxReload}},
+			[]render.Action{render.ActionHomeWireGuard, render.ActionEdgeRestartWireGuard, render.ActionEdgeNginxReload}},
 		{Changes{c(render.EdgeCompose), c(render.EdgeNginxConf), c(render.EdgeWireGuardConf)}, []render.Action{render.ActionEdgeUp}},
 	} {
 		if got := tc.cs.Actions(); !slices.Equal(got, tc.want) {
@@ -389,7 +389,7 @@ func TestChangesActions(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ key, want string }{
-		{render.HomeRules, "Wrote wireguard/home-noflush.rules: needs docker compose restart wireguard."},
+		{render.HomeRules, "Wrote wireguard/home-noflush.rules: nothing to run (home WireGuard picks it up)."},
 		{render.EdgeCompose, "The edge's compose.yml changed: needs docker compose up -d --remove-orphans."},
 		{render.EdgeNginxConf, "The edge's nginx/nginx.conf changed: needs docker compose exec -T nginx nginx -t, then docker compose exec -T nginx nginx -s reload."},
 	} {

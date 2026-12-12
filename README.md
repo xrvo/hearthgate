@@ -58,14 +58,8 @@ docker compose logs hearthgate       # the certificate fingerprint and a one-tim
 
 1. Open `https://<your home server>:8484`. The browser warns once about the UI's self-signed certificate: check that the fingerprint it shows matches the log, then continue. Keep this port on your home network and don't forward it.
 2. Enter the setup code and choose a password.
-3. Run the setup wizard. It asks for the VPS's address, the first hostname and the container it reaches, and the certificate authority, then **Generate** makes the WireGuard keys and writes home's files. Its first step can restore a backup instead.
-4. Restart home's WireGuard once, so it picks up its new `wg0.conf`:
-
-   ```sh
-   docker compose restart wireguard
-   ```
-
-5. Install the edge on the VPS (see [Installing the edge](#installing-the-edge)). The wizard moves on once the edge answers.
+3. Run the setup wizard. It asks for the VPS's address, the first hostname and the container it reaches, and the certificate authority, then **Generate** makes the WireGuard keys and writes home's files. Its first step can restore a backup instead. Home's WireGuard picks up its new `wg0.conf` by itself within a few seconds.
+4. Install the edge on the VPS (see [Installing the edge](#installing-the-edge)). The wizard moves on once the edge answers.
 
 ## Installing the edge
 
@@ -111,7 +105,7 @@ Monitoring hubs at home, such as [Beszel](https://beszel.dev), can reach agents 
 
 The **Dashboard** shows, measured from home, whether a visitor can reach each hostname and, if not, which hop is broken: the tunnel, the edge's files, each agent, or the hostname itself. When something fails it says what to do. See [Troubleshooting](https://hearthgate.io/docs/guides/troubleshooting/) for each message.
 
-Run `docker compose restart wireguard` at home once after the wizard, after a restore, when the VPS's address changes, and whenever Review or Apply asks. Hearthgate can't run it itself: it has no Docker socket.
+Home's WireGuard applies every new `wg0.conf` by itself within a few seconds: after the wizard, a restore, Apply, or a change of the VPS's address. Its log shows each change it applies (`docker compose logs wireguard`).
 
 For a bug report, **Settings → Support bundle** downloads a `.tar.gz` with every secret redacted. It still holds your hostnames, the VPS's address and recent activity: read it before you share it.
 
@@ -176,7 +170,7 @@ If you publish the UI on a host port other than 8484, put that port in the rules
 - **No wildcard certificates.** Each hostname gets its own; wildcards through DNS-01 are planned.
 - **IPv4 inside the stacks.** Visitors arriving over IPv6 are served, but home sees the VPS's Docker address in place of theirs; real addresses are planned.
 - **One edge.** A deployment has a single VPS; multiple edges are planned.
-- **The VPS address is set once,** in the wizard. A hostname can move to a new VPS through DNS (then one restart of home's WireGuard); an IP address can't, so use a hostname if you might move.
+- **The VPS address is set once,** in the wizard. A hostname can move to a new VPS through DNS (home's WireGuard follows by itself); an IP address can't, so use a hostname if you might move.
 - **"Applied" means written for Caddy.** Caddy has no admin API here, so a config it refused shows up as failing hostname probes.
 
 Also planned: optional CrowdSec in front of Caddy, and pushing changes to home's WireGuard over an API, in place of the stopgap watcher in `docker-compose.yml` that polls `wg0.conf` and restarts the container.

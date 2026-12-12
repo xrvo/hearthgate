@@ -3,7 +3,7 @@
 # key, the user authorises it on the VPS, the first test pins the VPS's host
 # key (shown as information, matching ssh-keygen -lf there) and signs in with
 # it in the same run, with no step to trust it, and "Install the edge" sends
-# the edge its files and starts it. After `docker compose restart wireguard` the web path works.
+# the edge its files and starts it. Home's WireGuard picks up its wg0.conf by itself, and the web path works.
 #
 # The stand-in VPS is a container (e2e-vps): sshd, the docker CLI with the
 # compose plugin on the engine's socket, and a `hearthgate` user in the
@@ -166,11 +166,12 @@ fi
 modes=$(docker exec "$VPS" stat -c %a "$VPS_EDGE" "$VPS_EDGE/wireguard/wg0.conf" 2>/dev/null | tr '\n' ' ' || true)
 if [ "$modes" = "700 644 " ]; then pass "the edge directory is 0700 and its wg0.conf 0644"; else fail "the edge directory is 0700 and its wg0.conf 0644 (got $modes)"; fi
 
-if home restart wireguard >/dev/null 2>&1 && wait_handshake 60; then
+# Home's WireGuard picked up wg0.conf by itself at Generate: no restart, only the handshake.
+if wait_handshake 90; then
 	SSH_OK=1
-	pass "after docker compose restart wireguard the tunnel comes up"
+	pass "the tunnel comes up by itself (WireGuard handshake)"
 else
-	fail "after docker compose restart wireguard the tunnel comes up"
+	fail "the tunnel comes up by itself (WireGuard handshake)"
 	echo "--- home wireguard"; home logs --tail 10 wireguard 2>&1 || true
 	echo "--- edge wireguard"; edge logs --tail 10 wireguard 2>&1 || true
 fi

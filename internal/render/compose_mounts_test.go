@@ -439,6 +439,9 @@ func watcherProblems(text string) []string {
 	if wg.Entrypoint != nil || wg.Configs != nil || len(wg.Environment) != 0 {
 		bad("wireguard: an entrypoint, configs or environment; the watcher is the command, fixed text in this file")
 	}
+	if !slices.Contains(wg.Tmpfs, "/tmp") {
+		bad("wireguard: tmpfs %v; the watcher dates the container's start by its empty /tmp", wg.Tmpfs)
+	}
 	if !slices.Equal(wg.Volumes, []string{"wireguard:/config/wg_confs:ro"}) {
 		bad("wireguard: volumes %v, want only wireguard:/config/wg_confs:ro", wg.Volumes)
 	}
@@ -448,7 +451,7 @@ func watcherProblems(text string) []string {
 	}
 	script := wg.Command[2]
 	for _, want := range []string{"[hearthgate-watch]", "POLL=2", `while sleep "$$POLL"`, `"$$h" = "$$seen"`,
-		`wg syncconf wg0 /dev/stdin`, "exit 0", `read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && timeout 5 head -c "$$MAX_BYTES"`} {
+		`wg syncconf wg0 /dev/stdin`, "exit 0", `-newer /tmp ! -newer "$$RUN/scanned"`, `read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && timeout 5 head -c "$$MAX_BYTES"`} {
 		if !strings.Contains(script, want) {
 			bad("the watcher lacks %q", want)
 		}
@@ -485,6 +488,8 @@ func TestWireGuardWatcherCatchesBreaks(t *testing.T) {
 		{"from the volume", "      - /bin/sh\n      - -c\n", "      - /bin/sh\n      - /config/wg_confs/watch.sh\n", "want [/bin/sh -c"},
 		{"runs a file", "        mkdir -p \"$$RUN\"\n", "        mkdir -p \"$$RUN\"\n        . /config/wg_confs/extra\n", "runs \". /\""},
 		{"evaluates", "        mkdir -p \"$$RUN\"\n", "        mkdir -p \"$$RUN\"\n        eval \"$$conf\"\n", "runs \"eval\""},
+		{"no start guard", `-newer /tmp ! -newer "$$RUN/scanned"`, `-newer /run ! -newer "$$RUN/scanned"`, "the watcher lacks"},
+		{"no /tmp", `tmpfs: ["/run:exec", /tmp]`, `tmpfs: ["/run:exec"]`, "dates the container's start"},
 		{"no stopgap note", "# A stopgap, and an ugly one", "# A watcher", "stopgap"},
 	} {
 		if !strings.Contains(home, tc.old) {

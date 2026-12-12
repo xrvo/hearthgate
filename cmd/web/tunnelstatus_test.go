@@ -63,8 +63,8 @@ func TestTunnelMessages(t *testing.T) {
 			title: "The tunnel is up."},
 		{name: "45899 refused",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelNoInterface)},
-			title: "Home WireGuard has no tunnel interface.", text: "Check its log, then restart it",
-			cmds: []string{"docker compose logs --tail 50 wireguard", "docker compose restart wireguard"}},
+			title: "Home WireGuard has no tunnel interface.", text: "Check its log on the Docker host",
+			cmds: []string{"docker compose logs --tail 50 wireguard"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msgs := tunnelMessages(tc.in)
@@ -87,12 +87,13 @@ func TestTunnelMessages(t *testing.T) {
 		t.Errorf("an unknown tunnel says %+v", msgs)
 	}
 
-	// The changed address comes first, with the command.
+	// The changed address comes first, with no command: home WireGuard picks
+	// up the rewritten wg0.conf by itself.
 	c := &monitor.AddressChange{Name: "vps.example.com", From: netip.MustParseAddr("198.51.100.7"),
 		To: netip.MustParseAddr("203.0.113.9"), Rewritten: true}
 	msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), Change: c})
 	if len(msgs) != 2 || msgs[0].Title != "The VPS's address changed from 198.51.100.7 to 203.0.113.9." ||
-		strings.Join(msgs[0].Commands, "") != "docker compose restart wireguard" || !strings.Contains(msgs[1].Text, "changed (above)") {
+		len(msgs[0].Commands) != 0 || !strings.Contains(msgs[0].Text, "picks up by itself") || !strings.Contains(msgs[1].Text, "changed (above)") {
 		t.Errorf("changed address: %+v", msgs)
 	}
 	c.Rewritten, c.Err = false, errAddressPending
@@ -181,7 +182,10 @@ func TestAddressChangeRewritesWG0(t *testing.T) {
 		t.Fatalf("vps-ip.json: %+v, %v", r, err)
 	}
 	body := th.get("/", th.token).Body.String()
-	for _, want := range []string{"The VPS’s address changed from 198.51.100.7 to 203.0.113.9.", "docker compose restart wireguard", "No tunnel to the edge."} {
+	if strings.Contains(body, "restart wireguard") {
+		t.Error("the dashboard asks for a restart of home WireGuard")
+	}
+	for _, want := range []string{"The VPS’s address changed from 198.51.100.7 to 203.0.113.9.", "picks up by itself", "No tunnel to the edge."} {
 		if !strings.Contains(strings.ReplaceAll(body, "&#39;", "’"), want) && !strings.Contains(body, strings.ReplaceAll(want, "’", "&#39;")) {
 			t.Errorf("dashboard lacks %q", want)
 		}

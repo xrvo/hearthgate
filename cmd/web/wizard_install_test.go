@@ -680,7 +680,7 @@ func TestWizardSettleNeedsSamplesAfterGenerate(t *testing.T) {
 }
 
 // timedOutInstall runs an "Install the edge" whose send passes and whose
-// wait for home fails, as when home WireGuard hasn't been restarted yet;
+// wait for home fails, as when home WireGuard hasn’t brought its tunnel up yet;
 // pushFails makes the send fail instead.
 func (w *wizHarness) timedOutInstall(pushFails bool) *opRun {
 	w.t.Helper()

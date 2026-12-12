@@ -528,10 +528,13 @@ func TestTrayAndReview(t *testing.T) {
 	o.pending.set(strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  wireguard_port: 51821\n", 1))
 	body = o.get("/review", o.token).Body.String()
 	for _, want := range []string{"drops the tunnel", `<span class="mono small">wireguard/wg0.conf</span>`,
-		"<code>docker compose restart wireguard</code>", "<code>docker compose up -d --remove-orphans</code>"} {
+		"Home’s WireGuard picks it up by itself", "<code>docker compose up -d --remove-orphans</code>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review of a port change: no %s in\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "<code>docker compose restart wireguard</code>") {
+		t.Errorf("review of a port change asks for a restart at home:\n%s", body)
 	}
 	if strings.Contains(body, "PrivateKey = ") && !strings.Contains(body, "redacted") {
 		t.Error("review shows a key")
@@ -677,27 +680,27 @@ func TestApplyEdgeChangeHandsOverTheFiles(t *testing.T) {
 	}
 }
 
-// A change to home's wg0.conf can't take effect until the user restarts
-// home's WireGuard: Apply says so and why, and skips the checks.
-func TestApplyHomeWireGuardChangeAsksForARestart(t *testing.T) {
+// Home's WireGuard picks up a changed wg0.conf by itself after Apply: Apply
+// asks the user to run nothing, says so, and skips the checks.
+func TestApplyHomeWireGuardChangeNeedsNoRestart(t *testing.T) {
 	o := newOpsHarness(t)
 	o.pending.set(strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.9\n", 1))
 	pd, _ := o.s.ops.compute()
-	if !needs(pd.home(), render.ActionHomeRestartWireGuard) || len(pd.edge()) != 0 {
+	if !needs(pd.home(), render.ActionHomeWireGuard) || len(pd.edge()) != 0 {
 		t.Fatalf("a new VPS address should change home's wg0.conf only: %v", pd.changes)
 	}
 	o.apply()
 	r := o.run()
 	wantStrings(t, "calls", o.callList(), nil)
-	wantStrings(t, "next", r.Result.Next, []string{"docker compose restart wireguard"})
-	if !r.OK || r.Result.NextWhy != whyRestartHome {
+	wantStrings(t, "next", r.Result.Next, nil)
+	if !r.OK || r.Result.Text != homeWireGuardText {
 		t.Errorf("result: %+v", r.Result)
 	}
 	if !strings.Contains(o.readOut("wireguard/wg0.conf"), "Endpoint = 198.51.100.9:51820") {
 		t.Error("home's wg0.conf wasn't written")
 	}
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, "At home, in the folder with Hearthgate’s compose file, run <code>docker compose restart wireguard</code>.") {
-		t.Errorf("no restart command:\n%s", body)
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, homeWireGuardText) || strings.Contains(body, "restart wireguard") {
+		t.Errorf("the result should say home's WireGuard picks it up by itself:\n%s", body)
 	}
 }
 
