@@ -223,8 +223,10 @@ func TestDashboardOutageAndAvailability(t *testing.T) {
 func TestDashboardWithoutStoreOrConfig(t *testing.T) {
 	h := newHarness(t)
 	token := h.claim()
+	wantRedirect(t, h.get("/", token), "/setup") // UX3: the wizard first
+	markSetUp(t, h.s)                            // a hearthgate.yml that can't be read
 	body := h.get("/", token).Body.String()
-	wantAll(t, "bare", body, "No configuration yet", `id="map" data-live`, `href="/setup"`)
+	wantAll(t, "bare", body, "No configuration yet", `id="map" data-live`)
 	if strings.Contains(body, "isn't part of this build") {
 		t.Error("still the placeholder")
 	}

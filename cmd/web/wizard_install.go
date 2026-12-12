@@ -722,6 +722,7 @@ func (wz *wizard) complete() {
 	if err := wz.s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		wz.s.log.Printf("setup: %v", err)
 	}
+	wz.s.startWatching() // UX3
 }
 
 func (wz *wizard) isCompleted() bool {

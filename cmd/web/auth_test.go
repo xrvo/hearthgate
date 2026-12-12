@@ -84,6 +84,7 @@ func TestPasswordRules(t *testing.T) {
 // trigger backoff.
 func TestClaim(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	wantRedirect(t, h.get("/login", ""), "/claim")
 	wantStatus(t, h.get("/claim", ""), http.StatusOK)
 
@@ -137,6 +138,7 @@ func TestClaim(t *testing.T) {
 
 func TestClaimBackoff(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	wrong := url.Values{"code": {"AAAA-AAAA-AAAA-AAAA"}, "password": {testPassword}, "confirm": {testPassword}}
 	for i := 0; i < freeFailures+1; i++ {
 		wantStatus(t, h.request("POST", "/claim", "", wrong), http.StatusForbidden)
@@ -185,6 +187,7 @@ func TestBackoffSchedule(t *testing.T) {
 
 func TestSignIn(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	claimed := h.claim()
 	wantStatus(t, h.get("/login", ""), http.StatusOK)
 	wantRedirect(t, h.get("/login", claimed), "/")
@@ -216,6 +219,7 @@ func TestSignIn(t *testing.T) {
 
 func TestSignInBackoff(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	h.claim()
 	wrong := url.Values{"password": {"wrong password!"}}
 	for i := 0; i < freeFailures+1; i++ {
@@ -239,6 +243,7 @@ func TestSignInBackoff(t *testing.T) {
 // Plan A § Verification: CSRF and Origin rejections.
 func TestCSRFAndOrigin(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	token := h.claim()
 	other := h.signIn(testPassword)
 	csrf, otherCSRF := h.csrf(token), h.csrf(other)
@@ -292,6 +297,7 @@ func TestCSRFAndOrigin(t *testing.T) {
 
 func TestChangePassword(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	a := h.claim()
 	b := h.signIn(testPassword)
 	csrf := h.csrf(a)
@@ -331,6 +337,7 @@ func TestChangePassword(t *testing.T) {
 // opens the claim. Every session ends with it.
 func TestResetPasswordEndsSessions(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	a := h.claim()
 	b := h.signIn(testPassword)
 	other := &SetupCode{state: h.s.state, log: io.Discard} // reset-password's process
@@ -352,6 +359,7 @@ func TestResetPasswordEndsSessions(t *testing.T) {
 // Plan A § Verification: session timeouts, 1 h idle and 12 h absolute.
 func TestSessionTimeouts(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	h.s.views.Register(testView())
 	saved := serveLive
 	t.Cleanup(func() { serveLive = saved })
@@ -420,6 +428,7 @@ func (h *harness) postFrom(addr, pw string, hdr map[string]string) *httptest.Res
 
 func TestBackoffPerClient(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	h.claim()
 	const a, b = "198.51.100.1:5000", "198.51.100.2:5000"
 	// Spoofed forwarding headers change nothing.
@@ -468,6 +477,7 @@ func TestClientKey(t *testing.T) {
 
 func TestBackoffGlobalCeiling(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	h.claim()
 	addr := func(i int) string { return fmt.Sprintf("10.%d.%d.1:1", i/250, i%250) }
 	// Each source fails once (still free for itself); the global count trips
@@ -522,6 +532,7 @@ func TestLimiterBounded(t *testing.T) {
 // resurrecting the revoked session or recreating filePassword.
 func TestResetPasswordPreventsSplitBrainAndResurrection(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	tok := h.claim()
 	sessID := idOf(tok)
 
@@ -584,6 +595,7 @@ func TestOversizedPasswordAndSessionCap(t *testing.T) {
 	}
 
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	first := h.claim()
 	for i := 0; i < maxSessions+5; i++ {
 		h.advance(time.Second)

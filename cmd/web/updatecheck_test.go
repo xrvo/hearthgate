@@ -56,6 +56,7 @@ func (c *upClock) advance(d time.Duration) { c.ns.Add(int64(d)) }
 // asks feed and reads the time from the returned clock.
 func updateHarness(t *testing.T, version, feed string) (*harness, string, *upClock) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	clk := &upClock{}
 	clk.ns.Store(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC).UnixNano())
 	u := h.s.updates

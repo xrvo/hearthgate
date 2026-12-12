@@ -380,6 +380,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// UX3: the wizard first. Until setup is done, every page but a few
+	// (setupgate.go) sends the browser to it, POSTs included.
+	if !beforeSetup(r.URL.Path) && !s.setupDone() {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
 	if rt.access == signedInSSH && !s.edgeSSH() {
 		s.message(w, r, http.StatusConflict, "SSH access is off",
 			"This needs SSH access to the VPS, which is turned off. Set it up on the Edge page, under Remote control.")
@@ -578,6 +584,9 @@ type page struct {
 	Update    *updateView // update check, for the Dashboard's and Settings' notice
 	Route     *routeView  // DK3: Hearthgate's default route is wrong (routecheck.go)
 	Tunnel    *tunnelView // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
+	// NotSetUp: setup isn't done, so the navigation lists only the pages
+	// that answer before it (UX3, setupgate.go).
+	NotSetUp bool
 }
 
 type navItem struct{ Key, Label, Path string }
@@ -593,8 +602,22 @@ var navItems = []navItem{
 	{"settings", "Settings", "/settings"},
 }
 
+// setupNavItems is the top bar before setup is done (UX3): the wizard and
+// the pages that answer before it.
+var setupNavItems = []navItem{
+	{"setup", "Set up", "/setup"},
+	{"backup", "Backup", "/settings/backup"},
+	{"support", "Support bundle", "/settings/support"},
+	{"password", "Password", "/password"},
+}
+
 // NavItems is the navigation for the layout.
-func (page) NavItems() []navItem { return navItems }
+func (p page) NavItems() []navItem {
+	if p.NotSetUp {
+		return setupNavItems
+	}
+	return navItems
+}
 
 // liveMain is <main>'s data-live-view and data-live-query attributes.
 type liveMain struct{ View, Query string }
@@ -685,6 +708,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 	}
 	if sess, ok := sessionOf(r); ok {
 		p.CSRF, p.SignedIn = sess.csrf, true
+		p.NotSetUp = !s.setupDone()
 		s.decorate(r, &p)
 		p.Update = s.updates.view()
 		p.Route = s.route

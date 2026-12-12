@@ -597,10 +597,10 @@ func (s *server) claimPage(w http.ResponseWriter, r *http.Request) {
 	s.renderForm(w, r, http.StatusOK, "claim", authForm{})
 }
 
-// toSignedInOr sends a signed-in browser to / and others to path.
+// toSignedInOr sends a signed-in browser home (homePath) and others to path.
 func (s *server) toSignedInOr(w http.ResponseWriter, r *http.Request, path string) {
 	if _, ok := s.authenticate(r, false); ok {
-		path = "/"
+		path = s.homePath()
 	}
 	http.Redirect(w, r, path, http.StatusSeeOther)
 }
@@ -655,12 +655,12 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, s.homePath(), http.StatusSeeOther) // UX3: the wizard until setup is done
 }
 
 func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticate(r, false); ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, s.homePath(), http.StatusSeeOther)
 		return
 	}
 	if s.claimOpen() {
@@ -698,7 +698,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, s.homePath(), http.StatusSeeOther) // UX3: the wizard until setup is done
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

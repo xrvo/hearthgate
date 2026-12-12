@@ -710,8 +710,8 @@ func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
 	if it := install(); it.State != "fail" {
 		t.Fatalf("install item with the tunnel down: %+v", it)
 	}
-	if body := w.get("/", w.token).Body.String(); !strings.Contains(body, "Home has not connected") {
-		t.Errorf("the Dashboard hides a real failure:\n%s", body)
+	if body := w.get("/setup", w.token).Body.String(); !strings.Contains(body, "Home has not connected") { // UX3: / is the wizard until it closes
+		t.Errorf("the wizard hides a real failure:\n%s", body)
 	}
 
 	// Home connects: the wizard's watch sees it and the operation ends well.

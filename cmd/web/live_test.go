@@ -190,6 +190,7 @@ func waitStreams(t *testing.T, s *server, n int) {
 
 func newLiveHarness(t *testing.T) (*harness, *atomic.Int64) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	n := new(atomic.Int64)
 	h.s.views.Register(liveTestView(n))
 	return h, n
@@ -617,6 +618,7 @@ func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
 // fragments carrying the session's CSRF token.
 func TestLiveSecretGuard(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	token := h.claim()
 	csrf := h.csrf(token)
 

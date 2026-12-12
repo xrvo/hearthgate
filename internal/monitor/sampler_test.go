@@ -440,7 +440,7 @@ func TestSamplerNotSetUp(t *testing.T) {
 		r.step(3)
 	}
 	r.finish()
-	if len(r.probe.Calls()) != 0 || len(r.edge.times()) != 0 {
+	if len(r.probe.Calls()) != 0 || len(r.edge.times()) != 0 || r.gw.reads.Load() != 0 {
 		t.Error("sampled without a configuration")
 	}
 	if _, ok := r.store.LatestGateway(); ok {

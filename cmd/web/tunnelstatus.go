@@ -164,6 +164,9 @@ func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 
 // tunnelView is the notices for the Dashboard and the Edge page.
 func (s *server) tunnelView(csrf string) *tunnelView {
+	if !s.setupDone() { // UX3: no tunnel to report on before setup
+		return nil
+	}
 	rd := s.reader()
 	in := tunnelInput{SSH: s.edgeSSH(), WGPort: config.DefaultWireGuardPort}
 	if cfg, err := readConfig(s.dir); err == nil && cfg.Edge.WireGuardPort != 0 {
@@ -200,9 +203,14 @@ func (s *server) startAddressWatch() {
 
 func (s *server) newAddressWatch() *monitor.AddressWatch {
 	return monitor.NewAddressWatch(monitor.AddressWatchOptions{
-		Name:    s.vpsName,
-		Lookup:  s.ops.lookup,
-		Latest:  func() (monitor.GatewaySample, bool) { return s.reader().LatestGateway() },
+		Name:   s.vpsName,
+		Lookup: s.ops.lookup,
+		Latest: func() (monitor.GatewaySample, bool) {
+			if !s.setupDone() { // UX3: no VPS address to watch before setup
+				return monitor.GatewaySample{}, false
+			}
+			return s.reader().LatestGateway()
+		},
 		Applied: s.appliedIP,
 		Rewrite: s.rewriteAddress,
 		Now:     s.now,

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 )
 
@@ -53,8 +52,8 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		EdgeHash:   s.lastEdgeHash,
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
-		Store:   store,
-		Config:  func() (*config.Settings, error) { return readConfig(s.dir) },
+		Store:   quietStore{store, s.setupDone}, // UX3: no events before setup is done
+		Config:  s.monitorConfig,                // UX3: nothing sampled before there is a project to watch
 		Probe:   probe,
 		Gateway: gateway,
 		Edge:    edge,

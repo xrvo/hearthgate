@@ -445,8 +445,12 @@ func (s *Sampler) runProbes(ctx context.Context) {
 
 // runGateway probes the path through home WireGuard. A probe that couldn't
 // run (gateway didn't resolve) is recorded, as an unknown tunnel, and
-// logged once per streak.
+// logged once per streak. Without a configuration nothing runs (UX3: before
+// setup there is no tunnel to probe).
 func (s *Sampler) runGateway(ctx context.Context) {
+	if s.config(ctx) == nil {
+		return
+	}
 	g, err := s.o.Gateway.Read(ctx)
 	if ctx.Err() != nil {
 		return
