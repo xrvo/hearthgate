@@ -206,3 +206,29 @@ func TestContrastFormula(t *testing.T) {
 		t.Errorf("half black over white %+v", got)
 	}
 }
+
+// UX1: the theme toggle is an icon button named for what a click does; its
+// moon and sun icons are hidden from screen readers, and no text says "Dark
+// theme". app.js swaps the name and the icon (data-on) with the theme.
+func TestThemeToggleIsANamedIconButton(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
+	body := d.page("/")
+	re := regexp.MustCompile(`(?s)<button [^>]*data-theme-toggle[^>]*>.*?</button>`)
+	btn := re.FindString(body)
+	if btn == "" {
+		t.Fatalf("no theme toggle in\n%s", body)
+	}
+	wantAll(t, "toggle", btn, `type="button"`, `aria-label="Switch to dark theme"`, `title="Switch to dark theme"`,
+		`data-on="light"`, `<svg class="ic moon"`, `<svg class="ic sun"`)
+	if n := strings.Count(btn, `aria-hidden="true"`); n != 2 {
+		t.Errorf("toggle: %d icons hidden from screen readers, want 2:\n%s", n, btn)
+	}
+	if text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(btn, ""); strings.TrimSpace(text) != "" {
+		t.Errorf("toggle has visible text %q", text)
+	}
+	js, err := embedded.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "app.js", string(js), `"Switch to light theme"`, `"Switch to dark theme"`, `setAttribute("aria-label"`, `setAttribute("data-on"`)
+}

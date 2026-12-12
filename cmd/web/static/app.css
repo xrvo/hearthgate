@@ -704,3 +704,24 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 /* One command per line in the UI-reachable notice; a command that wraps at
    phone width hangs under its first line, so each new command stands out. */
 .term.cmds > span { display: block; padding-left: 2ch; text-indent: -2ch; }
+
+/* ---- UX1 ---- */
+/* The theme toggle is an icon button the size of its neighbours: a moon while
+   the light theme is on, a sun while the dark one is (app.js sets data-on). */
+.btnq.themetog { width: 40px; padding: 0; }
+.themetog .sun, .themetog[data-on="dark"] .moon { display: none; }
+.themetog[data-on="dark"] .sun { display: block; }
+/* On the wide map a link is three rows the height of its grid row: its label
+   above the line, the line (and the first-broken-hop mark) in the middle, its
+   value below, its icon inline. Labels wrap inside the link's column instead of spilling over
+   the boxes beside it, and a tall label grows the row, not into the next one.
+   The setup page's map stacks at every width, so it keeps its own layout. */
+@media (min-width: 1101px) {
+  .link:not(.wmap .link) { height: auto; min-height: 70px; align-self: stretch; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 22px minmax(0, 1fr); row-gap: 2px; }
+  .link:not(.wmap .link) .ln { grid-row: 2; grid-column: 1; top: 10px; }
+  .link:not(.wmap .link) .xm { grid-row: 2; grid-column: 1; top: 0; }
+  .link:not(.wmap .link) .lt { position: static; grid-row: 1; grid-column: 1; align-self: end; padding: 0 4px; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+  .link:not(.wmap .link) .lb { position: static; grid-row: 3; grid-column: 1; align-self: start; display: block; padding: 0 4px; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+  .link:not(.wmap .link) .lb > .si { display: inline-block; margin-right: 4px; vertical-align: -2px; }
+  .link:not(.wmap .link) .lb .age { white-space: nowrap; }
+}
