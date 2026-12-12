@@ -42,7 +42,7 @@ func TestTunnelMessages(t *testing.T) {
 			title: "The edge isn't running.", text: "containers are stopped", post: "/edge/up"},
 		{name: "timeout, edge up, no handshake",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Edge: running, WGPort: 51820},
-			title: "Home can't reach the edge.", text: "most likely UDP 51820 is blocked", post: "/edge/check"},
+			title: "Home can't reach the edge.", text: "home has no WireGuard handshake with it", post: "/edge/check"},
 		{name: "timeout, no SSH",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), WGPort: 51999},
 			title: "No tunnel to the edge.", text: "UDP 51999", post: "/edge/check"},

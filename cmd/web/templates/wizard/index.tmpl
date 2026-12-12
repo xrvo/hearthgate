@@ -42,7 +42,7 @@ it gets here and escaped like everything else. */}}
 <p class="ink2 small">Rebuilding a home that ran Hearthgate before? <a href="/setup/restore">Restore from a backup</a> instead.</p>{{/* CX2 */}}
 {{template "wizard-top" .}}
 <div class="fld"><label for="addr">Public IP address or hostname</label>
-<input id="addr" class="inp mono" type="text" name="addr" spellcheck="false" autocomplete="off" value="{{.Addr}}">
+<input id="addr" class="inp mono" type="text" name="addr" spellcheck="false" autocomplete="off" placeholder="203.0.113.7 or vps.example.net" value="{{.Addr}}">
 {{template "configedit-errors" (.Errs.For "edge.address")}}
 <p class="hint">The VPS needs 443/tcp, 80/tcp and {{.WG}}/udp open to the internet.</p></div>
 <details{{if .Errs.For "edge.wireguard_port"}} open{{end}}>
@@ -94,10 +94,14 @@ networks:
 {{- range .CAs}}
 <label class="radio"><input type="radio" name="ca" value="{{.Value}}"{{if .On}} checked{{end}}>
 <span class="rtext"><strong>{{.Label}}{{with .Badge}}<span class="t-ok"> · {{.}}</span>{{end}}</strong>
-<span class="ink2">{{.Summary}}</span>
-<span class="small"><span class="muted">Needs:</span> {{.Needs}}</span>
-<span class="small"><span class="muted">Trade-off:</span> {{.Tradeoff}}</span></span></label>
+<span class="ink2">{{.Summary}}</span></span></label>
 {{- end}}
+<details class="more"><summary>More</summary>
+<ul class="wlist">
+{{- range .CAs}}
+<li><strong>{{.Label}}</strong> needs {{.Needs}} Trade-off: {{.Tradeoff}}</li>
+{{- end}}
+</ul></details>
 {{template "configedit-errors" (.Errs.For "tls.ca")}}
 </fieldset>
 <details{{if .Errs.For "tls.email"}} open{{end}}>
@@ -269,7 +273,7 @@ the page moves on by itself. */}}
 <form method="post" action="/setup/finish">{{template "csrf" $}}<button class="btn" type="submit">Open the dashboard</button></form></div>
 {{- else if .Watch.Failed}}
 <div class="note bad wcol" role="alert"><strong>Home hasn’t connected to the edge</strong>
-<span>The edge answers on {{.HTTPSPort}}, so the path from home to it is the problem: most likely {{.WG}}/udp is closed in the VPS’s firewall or the provider’s security group.</span>
+<span>The edge answers on {{.HTTPSPort}}, but home has no WireGuard handshake with it.</span>
 <details class="more"><summary>More</summary>
 <ul class="wlist">
 {{- range .Watch.Hints}}

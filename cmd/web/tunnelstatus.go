@@ -115,9 +115,9 @@ func downMessage(in tunnelInput, port, probe string) tunnelMsg {
 				Post: "/edge/up", Button: "Start the edge"}
 		}
 		m := tunnelMsg{Kind: "bad", Title: "Home can't reach the edge.",
-			Text: "The edge runs but has no handshake from home: most likely UDP " + port + " is blocked by the VPS's firewall or provider.",
+			Text: "The edge runs, but home has no WireGuard handshake with it.",
 			Post: "/edge/check", Button: "Run checks",
-			More: "If the port is open, the keys may be out of step: apply again so both sides get the current files." + addr}
+			More: "UDP " + port + " may be blocked by the VPS's firewall or provider, or the keys may be out of step: apply again so both sides get the current files." + addr}
 		if in.Change != nil {
 			m.Text = "The edge runs but has no handshake from home, whose wg0.conf still has the VPS's old address (above)."
 			m.More = "If that isn't it, UDP " + port + " may be blocked by the VPS's firewall or provider, or the keys may be out of step: apply again so both sides get the current files."

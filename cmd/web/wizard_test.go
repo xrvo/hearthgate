@@ -312,7 +312,7 @@ func TestWizardStepsValidateByField(t *testing.T) {
 		t.Error("Advanced stays closed over its own problem")
 	}
 	// CB8: 443 and 80 are fixed; the step asks for neither.
-	if body := w.page("/vps"); strings.Contains(body, "https-port") || !strings.Contains(body, "443/tcp, 80/tcp") {
+	if body := w.page("/vps"); strings.Contains(body, "https-port") || !strings.Contains(body, "443/tcp, 80/tcp") || !strings.Contains(body, `placeholder="203.0.113.7 or vps.example.net"`) {
 		t.Errorf("the VPS step still asks for the web ports:\n%s", body)
 	}
 	if !w.s.setupNeeded() {
@@ -416,6 +416,10 @@ func TestWizardDNSDrivesTheCertificateRecommendation(t *testing.T) {
 			// Each option says what it needs and its trade-off.
 			if n := strings.Count(html, "Trade-off:"); n != 3 {
 				t.Errorf("%d trade-offs, want 3", n)
+			}
+			// They sit under More, out of the options themselves.
+			if i, j := strings.Index(html, `<details class="more">`), strings.Index(html, "Trade-off:"); i < 0 || j < i {
+				t.Error("the trade-offs are not under More")
 			}
 		})
 	}
