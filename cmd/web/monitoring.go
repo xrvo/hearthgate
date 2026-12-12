@@ -27,7 +27,6 @@ func newMonitoredServer(st Startup) (UI, error) {
 		return nil, err
 	}
 	go s.updates.run(s.ctx) // CX4: asks nothing while the check is off
-	s.startUIReach()        // CX1
 	s.startAddressWatch()   // CR1
 	return s, nil
 }

@@ -151,16 +151,14 @@ The full model, covering what each container may do, the firewalls, the web UI a
 
 ### Keep apps away from the UI
 
-Docker publishes the UI's port on the host, so containers on `hearthgate-dmz` and `hearthgate-mgmt` can reach it through the host's address. The Dashboard checks for this every 5 minutes and shows the rule that blocks it. On the Docker host:
+Optional hardening. Any container on the Docker host, including apps on `hearthgate-dmz` and `hearthgate-mgmt`, can reach the UI's published port; the password, the sign-in backoff and CSRF checks protect it. For more, block both networks on the Docker host:
 
 ```sh
 iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP
 iptables -I INPUT -s 10.210.1.0/24,10.210.2.0/24 -p tcp --dport 8484 -j DROP
 ```
 
-The second rule is for Docker before 28, which hands these connections to `docker-proxy` instead of forwarding them.
-
-With Docker's nftables firewall backend there is no `DOCKER-USER` chain. Add a table of your own instead:
+The second rule is for Docker before 28. With Docker's nftables firewall backend, which has no `DOCKER-USER` chain, use a table of your own:
 
 ```sh
 nft add table ip hearthgate
@@ -170,7 +168,7 @@ nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' m
 
 Save the rule with your system's firewall persistence. For nftables, save `nft list table ip hearthgate` with `table ip hearthgate` and `flush table ip hearthgate` above it, and no `flush ruleset`, which would also remove Docker's tables. Docker Desktop has no host firewall for this: keep apps you don't trust off both networks.
 
-The rules and the Dashboard's check use port 8484. If you publish the UI on another host port in `docker-compose.yml`, put that port in the rules instead; the Dashboard won't warn for it.
+If you publish the UI on a host port other than 8484, put that port in the rules.
 
 ## Limitations
 
