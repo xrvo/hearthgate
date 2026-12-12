@@ -661,10 +661,6 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 }
 .term { scrollbar-width: thin; }
 
-/* ---- CX1 ---- */
-.uireach > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.uireach p { margin: 0; }
-
 /* ---- CM1 ---- */
 .agentsetup { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
 .agentsetup p { margin: 8px 0; }
@@ -701,7 +697,7 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 }
 
 /* ---- CY5 ---- */
-/* One command per line in the UI-reachable notice; a command that wraps at
+/* One command per line in a notice's command block; a command that wraps at
    phone width hangs under its first line, so each new command stands out. */
 .term.cmds > span { display: block; padding-left: 2ch; text-indent: -2ch; }
 

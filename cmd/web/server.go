@@ -88,7 +88,6 @@ type server struct {
 	hub     liveHub   // SSE hub (live.go)
 	// Opt-in update check (updatecheck.go).
 	updates   *updateCheck
-	uireach   *monitor.UIReachWatch // UI-reachable-from-apps check (uireach.go); nil without monitoring
 	route     *routeView            // DK3: the default route is wrong (routecheck.go); nil when fine
 	addrwatch *monitor.AddressWatch // changed VPS address watch (tunnelstatus.go); nil without monitoring
 	// monitored closes once the sampler and the store have stopped
@@ -576,10 +575,9 @@ type page struct {
 	// EdgeStale is the count on the Edge nav item's badge (edge files the VPS
 	// doesn't have yet), set by decorate: as fresh as the page load.
 	EdgeStale int
-	Update    *updateView  // update check, for the Dashboard's and Settings' notice
-	UIReach   *uiReachView // apps can reach the UI through the host (uireach.go)
-	Route     *routeView   // DK3: Hearthgate's default route is wrong (routecheck.go)
-	Tunnel    *tunnelView  // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
+	Update    *updateView // update check, for the Dashboard's and Settings' notice
+	Route     *routeView  // DK3: Hearthgate's default route is wrong (routecheck.go)
+	Tunnel    *tunnelView // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
 }
 
 type navItem struct{ Key, Label, Path string }
@@ -689,7 +687,6 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 		p.CSRF, p.SignedIn = sess.csrf, true
 		s.decorate(r, &p)
 		p.Update = s.updates.view()
-		p.UIReach = s.uiReachView()
 		p.Route = s.route
 		if name == dashPage || name == "edge/index" {
 			p.Tunnel = s.tunnelView(p.CSRF)

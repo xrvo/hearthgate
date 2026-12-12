@@ -4,17 +4,17 @@ package render_test
 // decisions 9 and 13) and for README's commands matching what the UI shows.
 
 import (
-	"fmt"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
@@ -114,7 +114,30 @@ func TestReadmeEarlyRelease(t *testing.T) {
 	}
 }
 
-// TestReadmeMatchesUI: README's commands are the ones the UI renders.
+// uiHostRules are README's optional host rules that keep apps on dmz and mgmt
+// away from the UI's published port, one shell command per line, built from
+// the networks and port Hearthgate uses. iptables inserts one rule per source:
+// DOCKER-USER catches what Docker forwards; INPUT catches what Docker before
+// 28 hands to docker-proxy instead (DK9). tests/e2e/dind.sh runs README's
+// lines on both of Docker's firewall backends.
+var uiHostRules = []string{
+	"iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +
+		" -p tcp -m conntrack --ctorigdstport " + strconv.Itoa(config.UIPort) + " --ctdir ORIGINAL -j DROP",
+	"iptables -I INPUT -s " + config.DMZSubnet + "," + config.MgmtSubnet + " -p tcp --dport " + strconv.Itoa(config.UIPort) + " -j DROP",
+}
+
+// uiHostNftRules are the same for Docker's nftables backend, which has no
+// DOCKER-USER chain: a table of Hearthgate's own on the forward hook, whose
+// drop holds whatever Docker's tables accept.
+var uiHostNftRules = []string{
+	"nft add table ip hearthgate",
+	"nft add chain ip hearthgate forward '{ type filter hook forward priority filter; policy accept; }'",
+	"nft add rule ip hearthgate forward ip saddr '{ " + config.DMZSubnet + ", " + config.MgmtSubnet + " }'" +
+		" meta l4proto tcp ct original proto-dst " + strconv.Itoa(config.UIPort) + " ct direction original drop",
+}
+
+// TestReadmeMatchesUI: README's commands are the ones the UI renders, and its
+// host rules are exactly uiHostRules and uiHostNftRules.
 func TestReadmeMatchesUI(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
 	// The start-up hint in cmd/web/main.go (package main, so read its source).
@@ -126,24 +149,23 @@ func TestReadmeMatchesUI(t *testing.T) {
 		"reset-password": m[1],
 		"restart":        render.ActionHomeRestartWireGuard.Commands()[0],
 	}
-	for i, r := range monitor.UIReachRules {
-		want[fmt.Sprintf("iptables rule %d", i+1)] = r
-	}
 	for what, s := range want {
 		if !strings.Contains(readme, s) {
 			t.Errorf("README.md's %s differs from the UI's %q", what, s)
 		}
 	}
-	// CY5: README's nft commands (the lines starting "nft " in its code
-	// blocks, which tests/e2e/dind.sh nftables runs) are the Dashboard's, in
-	// order, with nothing extra.
-	var nft []string
-	for _, l := range strings.Split(readme, "\n") {
-		if strings.HasPrefix(l, "nft ") {
-			nft = append(nft, l)
+	// README's lines starting "iptables " and "nft " (in its code blocks,
+	// which tests/e2e/dind.sh runs) are the rules, in order, with nothing
+	// extra.
+	for prefix, rules := range map[string][]string{"iptables ": uiHostRules, "nft ": uiHostNftRules} {
+		var got []string
+		for _, l := range strings.Split(readme, "\n") {
+			if strings.HasPrefix(l, prefix) {
+				got = append(got, l)
+			}
 		}
-	}
-	if strings.Join(nft, "\n") != strings.Join(monitor.UIReachNftRules, "\n") {
-		t.Errorf("README.md's nft commands\n%s\ndiffer from the UI's\n%s", strings.Join(nft, "\n"), strings.Join(monitor.UIReachNftRules, "\n"))
+		if strings.Join(got, "\n") != strings.Join(rules, "\n") {
+			t.Errorf("README.md's %scommands\n%s\ndiffer from\n%s", prefix, strings.Join(got, "\n"), strings.Join(rules, "\n"))
+		}
 	}
 }

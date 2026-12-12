@@ -13,7 +13,7 @@ Issues and pull requests are welcome. For anything that affects the trust bounda
 | `internal/diff` | Small line diff with WireGuard secret redaction for previewing config changes |
 | `internal/project` | Prepare, Compare and ApplyPlan, the volumes Hearthgate writes, resolving the VPS address, and the edge over SSH (preflight, send, checks) |
 | `internal/remote` | The SSH client, on `golang.org/x/crypto/ssh`, with pinned host keys |
-| `internal/monitor` | What the UI measures: the tunnel and agent probes, hostname probes, the edge poll, the address watch, the UI-reachable check, the store and the events |
+| `internal/monitor` | What the UI measures: the tunnel and agent probes, hostname probes, the edge poll, the address watch, the store and the events |
 | `internal/web/chart` | Server-rendered SVG charts for the UI, with golden tests in `testdata/` |
 | `internal/backup` | The encrypted backup file |
 | `internal/keys`, `internal/state` | WireGuard key generation and the saved key file |
