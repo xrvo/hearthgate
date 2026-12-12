@@ -18,6 +18,10 @@ import (
 
 type composeService struct {
 	Image       string            `yaml:"image"`
+	Restart     string            `yaml:"restart"`
+	Command     []string          `yaml:"command"`
+	Entrypoint  any               `yaml:"entrypoint"`
+	Configs     any               `yaml:"configs"`
 	User        string            `yaml:"user"`
 	CapAdd      []string          `yaml:"cap_add"`
 	CapDrop     []string          `yaml:"cap_drop"`
@@ -408,5 +412,87 @@ func TestDockerfileIsScratch(t *testing.T) {
 	}
 	if strings.Contains(d, "./cmd/ctl") {
 		t.Error("the image still builds ctl")
+	}
+}
+
+// UX8: home WireGuard applies a changed wg0.conf by itself. The watcher is the
+// wireguard service's command, fixed text in the compose file: not a config
+// (Compose refuses content configs on a read_only service), a file beside it, a
+// volume or the environment, so no value from settings reaches it. It keeps
+// the service's hardening, and reads the volume as data only.
+func watcherProblems(text string) []string {
+	var out []string
+	bad := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
+	var c composeDoc
+	if err := yaml.Unmarshal([]byte(text), &c); err != nil {
+		return []string{err.Error()}
+	}
+	wg := c.Services["wireguard"]
+	if !wg.ReadOnly || !slices.Equal(wg.CapDrop, []string{"ALL"}) || !slices.Equal(wg.CapAdd, []string{"NET_ADMIN"}) ||
+		!slices.Equal(wg.SecOpt, []string{"no-new-privileges:true"}) {
+		bad("wireguard: read_only %v, cap_drop %v, cap_add %v, security_opt %v; want true, [ALL], [NET_ADMIN], [no-new-privileges:true]",
+			wg.ReadOnly, wg.CapDrop, wg.CapAdd, wg.SecOpt)
+	}
+	if wg.Restart != "unless-stopped" {
+		bad("wireguard: restart %q; the watcher applies a change by exiting, so Docker must start it again", wg.Restart)
+	}
+	if wg.Entrypoint != nil || wg.Configs != nil || len(wg.Environment) != 0 {
+		bad("wireguard: an entrypoint, configs or environment; the watcher is the command, fixed text in this file")
+	}
+	if !slices.Equal(wg.Volumes, []string{"wireguard:/config/wg_confs:ro"}) {
+		bad("wireguard: volumes %v, want only wireguard:/config/wg_confs:ro", wg.Volumes)
+	}
+	if len(wg.Command) != 3 || wg.Command[0] != "/bin/sh" || wg.Command[1] != "-c" {
+		bad("wireguard: command %q, want [/bin/sh -c <the watcher>]", wg.Command)
+		return out
+	}
+	script := wg.Command[2]
+	for _, want := range []string{"[hearthgate-watch]", "POLL=2", `while sleep "$$POLL"`, `"$$h" = "$$seen"`,
+		`wg syncconf wg0 /dev/stdin`, "exit 0", `read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && timeout 5 head -c "$$MAX_BYTES"`} {
+		if !strings.Contains(script, want) {
+			bad("the watcher lacks %q", want)
+		}
+	}
+	// Data only: nothing from the volume is sourced, evaluated or run.
+	for _, line := range strings.Split(script, "\n") {
+		code, _, _ := strings.Cut(strings.TrimSpace(line), "# ")
+		for _, no := range []string{"eval", "source ", ". /", ". \"", "sh /", "bash", "wg-quick up", "wg-quick down", "iptables", "curl", "wget"} {
+			if strings.HasPrefix(code, no) || strings.Contains(code, " "+no) || strings.Contains(code, "|"+no) {
+				bad("the watcher runs %q: %s", no, strings.TrimSpace(line))
+			}
+		}
+	}
+	if !strings.Contains(text, "# A stopgap, and an ugly one") || !strings.Contains(text, "over an API, with no polling and no restart, is on the roadmap") {
+		bad("the compose file no longer says the watcher is a stopgap and that an API is on the roadmap")
+	}
+	return out
+}
+
+func TestWireGuardWatcher(t *testing.T) {
+	for _, p := range watcherProblems(homeComposeText(t)) {
+		t.Error(p)
+	}
+}
+
+// Each watcher rule catches what it is for: a copy of the home file with one break.
+func TestWireGuardWatcherCatchesBreaks(t *testing.T) {
+	home := homeComposeText(t)
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"writable", "    read_only: true                           # hardening: the image's files can't be changed\n    tmpfs: [\"/run:exec\"", "    tmpfs: [\"/run:exec\"", "read_only false"},
+		{"another cap", "cap_add: [NET_ADMIN]   ", "cap_add: [NET_ADMIN, SYS_ADMIN]   ", "cap_add [NET_ADMIN SYS_ADMIN]"},
+		{"no restart", "    restart: unless-stopped                   # needed: also starts", "    restart: \"no\"                   # needed: also starts", "restart \"no\""},
+		{"from a config", "    command:                                  # needed: the watcher", "    configs: [{ source: w, target: /w }]\n    command:                                  # needed: the watcher", "configs"},
+		{"from the volume", "      - /bin/sh\n      - -c\n", "      - /bin/sh\n      - /config/wg_confs/watch.sh\n", "want [/bin/sh -c"},
+		{"runs a file", "        mkdir -p \"$$RUN\"\n", "        mkdir -p \"$$RUN\"\n        . /config/wg_confs/extra\n", "runs \". /\""},
+		{"evaluates", "        mkdir -p \"$$RUN\"\n", "        mkdir -p \"$$RUN\"\n        eval \"$$conf\"\n", "runs \"eval\""},
+		{"no stopgap note", "# A stopgap, and an ugly one", "# A watcher", "stopgap"},
+	} {
+		if !strings.Contains(home, tc.old) {
+			t.Fatalf("%s: docker-compose.yml lacks %q", tc.name, tc.old)
+		}
+		got := strings.Join(watcherProblems(strings.Replace(home, tc.old, tc.new, 1)), "\n")
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: want a problem with %q, got:\n%s", tc.name, tc.want, got)
+		}
 	}
 }
