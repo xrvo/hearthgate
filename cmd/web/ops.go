@@ -98,6 +98,10 @@ type opResult struct {
 	EdgeNext []string
 	EdgeDir  string
 	Link     string // a page that helps next ("/edge"), or ""
+	// Replace is where "Replace them and install" posts, when an edge
+	// install stopped because the edge directory holds files Hearthgate
+	// didn't put there; "" otherwise.
+	Replace string
 	// Failed ends the operation as failed even though Run returned no
 	// error, with FailTitle as its heading (checks that failed).
 	Failed    bool

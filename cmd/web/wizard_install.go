@@ -332,7 +332,9 @@ func (s *server) setupSSHCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // setupSSHDeploy turns SSH access on, only after a passed and trusted test of
-// this very target, and installs the edge files.
+// this very target, and installs the edge files. confirm=replace answers
+// the install's question about files in the edge directory Hearthgate didn't
+// put there.
 func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
 	if !s.wizardInstallOnly(w, r) {
 		return
@@ -357,7 +359,7 @@ func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
 		es.setTest(nil)
 	}
 	s.wizard().ensureWatch()
-	s.startEdgeOpTo(w, r, s.pushSpec(false), wizardInstallRedirect("ssh"))
+	s.startEdgeOpTo(w, r, s.installSpec(false, r.PostFormValue("confirm") == "replace", "/setup/ssh/deploy"), wizardInstallRedirect("ssh"))
 }
 
 // setupWatch is "Keep watching": the watch starts over.

@@ -68,7 +68,7 @@ func newWizHarness(t *testing.T) *wizHarness {
 	wz.kickEvery = 5 * time.Millisecond
 	h.s.edge().steps = edgeSteps{
 		compose: func(context.Context, *remote.Client, *config.Settings, project.Progress, string) error { return nil },
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, files render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, files render.Files, _ project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error) {
 			w.call("push " + c.Target)
 			return &project.EdgeSend{Install: true, Sent: files.Paths(), Actions: []render.Action{render.ActionEdgeUp}, Copied: true}, nil
 		},

@@ -27,7 +27,7 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 	var result *project.EdgeSend
 	var sendErr, waitErr error
 	o.s.edge().steps = edgeSteps{
-		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, step string, p project.Progress) (*project.EdgeSend, error) {
+		send: func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, _ project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error) {
 			o.call("send " + step + " " + c.Target)
 			sent = edge
 			p.Emit(project.Event{Kind: project.EventStep, Step: step, Title: "Update the edge"})

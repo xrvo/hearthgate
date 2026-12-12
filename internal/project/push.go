@@ -96,9 +96,11 @@ func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Settings, wai
 // What reaches the VPS's shell: the edge directory, checked by the ssh.dir
 // grammar and double-quoted (remote.QuoteDir), and refused when it names no
 // directory of its own; the file names of EdgeFilePaths, constants, in the
-// archive and on the command lines; render.Action's constant commands. The
-// edge's answers (its checksums) only choose which of those files are sent;
-// no name, path or text from the edge is ever put on a command line.
+// archive and on the command lines; render.Action's constant commands; the
+// owner ID once it passed ValidEdgeOwnerID (edgedir.go). The edge's answers
+// (its checksums, its directory's names) only choose which of those files
+// are sent and whether to ask first; no name, path or text from the edge is
+// ever put on a command line.
 
 // EdgeFilePaths are the S3 edge files, by path in the edge directory
 // (render's edge keys minus render.EdgePrefix), in the order they are sent
@@ -185,7 +187,14 @@ const edgeNginxKept = ".nginx.conf.old"
 // the edge's previous nginx.conf back (EdgeSend.Restored). step is
 // the progress step its events go to. Recording what the edge has is the
 // caller's (EdgeSend.Has). Its errors say whether the edge took the files.
-func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge render.Files, step string, p Progress) (*EdgeSend, error) {
+//
+// Before anything else it lists the edge directory (ListEdgeDir): one that
+// holds files Hearthgate didn't put there (EdgeDir.Ours) stops the send with
+// *EdgeDirTaken unless owner.Replace is set. Replacing writes Hearthgate's
+// files over those of the same name and leaves the others. Every send writes
+// owner.ID in EdgeOwnerFile; when no file differs, that file alone is
+// written if it doesn't hold owner.ID.
+func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge render.Files, owner EdgeOwner, step string, p Progress) (*EdgeSend, error) {
 	res := &EdgeSend{}
 	if cfg.Edge.SSH == nil {
 		return res, errEdgeNoSSH
@@ -193,6 +202,9 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 	dir := cfg.SSHDir()
 	if _, err := edgeSendDir(dir); err != nil {
 		return res, err
+	}
+	if !ValidEdgeOwnerID(owner.ID) {
+		return res, ErrEdgeOwnerID
 	}
 	for _, f := range EdgeFilePaths {
 		if _, ok := edge[f]; !ok {
@@ -204,6 +216,17 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 	}
 	log := func(text string) { p.Emit(Event{Kind: EventLog, Step: step, Text: text}) }
 	p.Emit(Event{Kind: EventStep, Step: step, Title: "Update the edge"})
+	log(fmt.Sprintf("Looking at what %s:%s holds ...", cfg.SSHTarget(), dir))
+	ld, err := ListEdgeDir(ctx, c, dir)
+	if err != nil {
+		return res, fmt.Errorf("the edge didn't take its new files: %w", err)
+	}
+	if !ld.Ours(owner.ID) {
+		if !owner.Replace {
+			return res, ld.taken(dir)
+		}
+		log("It holds files Hearthgate didn't put there: installing over them, as you asked. Files with other names stay as they are.")
+	}
 	log(fmt.Sprintf("Comparing the edge files with %s:%s ...", cfg.SSHTarget(), dir))
 	st, err := QueryEdge(ctx, c, cfg, EdgeFilePaths)
 	if err != nil {
@@ -220,6 +243,16 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 	}
 	if len(res.Sent) == 0 {
 		log("The edge already has these files: nothing to send.")
+		if ld.Owner == owner.ID {
+			return res, nil
+		}
+		script, err := edgeOwnerScript(dir, owner.ID)
+		if err == nil {
+			_, err = c.Run(ctx, script, nil)
+		}
+		if err != nil {
+			return res, fmt.Errorf("the edge has its files, but %s couldn't be written: %w", EdgeOwnerFile, err)
+		}
 		return res, nil
 	}
 	res.Actions = EdgeSendActions(res.Sent, res.Install)
@@ -238,7 +271,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
 	copiedMark, restoredMark, actionPrefix := edgeMarkers(nonce)
-	script, err := edgeSendScript(dir, res.Sent, res.Actions, nonce)
+	script, err := edgeSendScript(dir, res.Sent, res.Actions, owner.ID, nonce)
 	if err != nil {
 		return res, err
 	}
@@ -347,9 +380,15 @@ func edgeSendDir(dir string) (string, error) {
 // announced by its action marker line carrying nonce. When nginx.conf is sent
 // to be tested (ActionEdgeNginxReload), the edge's old one is kept aside
 // first: a refused `nginx -t` puts it back, prints the restored marker and
-// fails; a passing one removes it. Every path in the script is a constant.
-func edgeSendScript(dir string, sent []string, actions []render.Action, nonce string) (string, error) {
+// fails; a passing one removes it. Once the files are in place it writes
+// owner, which must pass ValidEdgeOwnerID, in EdgeOwnerFile. Every path in
+// the script is a constant.
+func edgeSendScript(dir string, sent []string, actions []render.Action, owner, nonce string) (string, error) {
 	qdir, err := edgeSendDir(dir)
+	if err != nil {
+		return "", err
+	}
+	ownerLines, err := edgeOwnerLines(owner)
 	if err != nil {
 		return "", err
 	}
@@ -384,7 +423,7 @@ func edgeSendScript(dir string, sent []string, actions []render.Action, nonce st
 		}
 		fmt.Fprintf(&b, "chmod %#o %s/%s\nmv -f %s/%s %s\n", render.EdgeFileMode, in, p, in, p, p)
 	}
-	fmt.Fprintf(&b, "rm -rf %s\necho %s\n", in, copiedMark)
+	fmt.Fprintf(&b, "rm -rf %s\necho %s\n%s", in, copiedMark, ownerLines)
 	for _, a := range actions {
 		for i, cmd := range a.Commands() {
 			if keep && a == render.ActionEdgeNginxReload && i == 0 {

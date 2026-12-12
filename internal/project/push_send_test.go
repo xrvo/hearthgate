@@ -29,14 +29,33 @@ import (
 // fakeSender answers the checksum query with query and records each
 // script, and the archive RunStream got. stream, when set, plays the edge's
 // output and result.
+//
+// The listing of the edge directory is answered apart, with dir, and kept in
+// lists rather than calls; an empty dir answers that this Hearthgate
+// installed there.
 type fakeSender struct {
 	query   string
+	dir     string
+	lists   []string
 	calls   []string
 	archive []byte
 	stream  func(onLine func(string)) error
 }
 
+// testOwner is the EdgeOwner the tests send as.
+var testOwner = EdgeOwner{ID: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"}
+
+// ourDir is the listing of an edge directory testOwner installed.
+var ourDir = "name:" + EdgeOwnerFile + "\x00name:compose.yml\x00name:nginx\x00name:wireguard\x00total:4\x00owner:" + testOwner.ID + "\x00"
+
 func (f *fakeSender) Run(_ context.Context, script string, _ io.Reader) ([]byte, error) {
+	if strings.Contains(script, "printf 'total:") {
+		f.lists = append(f.lists, script)
+		if f.dir == "" {
+			return []byte(ourDir), nil
+		}
+		return []byte(f.dir), nil
+	}
 	f.calls = append(f.calls, "run "+script)
 	return []byte(f.query), nil
 }
@@ -160,7 +179,7 @@ func TestSendEdgeEachCombination(t *testing.T) {
 		}
 		t.Run(strings.Join(changed, "+"), func(t *testing.T) {
 			f := &fakeSender{query: queryAnswer(files, changed)}
-			res, err := SendEdge(context.Background(), f, cfg, files, "push", nil)
+			res, err := SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +246,7 @@ func TestSendEdgeEachCombination(t *testing.T) {
 // One script in full: wg0.conf and nginx.conf changed.
 func TestEdgeSendScript(t *testing.T) {
 	got, err := edgeSendScript("/srv/hg-edge", []string{"wireguard/wg0.conf", "nginx/nginx.conf"},
-		[]render.Action{render.ActionEdgeRestartWireGuard, render.ActionEdgeNginxReload}, "testnonce")
+		[]render.Action{render.ActionEdgeRestartWireGuard, render.ActionEdgeNginxReload}, testOwner.ID, "testnonce")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +270,9 @@ chmod 0644 .incoming/nginx/nginx.conf
 mv -f .incoming/nginx/nginx.conf nginx/nginx.conf
 rm -rf .incoming
 echo hearthgate:testnonce:copied
+rm -f .hearthgate-owner
+printf '%s\n' 'SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' > .hearthgate-owner
+chmod 0644 .hearthgate-owner
 echo hearthgate:testnonce:action 3.0
 docker compose restart wireguard
 echo hearthgate:testnonce:action 4.0
@@ -265,7 +287,7 @@ docker compose exec -T nginx nginx -s reload
 	if got != want {
 		t.Errorf("script:\n%s", got)
 	}
-	if _, err := edgeSendScript("hearthgate", []string{"../x"}, nil, "testnonce"); err == nil {
+	if _, err := edgeSendScript("hearthgate", []string{"../x"}, nil, testOwner.ID, "testnonce"); err == nil {
 		t.Error("a path outside the edge file list was put in a script")
 	}
 	if _, err := EdgeArchive(sendFiles(), []string{"compose.yml", "../../etc/passwd"}, testTime); err == nil {
@@ -281,7 +303,7 @@ func TestSendEdgeFirstInstallAndNothingToSend(t *testing.T) {
 
 	// No compose.yml there: every file goes, and `up -d` alone runs.
 	f := &fakeSender{query: "::absent\n"}
-	res, err := SendEdge(context.Background(), f, cfg, files, "push", nil)
+	res, err := SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,14 +316,14 @@ func TestSendEdgeFirstInstallAndNothingToSend(t *testing.T) {
 
 	// Everything there already: one query, nothing sent.
 	f = &fakeSender{query: queryAnswer(files, nil)}
-	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
+	res, err = SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil)
 	if err != nil || len(res.Sent) != 0 || len(f.calls) != 1 || res.RestartsTunnel() || len(res.Has()) != 4 {
 		t.Errorf("nothing to send: %+v %v, calls %q", res, err, f.calls)
 	}
 
 	// Only nginx.conf: a reload, no tunnel restart.
 	f = &fakeSender{query: queryAnswer(files, []string{"nginx/nginx.conf"})}
-	if res, err = SendEdge(context.Background(), f, cfg, files, "push", nil); err != nil || res.RestartsTunnel() {
+	if res, err = SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil); err != nil || res.RestartsTunnel() {
 		t.Errorf("nginx only: %+v %v", res, err)
 	}
 }
@@ -328,7 +350,7 @@ func TestSendEdgeFailures(t *testing.T) {
 		return errors.New("exit status 1")
 	}}
 	var lines []string
-	res, err := SendEdge(context.Background(), f, cfg, files, "push", func(e Event) { lines = append(lines, e.Text) })
+	res, err := SendEdge(context.Background(), f, cfg, files, testOwner, "push", func(e Event) { lines = append(lines, e.Text) })
 	if !errors.Is(err, ErrNginxRefused) || !strings.Contains(err.Error(), "the previous nginx.conf is back in place") ||
 		!res.Copied || !res.Restored || len(res.Has()) != 3 || slices.Contains(res.Has(), "nginx/nginx.conf") {
 		t.Errorf("nginx -t: %+v %v", res, err)
@@ -347,7 +369,7 @@ func TestSendEdgeFailures(t *testing.T) {
 		on(actionMarkerWith(ap, render.ActionEdgeUp, 0))
 		return errors.New("exit status 1")
 	}
-	if res, _ = SendEdge(context.Background(), f, cfg, files, "push", nil); res.Restored || len(res.Has()) != 3 || slices.Contains(res.Has(), "nginx/nginx.conf") {
+	if res, _ = SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil); res.Restored || len(res.Has()) != 3 || slices.Contains(res.Has(), "nginx/nginx.conf") {
 		t.Errorf("early restored line: %+v has=%v", res, res.Has())
 	}
 
@@ -358,7 +380,7 @@ func TestSendEdgeFailures(t *testing.T) {
 		on(actionMarkerWith(ap, render.ActionEdgeUp, 0))
 		return errors.New("exit status 1")
 	}
-	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
+	res, err = SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil)
 	if err == nil || !strings.Contains(err.Error(), "the edge has its new files, but docker compose up -d --remove-orphans failed") || !res.Copied || slices.Contains(res.Has(), "nginx/nginx.conf") {
 		t.Errorf("up: %+v %v has=%v", res, err, res.Has())
 	}
@@ -370,7 +392,7 @@ func TestSendEdgeFailures(t *testing.T) {
 		on("hearthgate:restored")
 		return errors.New("exit status 1")
 	}
-	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
+	res, err = SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil)
 	if err == nil || res.Copied || res.Restored {
 		t.Errorf("spoofed static markers accepted: %+v %v", res, err)
 	}
@@ -379,7 +401,7 @@ func TestSendEdgeFailures(t *testing.T) {
 	// `docker compose up -d --remove-orphans` instead of failing `exec -T nginx`.
 	stoppedQuery := strings.Replace(queryAnswer(files, []string{"nginx/nginx.conf"}), "nginx\n", "", 1)
 	fStopped := &fakeSender{query: stoppedQuery}
-	res, err = SendEdge(context.Background(), fStopped, cfg, files, "push", nil)
+	res, err = SendEdge(context.Background(), fStopped, cfg, files, testOwner, "push", nil)
 	if err != nil {
 		t.Fatalf("stopped nginx send: %v", err)
 	}
@@ -389,7 +411,7 @@ func TestSendEdgeFailures(t *testing.T) {
 
 	// The archive never arrives: only what was there already counts.
 	f.stream = func(func(string)) error { return errors.New("ssh: connection lost") }
-	res, err = SendEdge(context.Background(), f, cfg, files, "push", nil)
+	res, err = SendEdge(context.Background(), f, cfg, files, testOwner, "push", nil)
 	if err == nil || !strings.HasPrefix(err.Error(), "the edge didn't take its new files") || res.Copied ||
 		!slices.Equal(res.Has(), []string{"wireguard/wg0.conf", "wireguard/edge-noflush.rules"}) {
 		t.Errorf("lost: %+v %v", res, err)
@@ -403,15 +425,18 @@ func TestSendEdgeRefusesABadDir(t *testing.T) {
 	for _, dir := range []string{`x"; rm -rf ~; "`, "$(id)", "`id`", "../etc", "a/../../b", "-rf", "a b", "a\nb", "", ".", "/", "./", "//"} {
 		cfg.Edge.SSH.Dir = dir
 		f := &fakeSender{query: "::absent\n"}
-		if _, err := SendEdge(context.Background(), f, cfg, sendFiles(), "push", nil); err == nil || len(f.calls) != 0 {
+		if _, err := SendEdge(context.Background(), f, cfg, sendFiles(), testOwner, "push", nil); err == nil || len(f.calls) != 0 {
 			t.Errorf("dir %q: err %v, calls %q", dir, err, f.calls)
 		}
-		if _, err := edgeSendScript(dir, []string{"compose.yml"}, nil, "testnonce"); err == nil {
+		if _, err := edgeSendScript(dir, []string{"compose.yml"}, nil, testOwner.ID, "testnonce"); err == nil {
 			t.Errorf("dir %q made a script", dir)
 		}
 	}
 	cfg.Edge.SSH = nil
-	if f := (&fakeSender{}); func() error { _, err := SendEdge(context.Background(), f, cfg, sendFiles(), "push", nil); return err }() == nil || len(f.calls) != 0 {
+	if f := (&fakeSender{}); func() error {
+		_, err := SendEdge(context.Background(), f, cfg, sendFiles(), testOwner, "push", nil)
+		return err
+	}() == nil || len(f.calls) != 0 {
 		t.Error("sent without edge.ssh")
 	}
 }
@@ -436,7 +461,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 	}
 	files := sendFiles()
 	run := func(sent []string, actions []render.Action) error {
-		script, err := edgeSendScript("edge", sent, actions, "testnonce")
+		script, err := edgeSendScript("edge", sent, actions, testOwner.ID, "testnonce")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -535,7 +560,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(other, filepath.Join(home, "edge-link")); err == nil {
-		script, err := edgeSendScript("edge-link", sent, EdgeSendActions(sent, false), "testnonce")
+		script, err := edgeSendScript("edge-link", sent, EdgeSendActions(sent, false), testOwner.ID, "testnonce")
 		if err != nil {
 			t.Fatal(err)
 		}
