@@ -167,7 +167,7 @@ networks:
 {{- else}}
 <div class="wform wtop">
 <p>Download the four files, copy the archive to the VPS, then run these there, as a user that can run docker:</p>
-<div class="actions"><a class="btn2" href="/edge/bundle">Download hearthgate-edge.tar.gz</a><a class="btnq" href="/edge">See each file</a></div>
+<div class="actions"><a class="btn2" href="/edge/bundle">Download hearthgate-edge.tar.gz</a></div>{{/* UX3: the Edge page answers only once setup is done */}}
 <pre class="term">{{.Cmds.Extract}}
 cd {{.Cmds.Dir}}
 {{- range .Cmds.Run}}

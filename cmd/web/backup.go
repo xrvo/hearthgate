@@ -449,6 +449,7 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	}
 	resolveCaches.Delete(s.ops)
 	s.edge().setTest(nil)
+	s.startWatching() // UX3: setup is done
 	return changes, nil
 }
 

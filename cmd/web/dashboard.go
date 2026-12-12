@@ -152,11 +152,21 @@ func (s *server) hostHref(h string) string { return "/hostname?name=" + url.Quer
 
 // dashMap is the map partial's data: the latest samples, hostnames linking
 // to their pages.
+// Before setup is done it is neutral: no samples, "Not set up yet" (UX3).
 func (s *server) dashMap(cfg *config.Settings) monitor.MapState {
-	return monitor.NewMapState(s.reader(), monitor.MapInput{
+	var r monitor.Reader = s.reader()
+	done := s.setupDone()
+	if !done {
+		r = nopReader{}
+	}
+	m := monitor.NewMapState(r, monitor.MapInput{
 		Config: cfg, Settings: s.monitorSettings(), Now: s.now(),
 		HostnameHref: s.hostHref,
 	})
+	if !done {
+		m.Caption = "Not set up yet"
+	}
+	return m
 }
 
 func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
@@ -173,8 +183,11 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 		}
 	}
 	switch {
+	case !s.setupDone(): // UX3: neutral, with the way to the wizard
+		d.State, d.Title, d.Sub = monitor.MapUnknown, "Not set up yet", "Finish the setup, and the dashboard fills in."
+		d.Setup = true
 	case cfg == nil:
-		d.State, d.Title, d.Sub = monitor.MapUnknown, "No configuration yet", "Finish the setup, and the dashboard fills in."
+		d.State, d.Title, d.Sub = monitor.MapUnknown, "No configuration yet", "hearthgate.yml can't be read."
 		d.Setup = s.setupNeeded()
 	case published == 0:
 		d.State, d.Title, d.Sub = monitor.MapOff, "Nothing is published yet", "Publish a hostname under Hostnames and its path shows here."

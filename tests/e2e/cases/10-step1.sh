@@ -16,6 +16,9 @@ up_out=$(home up -d 2>&1) || { echo "home up -d failed:"; tail -5 <<<"$up_out"; 
 hg_id=$(home ps -q hearthgate)
 if ui_claim "$hg_id"; then pass "the setup code from the log claims the UI and the password signs in"; else fail "the setup code from the log claims the UI and the password signs in"; fi
 if ui_wait 30 /setup 'name="addr"'; then pass "with no settings the wizard opens at Your VPS"; else fail "with no settings the wizard opens at Your VPS"; fi
+# UX3: until setup is done the other pages send the browser to the wizard.
+gate=$(for p in / /edge /hostnames /settings; do _uc -o /dev/null -w '%{http_code} %header{location};' "$UI$p" || true; done)
+if [ "$gate" = "303 /setup;303 /setup;303 /setup;303 /setup;" ] && [ "$(ui_code /settings/backup)" = 200 ]; then pass "before setup the pages redirect to the wizard, the backup page answers"; else fail "before setup the pages redirect to the wizard ($gate)"; fi
 
 wiz() { local step=$1; shift; ui_post "/setup?step=$step" /setup/save --data-urlencode "step=$step" --data-urlencode go=next "$@"; }
 rc1=$(wiz vps --data-urlencode "addr=$HOST_IP" --data-urlencode wg-port=51820)
@@ -25,7 +28,7 @@ rc4=$(ui_post "/setup?step=review" /setup/generate --data-urlencode step=review)
 if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS, hostname and certificate steps, then Generate"; else fail "the wizard takes the VPS, hostname and certificate steps, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
 
 if ui_wait 60 "/setup?step=install&how=manual" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup?step=install&how=manual" | cut -c1-400; fi
-says "the UI ends setup with docker compose restart wireguard" "docker compose restart wireguard" "$(ui_text /)$(ui_text "/setup?step=install&how=manual")"
+says "the UI ends setup with docker compose restart wireguard" "docker compose restart wireguard" "$(ui_text /ops)$(ui_text "/setup?step=install&how=manual")"
 if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q app.e2e.test; then
 	pass "home's wg0.conf and caddy.json are in their volumes"
 else

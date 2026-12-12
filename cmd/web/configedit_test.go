@@ -488,9 +488,8 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 
 func TestConfigSaveCreatesMissingFile(t *testing.T) {
 	c := newConfigHarness(t, "")
-	if body := c.page(); !strings.Contains(body, "no hearthgate.yml yet") {
-		t.Errorf("missing:\n%s", body)
-	}
+	// UX3: without a hearthgate.yml, the page sends the browser to the wizard.
+	wantRedirect(t, c.get("/config", c.token), "/setup")
 	if _, err := (configPending{c.s}).Config(); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Config: %v", err)
 	}

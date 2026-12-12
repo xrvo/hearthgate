@@ -1,0 +1,105 @@
+// Ticket UX3: the wizard first. Until setup is done (hearthgate.yml exists
+// and no run of the wizard is still open, wizard.go), the claim and sign-in
+// land in the wizard, every signed-in page but a few redirects to it
+// (ServeHTTP), and monitoring watches nothing: the sampler's sources see no
+// configuration, so the gateway probe, the hostname probes and the edge poll
+// don't run, the address watch reads no probe round, and the Dashboard's map
+// says "Not set up yet". The one exception is the wizard's install step,
+// which watches the edge come up through the sampler: from Generate on, the
+// sampler runs, but the events it finds aren't kept until setup is done.
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+)
+
+// setupDone reports whether setup is done: hearthgate.yml exists (one that
+// can't be read counts, as for setupNeeded) and the wizard's run marker is
+// gone. A server without a project directory (some tests) counts as set up.
+func (s *server) setupDone() bool {
+	if s.dir == "" {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(s.dir, project.ConfigName)); errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	return !s.wizardMarked()
+}
+
+// homePath is where a signed-in browser lands: the wizard until setup is
+// done, then the Dashboard.
+func (s *server) homePath() string {
+	if s.setupDone() {
+		return "/"
+	}
+	return "/setup"
+}
+
+// beforeSetupPaths are the signed-in paths that answer before setup is
+// done, besides the wizard's own (/setup and under it): the account
+// (password, sign-out), the backup and the support bundle, the operations'
+// output, which the wizard links to, the edge bundle its manual install
+// downloads, and what every page loads (app.js, /live).
+var beforeSetupPaths = map[string]bool{
+	"/password": true, "/logout": true, "/static/app.js": true, "/live": true,
+	"/settings/backup": true, "/settings/support": true, "/settings/support/bundle": true,
+	"/ops": true, "/ops/close": true, "/edge/bundle": true,
+}
+
+// beforeSetup reports whether path answers while setup isn't done.
+func beforeSetup(path string) bool {
+	return path == "/setup" || strings.HasPrefix(path, "/setup/") || beforeSetupPaths[path]
+}
+
+// errSetupNotDone is the sampler's Config before there is a project to
+// watch; it wraps fs.ErrNotExist, which the sampler doesn't log.
+var errSetupNotDone = fmt.Errorf("setup isn't done: %w", fs.ErrNotExist)
+
+// monitorConfig is the sampler's Config: hearthgate.yml once setup is done,
+// or once the wizard has generated the project and is on its install step,
+// which watches the edge come up through the sampler. Before that nothing
+// is sampled.
+func (s *server) monitorConfig() (*config.Settings, error) {
+	if !s.setupDone() {
+		if ph, err := s.wizardPhase(); err != nil || ph != phaseInstall {
+			return nil, errSetupNotDone
+		}
+	}
+	return readConfig(s.dir)
+}
+
+// startWatching kicks every source once setup is done (the wizard closed, or
+// a backup was restored), so monitoring starts now rather than at the next
+// cadence.
+func (s *server) startWatching() {
+	if s.control == nil {
+		return
+	}
+	for _, src := range []monitor.Source{monitor.SourceProbe, monitor.SourceGateway, monitor.SourceEdge} {
+		s.control.Kick(src)
+	}
+}
+
+// quietStore is the sampler's store: samples go in as they come, but the
+// events the detector finds are dropped until setup is done (the tunnel and
+// the hostname are down while the wizard builds them; that is no incident).
+type quietStore struct {
+	*monitor.HistoryStore
+	done func() bool
+}
+
+func (q quietStore) AddEvent(e monitor.Event) {
+	if q.done() {
+		q.HistoryStore.AddEvent(e)
+	}
+}

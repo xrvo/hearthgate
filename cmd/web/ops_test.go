@@ -107,6 +107,7 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	o := &opsHarness{harness: h, dir: h.s.dir, pending: &fakePending{doc: opsTestConfig}}
 
 	setUpS3(t, h.s, opsTestConfig)
+	markSetUp(t, h.s) // UX3
 
 	ops := h.s.ops
 	ops.pending = o.pending

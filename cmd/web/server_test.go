@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"html/template"
 	"io"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // harness is a server over a fresh web-data with an open claim, a clock the
@@ -76,6 +78,7 @@ func newHarness(t *testing.T, pages ...route) *harness {
 		}
 	})
 	if len(pages) > 0 {
+		markSetUp(t, s) // UX3: a table of test pages is served as after setup
 		for i := range pages {
 			if pages[i].h == nil {
 				pages[i].h = func(*server, http.ResponseWriter, *http.Request) {
@@ -95,6 +98,20 @@ func newHarness(t *testing.T, pages ...route) *harness {
 		}
 	})
 	return h
+}
+
+// markSetUp makes s count as set up (UX3): an empty hearthgate.yml, unless
+// there is one already.
+func markSetUp(t *testing.T, s *server) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(s.dir, project.ConfigName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
 }
 
 func (h *harness) advance(d time.Duration) {
@@ -163,7 +180,7 @@ func (h *harness) claim() string {
 	h.t.Helper()
 	w := h.request("POST", "/claim", "", url.Values{"code": {h.code}, "password": {testPassword}, "confirm": {testPassword}})
 	c := sessionCookie(w)
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || c == nil {
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != h.s.homePath() || c == nil { // UX3: the wizard until setup is done
 		h.t.Fatalf("claim: %d %q %v\n%s", w.Code, w.Header().Get("Location"), c, w.Body)
 	}
 	return c.Value
@@ -444,6 +461,7 @@ func TestTemplatesHaveNoInlineScriptOrStyle(t *testing.T) {
 	}
 
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	pages := map[string]*httptest.ResponseRecorder{"claim": h.get("/claim", "")}
 	token := h.claim()
 	pages["signin"] = h.get("/login", "")
@@ -467,16 +485,23 @@ func TestNavigation(t *testing.T) {
 		t.Errorf("the claim page has the navigation or the script:\n%s", w.Body)
 	}
 	token := h.claim()
+	nav := func(body string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, m := range regexp.MustCompile(`<li><a href="([^"]+)"( aria-current="page")?>([^<]+)</a></li>`).FindAllStringSubmatch(body, -1) {
+			got = append(got, m[1]+" "+m[3]+m[2])
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("navigation:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	// UX3: before setup, only the wizard and the pages that answer before it.
+	nav(h.get("/password", token).Body.String(),
+		"/setup Set up", "/settings/backup Backup", "/settings/support Support bundle", "/password Password")
+	markSetUp(t, h.s)
 	body := h.get("/password", token).Body.String()
-	var got []string
-	for _, m := range regexp.MustCompile(`<li><a href="([^"]+)"( aria-current="page")?>([^<]+)</a></li>`).FindAllStringSubmatch(body, -1) {
-		got = append(got, m[1]+" "+m[3]+m[2])
-	}
-	want := []string{"/ Dashboard", "/hostnames Hostnames", "/agents Agents", "/edge Edge", "/activity Activity",
-		`/settings Settings aria-current="page"`}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("navigation:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
+	nav(body, "/ Dashboard", "/hostnames Hostnames", "/agents Agents", "/edge Edge", "/activity Activity",
+		`/settings Settings aria-current="page"`)
 	sess, _, _ := h.s.sessions.get(token, false)
 	if !strings.Contains(body, `<form class="signout" method="post" action="/logout"><input type="hidden" name="csrf" value="`+sess.csrf+`">`) {
 		t.Errorf("no sign-out form with the session's token:\n%s", body)
@@ -558,6 +583,7 @@ func TestLive(t *testing.T) {
 
 func TestNotFoundAndMethodNotAllowed(t *testing.T) {
 	h := newHarness(t)
+	markSetUp(t, h.s) // UX3
 	token := h.claim()
 	wantStatus(t, h.get("/nope", token), http.StatusNotFound)
 	w := h.get("/logout", token)

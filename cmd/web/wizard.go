@@ -944,5 +944,6 @@ func (s *server) setupFinish(w http.ResponseWriter, r *http.Request) {
 	if err := s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Printf("setup: %v", err)
 	}
+	s.startWatching() // UX3
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
