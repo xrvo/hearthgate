@@ -3,6 +3,7 @@ package render
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 )
 
@@ -27,9 +28,10 @@ func TestS3Contract(t *testing.T) {
 	if len(FileAction) != 7 {
 		t.Fatalf("FileAction has %d files, want the 7 S3 files", len(FileAction))
 	}
+	// Home's files apply by themselves; each edge file has a command.
 	for path, a := range FileAction {
-		if a != ActionNone && len(a.Commands()) == 0 {
-			t.Errorf("%s: %d has no command", path, a)
+		if home := strings.HasPrefix(path, HomePrefix); home != (len(a.Commands()) == 0) {
+			t.Errorf("%s: %d has commands %q", path, a, a.Commands())
 		}
 	}
 	// Every renderer refuses an empty Input.

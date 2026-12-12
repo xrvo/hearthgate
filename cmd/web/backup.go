@@ -341,8 +341,7 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 			"This Hearthgate already has settings or keys. Tick the box to replace them with the backup’s, then restore again."+nothing)
 		return
 	}
-	changes, err := s.restore(ctx, rs)
-	if err != nil {
+	if _, err := s.restore(ctx, rs); err != nil {
 		s.log.Printf("restore: %v", err)
 		s.renderRestore(w, r, http.StatusConflict, sentence(err.Error()))
 		return
@@ -354,20 +353,7 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 	topics.Notify(monitorChanges)
 
 	text := "The settings and keys of the backup made " + rs.Created.Format("2 Jan 2006, 15:04") +
-		" UTC are back, and the home files were written again from them."
-	var cmds []string
-	seen := map[string]bool{}
-	for _, c := range changes {
-		for _, cmd := range c.Commands() {
-			if !seen[cmd] {
-				seen[cmd] = true
-				cmds = append(cmds, cmd)
-			}
-		}
-	}
-	if len(cmds) > 0 {
-		text += " On this host, in the folder of Hearthgate’s compose file, run: " + strings.Join(cmds, ", then ") + "."
-	}
+		" UTC are back, and the home files were written again from them. Home’s WireGuard and Caddy pick them up by themselves within a few seconds."
 	s.message(w, r, http.StatusOK, "Restored", text)
 }
 

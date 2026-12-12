@@ -25,7 +25,7 @@ reviewData. The diffs come redacted from internal/project (no keys). */}}
 <div class="card cardp"><p>Nothing to apply: the home and edge files match hearthgate.yml.</p></div>
 {{- else}}
 {{- if .Tunnel}}
-<p class="notice warn" role="status">One of these changes restarts WireGuard, which drops the tunnel, and every site behind it, for a few seconds.</p>
+<p class="notice warn" role="status">One of these changes can restart WireGuard, which drops the tunnel, and every site behind it, for a few seconds.</p>
 {{- end}}
 <div class="review-sides">
 <section class="card cardp side-home">
@@ -35,10 +35,8 @@ reviewData. The diffs come redacted from internal/project (no keys). */}}
 {{- else}}
 <p class="small muted">No change at home.</p>
 {{- end}}
-{{- if .HomeNext}}
-<p class="hint">Then, at home, in the folder with Hearthgate’s compose file: {{range $i, $c := .HomeNext}}{{if $i}}, then {{end}}<code>{{$c}}</code>{{end}}. Hearthgate can’t restart home’s WireGuard itself.</p>
-{{- else if .Home}}
-<p class="hint">Caddy loads its file by itself: once written, it is applied.</p>
+{{- if .Home}}
+<p class="hint">Home’s files apply by themselves once written: nothing to run at home.</p>
 {{- end}}
 </section>
 <section class="card cardp side-edge">

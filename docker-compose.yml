@@ -61,8 +61,16 @@ services:
         }
         mkdir -p "$$RUN"
         scan
+        touch "$$RUN/scanned"
         seen=$$h attempted="" applied="" applied_ih=""
-        if is_up; then
+        # A file changed after the container started (Docker mounts /tmp empty just before) and
+        # before that first scan may be newer than what the image brought wg0 up from: apply it
+        # as a change. After the restart this brings, no file is newer than the new start; a
+        # file dated after the scan (a clock in the future) is left alone, or each start would
+        # restart the container again.
+        if [ -n "$$(find "$$IN" -maxdepth 1 -type f ! -name ".*" -newer /tmp ! -newer "$$RUN/scanned" 2>/dev/null)" ]; then
+          log "started: wg0.conf changed while the container started; applying it"
+        elif is_up; then
           attempted=$$h applied=$$h applied_ih=$$ih
           log "started: wg0 is up; watching wg0.conf for changes"
         elif [ -n "$$conf" ]; then

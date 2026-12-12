@@ -259,8 +259,8 @@ func TestRestoreOnAFreshInstall(t *testing.T) {
 	if f, _ := b.s.configEdit().load(); f == nil || !f.Managed() {
 		t.Error("the restored settings aren't the UI's own write")
 	}
-	if !strings.Contains(w.Body.String(), "docker compose restart wireguard") {
-		t.Errorf("no restart advice\n%s", w.Body)
+	if body := w.Body.String(); !strings.Contains(body, "pick them up by themselves") || strings.Contains(body, "restart wireguard") {
+		t.Errorf("the restore should say home picks up its files by itself\n%s", w.Body)
 	}
 	b.noPassphraseLogged()
 }

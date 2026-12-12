@@ -4,7 +4,7 @@
 // tunnel is up it remembers the address; when gateway:45899 times out and the
 // name now resolves elsewhere, it asks Rewrite to put the new IP into home's
 // wg0.conf, and keeps the change for the Dashboard ("the VPS's address changed
-// from A to B: run docker compose restart wireguard"). Nothing is rewritten
+// from A to B", which home WireGuard picks up by itself). Nothing is rewritten
 // while the tunnel is up, and the only name it looks up is the one in the
 // validated settings.
 
@@ -225,7 +225,7 @@ func (w *AddressWatch) down(ctx context.Context, name string, known netip.Addr, 
 	}
 	c := &AddressChange{Name: name, From: from, To: to, At: now, Rewritten: err == nil, Err: err}
 	if err == nil {
-		w.o.Logf("the VPS address %s moved from %s to %s: home's wg0.conf now uses %s; run docker compose restart wireguard", name, from, to, to)
+		w.o.Logf("the VPS address %s moved from %s to %s: home's wg0.conf now uses %s, which home WireGuard picks up by itself", name, from, to, to)
 	} else if prev == nil || prev.Err == nil || prev.Err.Error() != err.Error() {
 		w.o.Logf("the VPS address %s moved from %s to %s, and home's wg0.conf wasn't rewritten: %v", name, from, to, err)
 	}

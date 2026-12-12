@@ -482,12 +482,12 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if files, err := w.s.readEdgeFiles(); err != nil || len(files) != 4 || w.s.lastEdgeHash() == "" {
 		t.Errorf("edge files: %v %v", files.Paths(), err)
 	}
-	// Home's WireGuard needs one restart, and the result says why.
-	if !slices.Equal(run.Result.Next, []string{"docker compose restart wireguard"}) || run.Result.NextWhy != whyRestartFirst {
+	// Home's WireGuard picks up wg0.conf by itself: nothing to run at home.
+	if len(run.Result.Next) != 0 || run.Result.NextWhy != "" {
 		t.Errorf("result: %+v", run.Result)
 	}
-	if p := w.page("?step=install"); !strings.Contains(p, "Restart home’s WireGuard once.") || !strings.Contains(p, "docker compose restart wireguard") {
-		t.Errorf("the install step doesn't ask for the restart:\n%s", p)
+	if p := w.page("?step=install"); !strings.Contains(p, "Home’s WireGuard picks up its") || strings.Contains(p, "restart wireguard") {
+		t.Errorf("the install step should say home's WireGuard needs no restart:\n%s", p)
 	}
 	// CB2: there is no .env, and nothing advises about one.
 	if _, err := os.Stat(filepath.Join(w.s.dir, ".env")); !os.IsNotExist(err) {

@@ -29,10 +29,6 @@ import (
 // is down: the longest poll interval and a little.
 const tunnelEdgeFresh = 16 * time.Minute
 
-// restartHomeWireGuard is the command that makes home WireGuard read its
-// wg0.conf again.
-const restartHomeWireGuard = "docker compose restart wireguard"
-
 // tunnelMsg is one notice.
 type tunnelMsg struct {
 	Kind     string   // "ok", "warn" or "bad": the notice's look
@@ -90,8 +86,8 @@ func tunnelMessages(in tunnelInput) []tunnelMsg {
 		out = append(out, m)
 	case monitor.TunnelNoInterface:
 		out = append(out, tunnelMsg{Kind: "bad", Title: "Home WireGuard has no tunnel interface.",
-			Text:     "Hearthgate's probe of " + probe + " was refused at once, which happens when home WireGuard didn't bring up its tunnel, for example after a bad wg0.conf. Check its log, then restart it, on the Docker host:",
-			Commands: []string{"docker compose logs --tail 50 wireguard", restartHomeWireGuard}})
+			Text:     "Hearthgate's probe of " + probe + " was refused at once, which happens when home WireGuard didn't bring up its tunnel, for example after a bad wg0.conf. Check its log on the Docker host:",
+			Commands: []string{"docker compose logs --tail 50 wireguard"}})
 	case monitor.TunnelDown:
 		out = append(out, downMessage(in, port, probe))
 	}
@@ -144,21 +140,20 @@ func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 	m := tunnelMsg{Kind: "warn", Title: fmt.Sprintf("The VPS's address changed from %s to %s.", c.From, c.To)}
 	switch {
 	case c.Rewritten:
-		m.Text = fmt.Sprintf("%s now resolves to %s, and Hearthgate wrote it into home's wg0.conf. Run this on the Docker host so home WireGuard uses it:", c.Name, c.To)
+		m.Text = fmt.Sprintf("%s now resolves to %s, and Hearthgate wrote it into home's wg0.conf, which home WireGuard picks up by itself.", c.Name, c.To)
 		if ssh {
 			m.Text = "Hearthgate also sends the edge its files there if they differ. " + m.Text
 		}
 	case errors.Is(c.Err, errAddressPending):
-		m.Text = "Hearthgate didn't write it, because changes are waiting to be applied. Review and apply them, which writes the new address too, then run:"
+		m.Text = "Hearthgate didn't write it, because changes are waiting to be applied. Review and apply them, which writes the new address too."
 		m.Link, m.LinkText = "/review", "Review the changes"
 	default:
-		m.Text = "Hearthgate couldn't write it into home's wg0.conf. Apply the changes again from Review, then run:"
+		m.Text = "Hearthgate couldn't write it into home's wg0.conf. Apply the changes again from Review."
 		if c.Err != nil {
-			m.Text = "Hearthgate couldn't write it into home's wg0.conf (" + capLine(c.Err.Error()) + "). Apply again from Review, then run:"
+			m.Text = "Hearthgate couldn't write it into home's wg0.conf (" + capLine(c.Err.Error()) + "). Apply again from Review."
 		}
 		m.Link, m.LinkText = "/review", "Review"
 	}
-	m.Commands = []string{restartHomeWireGuard}
 	return m
 }
 

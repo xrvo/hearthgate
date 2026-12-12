@@ -114,7 +114,7 @@ networks:
 <pre class="term wrap">{{.YAML}}</pre>
 <ul class="wlist">
 <li><span class="kbd">state.json</span>, in Hearthgate’s data volume, holds both key pairs, home’s and the edge’s. Keep it private and backed up.</li>
-<li>Home’s files go into the WireGuard and Caddy volumes. Caddy loads its file by itself; home’s WireGuard needs one restart, shown once they are written.</li>
+<li>Home’s files go into the WireGuard and Caddy volumes. Caddy and home’s WireGuard pick them up by themselves.</li>
 <li>The four edge files for the VPS. You install them in the last step.</li>
 </ul>
 <div class="wnav"><button class="btn" type="submit" formaction="/setup/generate">Generate</button><button class="btn2" type="submit" name="go" value="preview">Update the preview</button><button class="btn2" type="submit" name="go" value="back">Back</button></div>
@@ -195,8 +195,7 @@ cd {{.Cmds.Dir}}
 {{/* wizard-status: how Generate stands. A live region (setup-status). */}}
 {{define "wizard-status"}}{{with .Install}}
 {{- if eq .Gen "done"}}
-<div class="note ok"><span><strong>Generated.</strong> <span class="kbd">hearthgate.yml</span>, both key pairs and home’s files are written, and Caddy has loaded its file. The edge files are ready below.</span></div>
-<div class="note warn"><span><strong>Restart home’s WireGuard once.</strong> In the folder with Hearthgate’s compose file, run <span class="kbd">docker compose restart wireguard</span>. It started before Hearthgate wrote its <span class="kbd">wg0.conf</span>, and it doesn’t notice the file until it restarts.</span></div>
+<div class="note ok"><span><strong>Generated.</strong> <span class="kbd">hearthgate.yml</span>, both key pairs and home’s files are written, and Caddy has loaded its file. Home’s WireGuard picks up its <span class="kbd">wg0.conf</span> by itself within a few seconds. The edge files are ready below.</span></div>
 {{- if .GenFresh}}
 <p><a class="btn" href="/setup?step=install">Continue</a></p>
 {{- end}}

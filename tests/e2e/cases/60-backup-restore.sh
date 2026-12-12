@@ -1,6 +1,6 @@
 # Backup and restore: a backup taken through the
 # UI and restored through the wizard on a fresh install brings the tunnel back
-# after `docker compose restart wireguard`, with the edge left as it is: still
+# by itself (home's WireGuard picks up the restored wg0.conf), with the edge left as it is: still
 # running from the first install, its files unchanged. A wrong passphrase is
 # refused and writes nothing.
 #
@@ -75,18 +75,18 @@ else
 	says "the refusal says nothing was written" "Nothing was written." "$text"
 	if [ "$(vol_sum "$HOME_VOL_WG" wg0.conf)" = "$(printf '' | sha256)" ]; then pass "after the refusal home has no wg0.conf"; else fail "after the refusal home has no wg0.conf"; fi
 
-	# The right passphrase.
+	# The right passphrase. Home's WireGuard picks up the restored files by
+	# itself, so the edge's last handshake is taken before.
+	hs_before=$(edge_handshake)
 	rc=$(restore_post "$BK" "$BK_PASS" "$RUN/restore.html")
 	text=$(page_text "$RUN/restore.html")
 	if [ "$rc" = 200 ] && grep -qF "are back" <<<"$text"; then pass "the backup restores through the wizard ($rc)"; else fail "the backup restores through the wizard ($rc)"; echo "$text" | cut -c1-300; fi
-	says "the restore ends with docker compose restart wireguard" "docker compose restart wireguard" "$text"
+	refuse "the restore asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$text"
 	if [ "$(vol_sum "$HOME_VOL_WG" wg0.conf)" = "$wg_before" ]; then pass "home's wg0.conf is the one from before, byte for byte"; else fail "home's wg0.conf is the one from before, byte for byte"; fi
 	if vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q new.e2e.test; then pass "caddy.json is written again with both apps"; else fail "caddy.json is written again with both apps"; fi
 	if [ "$(ui_code /)" = 200 ] && ui_wait 10 /hostnames 'new\.e2e\.test'; then pass "the UI opens on the restored settings"; else fail "the UI opens on the restored settings"; fi
 
-	# The tunnel comes back with the restored keys after restarting home's WireGuard.
-	hs_before=$(edge_handshake)
-	if home restart wireguard >/dev/null 2>&1; then pass "docker compose restart wireguard"; else fail "docker compose restart wireguard"; fi
+	# The tunnel comes back with the restored keys by itself: a container restart (about 8 s), then a handshake.
 	hs_new=0
 	for _ in $(seq 1 45); do
 		hs=$(edge_handshake)

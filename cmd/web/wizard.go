@@ -6,9 +6,9 @@
 // one save allowed to start from no file), then runs project.Setup as an
 // operation: both key pairs, the VPS address resolved into home's Endpoint,
 // home's files written into the volumes and the edge files kept
-// (edge-applied.json). Home's WireGuard idles until it finds wg0.conf at
-// start, so Generate ends with `docker compose restart wireguard`, and says
-// why. The draft's values are checked step by step with checkDoc, so the
+// (edge-applied.json). Home's WireGuard watches for wg0.conf and brings the
+// tunnel up from it by itself, so Generate leaves the user nothing to run at
+// home. The draft's values are checked step by step with checkDoc, so the
 // messages are config.ParseSettings's, shown by field.
 //
 // Once a config exists the wizard refuses to run (a redirect to /), except to
@@ -793,19 +793,11 @@ func (s *server) generateSpec() opSpec {
 				s.control.Kick(monitor.SourceProbe)
 			}
 			topics.Notify(monitorChanges)
-			return opResult{Text: "Both key pairs are made, home’s files are written, and the edge files are ready to install.",
-				Next: []string{restartWireGuard}, NextWhy: whyRestartFirst, Link: "/setup?step=install"}, nil
+			return opResult{Text: "Both key pairs are made, home’s files are written, and the edge files are ready to install. Home’s WireGuard and Caddy pick up their files by themselves within a few seconds.",
+				Link: "/setup?step=install"}, nil
 		},
 	}
 }
-
-// restartWireGuard is the command that makes home's WireGuard read its
-// wg0.conf (render.ActionHomeRestartWireGuard).
-const restartWireGuard = "docker compose restart wireguard"
-
-// whyRestartFirst says why the first install ends with restartWireGuard
-// (plan C decision 6).
-const whyRestartFirst = "Home’s WireGuard started before Hearthgate wrote its wg0.conf, and it doesn’t notice the file until it restarts. Caddy loads its own file by itself."
 
 // monitorChanges is every store change at once, for a region that should
 // render again after the project changed on disk.

@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/xrvo/hearthgate/internal/config"
-	"github.com/xrvo/hearthgate/internal/render"
 )
 
 // repoRoot walks up from the package directory to the directory with go.mod.
@@ -147,7 +146,6 @@ func TestReadmeMatchesUI(t *testing.T) {
 	}
 	want := map[string]string{
 		"reset-password": m[1],
-		"restart":        render.ActionHomeRestartWireGuard.Commands()[0],
 	}
 	for what, s := range want {
 		if !strings.Contains(readme, s) {

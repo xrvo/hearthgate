@@ -261,17 +261,17 @@ type reviewData struct {
 	Err        string
 	Edits      []PendingEdit
 	Home, Edge []fileChange
-	// HomeNext and EdgeNext are what the changes need run at home and on
-	// the VPS (in EdgeDir); Tunnel warns that one of them restarts a
-	// WireGuard container, which drops the tunnel for a few seconds.
-	HomeNext, EdgeNext []string
-	EdgeDir            string
-	Tunnel             bool
-	SSH                bool
-	Busy               bool // an operation runs: Apply waits
-	Moved              bool // Apply refused: the changes moved since the page was shown
-	Hash               string
-	CSRF               string
+	// EdgeNext is what the changes need run on the VPS (in EdgeDir); home's
+	// files apply by themselves. Tunnel warns that one of them can restart
+	// a WireGuard container, which drops the tunnel for a few seconds.
+	EdgeNext []string
+	EdgeDir  string
+	Tunnel   bool
+	SSH      bool
+	Busy     bool // an operation runs: Apply waits
+	Moved    bool // Apply refused: the changes moved since the page was shown
+	Hash     string
+	CSRF     string
 }
 
 // Nothing reports that there is nothing for Apply to write.
@@ -289,6 +289,9 @@ type diffLine struct{ Class, Text string }
 // need says what a changed file takes effect with.
 func need(c project.Change) string {
 	cmds := c.Commands()
+	if c.Action == render.ActionHomeWireGuard {
+		return "Home’s WireGuard picks it up by itself"
+	}
 	if len(cmds) == 0 {
 		return "Caddy loads it by itself"
 	}
@@ -304,8 +307,8 @@ func (s *server) reviewPage(w http.ResponseWriter, r *http.Request) {
 		d.Edits, d.SSH, d.Hash = pd.edits, pd.cfg.Edge.SSH != nil, pd.hash
 		d.EdgeDir = edgeDirShown(pd.cfg.SSHDir())
 		home, edge := pd.home(), pd.edge()
-		d.HomeNext, d.EdgeNext = commands(home), commands(edge)
-		d.Tunnel = needs(home, render.ActionHomeRestartWireGuard) || needs(edge, render.ActionEdgeRestartWireGuard) ||
+		d.EdgeNext = commands(edge)
+		d.Tunnel = needs(home, render.ActionHomeWireGuard) || needs(edge, render.ActionEdgeRestartWireGuard) ||
 			needs(edge, render.ActionEdgeUp)
 		for _, c := range pd.changes {
 			fc := fileChange{Need: need(c)}
@@ -457,8 +460,9 @@ const (
 	stepEdge = "edge" // the edge part: sent, or handed to the user
 )
 
-// whyRestartHome says why Apply can't finish a wg0.conf change by itself.
-const whyRestartHome = "Home’s WireGuard reads wg0.conf only when it starts, and Hearthgate can’t restart it: the tunnel drops for a few seconds."
+// homeWireGuardText is Apply's result when home's WireGuard has new files
+// to pick up, which it does by itself after Apply ends.
+const homeWireGuardText = "Home has its new files. Home’s WireGuard picks them up by itself within a few seconds, which can drop the tunnel briefly."
 
 // applySpec is Apply for pd: write the home files, keep the edge files,
 // give the edge part to sendEdge or to the user, and run the checks when
@@ -466,7 +470,7 @@ const whyRestartHome = "Home’s WireGuard reads wg0.conf only when it starts, a
 func (o *opsState) applySpec(pd *pending) opSpec {
 	cfg := pd.cfg
 	home, edge := pd.home(), pd.edge()
-	restartHome := needs(home, render.ActionHomeRestartWireGuard)
+	homeWG := needs(home, render.ActionHomeWireGuard)
 	caddy := needs(home, render.ActionNone)
 	send := o.apply.sendEdge
 	if send == nil && cfg.Edge.SSH != nil { // CH2
@@ -484,9 +488,9 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 		}
 		steps = append(steps, opStep{Key: stepEdge, Title: title})
 	}
-	// With edge files to copy or a restart to run, the checks would only
-	// test the old state: the result says what to run instead.
-	checks := !restartHome && (len(edge) == 0 || send != nil)
+	// With edge files to copy, or home's WireGuard still to pick up its
+	// files, the checks would only test the old state.
+	checks := !homeWG && (len(edge) == 0 || send != nil)
 	if checks {
 		steps = append(steps, opStep{Key: "dns", Title: "DNS"}, opStep{Key: "endpoints", Title: "Public endpoints"})
 	}
@@ -520,9 +524,6 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			o.record(monitor.Event{At: written, Kind: monitor.EventApplied, Message: "Applied " + what})
 			o.notify(view.TopicPending)
 
-			if restartHome {
-				res.Next, res.NextWhy = commands(home), whyRestartHome
-			}
 			if caddy {
 				p.Emit(project.Event{Kind: project.EventStep, Step: stepHome, Title: "Caddy loads its new file"})
 				o.apply.waitHome(ctx, o, written, p)
@@ -550,8 +551,8 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					res.Text = "Fix the first failure and check again: later failures often follow from it."
 				}
 			}
-			if res.Text == "" && restartHome {
-				res.Text = "Home has its new files."
+			if res.Text == "" && homeWG {
+				res.Text = homeWireGuardText
 			}
 			return res, nil
 		},
