@@ -40,6 +40,17 @@ func certsHarness(t *testing.T) (*configHarness, func() []string) {
 		waitHome:      func(context.Context, *opsState, time.Time, project.Progress) {},
 		checks:        record("checks"),
 		checksAfterCA: record("waiting"),
+		// UX16: caddy.json is held while Caddy drops the old certificates.
+		dropCerts: func(_ context.Context, cfg *config.Settings, _ project.Progress) {
+			data, err := project.Volumes{Data: c.s.dir, Out: c.s.out}.ReadHome(render.HomeCaddyJSON)
+			held := "held"
+			if err != nil || !strings.Contains(string(data), `"disable_certificates": true`) {
+				held = "not held"
+			}
+			mu.Lock()
+			calls = append(calls, "drop "+cfg.TLS.CA+" "+held)
+			mu.Unlock()
+		},
 	}
 	return c, func() []string {
 		c.s.ops.wg.Wait()
@@ -95,14 +106,14 @@ func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
 
 	// Practice: saved, applied at once, and the checks wait for the new certificates.
 	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt-staging"), "/settings?msg=switching")
-	if got := calls(); !slices.Equal(got, []string{"waiting letsencrypt-staging"}) {
+	if got := calls(); !slices.Equal(got, []string{"drop letsencrypt-staging held", "waiting letsencrypt-staging"}) {
 		t.Errorf("checks = %q", got)
 	}
 	if cfg := c.cfg(); cfg.TLS.CA != config.CALetsEncryptStaging {
 		t.Errorf("tls.ca = %q", cfg.TLS.CA)
 	}
 	caddy, err := project.Volumes{Data: c.s.dir, Out: c.s.out}.ReadHome(render.HomeCaddyJSON)
-	if err != nil || !strings.Contains(string(caddy), render.LetsEncryptStagingDir) {
+	if err != nil || !strings.Contains(string(caddy), render.LetsEncryptStagingDir) || strings.Contains(string(caddy), "disable_certificates") {
 		t.Errorf("caddy.json (%v):\n%s", err, caddy)
 	}
 	if edits := (configPending{c.s}).Edits(); len(edits) != 0 {
@@ -110,6 +121,8 @@ func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
 	}
 	if run := c.s.ops.cur; run == nil || run.Kind != "apply" || !run.OK {
 		t.Errorf("run = %+v", run)
+	} else if len(run.Steps) < 2 || run.Steps[0].Key != stepDrop || run.Steps[0].Title != dropText || run.Steps[1].Key != project.StepWrite {
+		t.Errorf("steps = %+v", run.Steps) // UX16: Caddy drops the old certificate before the write
 	}
 	wantContains(t, "after", c.body("/settings?msg=switching"), "Switching the certificates", "<strong>Let’s Encrypt (practice)</strong>")
 
@@ -121,7 +134,7 @@ func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
 
 	// Back to Let's Encrypt: waits again.
 	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt"), "/settings?msg=switching")
-	if got := calls(); !slices.Equal(got, []string{"waiting letsencrypt-staging", "waiting letsencrypt"}) {
+	if got := calls(); !slices.Equal(got[2:], []string{"drop letsencrypt held", "waiting letsencrypt"}) {
 		t.Errorf("checks = %q", got)
 	}
 
@@ -130,6 +143,42 @@ func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
 	pd, err := c.s.ops.compute()
 	if err != nil || len(pd.changes) == 0 || c.s.ops.caChanges(pd) {
 		t.Fatalf("after the email: %v, %d changes", err, len(pd.changes))
+	}
+}
+
+// UX16: when the final write fails after the hold, caddy.json is put back
+// as it was, so Caddy doesn't stay without certificates.
+func TestSettingsCertificatesSwitchPutsCaddyBackOnFailure(t *testing.T) {
+	c, _ := certsHarness(t)
+	vol := project.Volumes{Data: c.s.dir, Out: c.s.out}
+	before, err := vol.ReadHome(render.HomeCaddyJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := false
+	c.s.ops.apply.dropCerts = func(context.Context, *config.Settings, project.Progress) {
+		data, _ := vol.ReadHome(render.HomeCaddyJSON)
+		held = strings.Contains(string(data), `"disable_certificates": true`)
+		// The keys change under Apply: ApplyPlan refuses to write.
+		p := c.s.ops.project()
+		st, err := p.LoadState()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		st.Version++
+		if err := p.SaveState(st); err != nil {
+			t.Error(err)
+		}
+	}
+	c.send("/settings/certificates", "ca", "letsencrypt-staging")
+	c.s.ops.wg.Wait()
+	after, _ := vol.ReadHome(render.HomeCaddyJSON)
+	if !held || string(after) != string(before) {
+		t.Errorf("held %v; caddy.json after the failure:\n%s", held, after)
+	}
+	if run := c.s.ops.cur; run == nil || run.OK {
+		t.Errorf("run = %+v", run)
 	}
 }
 
