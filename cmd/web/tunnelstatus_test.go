@@ -58,9 +58,6 @@ func TestTunnelMessages(t *testing.T) {
 		{name: "old hash, no SSH",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelOldFiles)},
 			title: "The edge runs older files.", text: "Copy the current ones", link: "/edge"},
-		{name: "current hash",
-			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelUp)},
-			title: "The tunnel is up."},
 		{name: "45899 refused",
 			in:    tunnelInput{Have: true, Gateway: g(monitor.TunnelNoInterface)},
 			title: "Home WireGuard has no tunnel interface.", text: "Its log on the Docker host says why",
@@ -79,6 +76,9 @@ func TestTunnelMessages(t *testing.T) {
 				t.Errorf("commands %q", m.Commands)
 			}
 		})
+	}
+	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelUp)}); len(msgs) != 0 {
+		t.Errorf("a healthy tunnel says %+v", msgs)
 	}
 	if msgs := tunnelMessages(tunnelInput{Gateway: g(monitor.TunnelDown)}); len(msgs) != 0 {
 		t.Errorf("a stale probe says %+v", msgs)
