@@ -369,6 +369,10 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if backupOut != "" {
 		p.Out = backupOut
 	}
+	// UX14: a restore ends the wizard, so its caddy.json holds no certificate back.
+	if err := p.DropCaddyHold(); err != nil {
+		return nil, fmt.Errorf("%w. Nothing was written", err)
+	}
 	plan, err := p.Prepare(ctx, rs.parsed, rs.State)
 	if err != nil {
 		return nil, fmt.Errorf("%w. Nothing was written", err)

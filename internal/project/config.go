@@ -20,6 +20,14 @@ type Project struct {
 	// nil means net.DefaultResolver.
 	Out     string
 	Resolve Lookup
+	// WizardOpen reports whether the wizard's run that generated the
+	// project is still open, the only time caddy.json may hold certificates
+	// back (UX14, caddyhold.go); nil reads WizardRunFile in Dir.
+	WizardOpen func() bool
+	// LogsDir is where the caddy-logs volume is mounted; empty means
+	// CaddyLogsDir. caddy.json logs Caddy's TLS lines only when it is a
+	// directory (UX14).
+	LogsDir string
 }
 
 var reImage = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}$`)

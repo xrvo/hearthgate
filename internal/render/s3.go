@@ -86,6 +86,18 @@ type Input struct {
 	// EdgeIP:Settings.Edge.WireGuardPort. It must pass config.ValidEndpointIP.
 	EdgeIP netip.Addr
 	Images Images
+	// UX14, caddy.json only. CaddyHold holds certificates back (srv0's
+	// automatic_https.disable_certificates) while the wizard waits for the
+	// path to exist. CaddyKick, when set, is the TLS policy's "@id",
+	// render.CaddyKickPrefix and up to 12 digits: changing it makes Caddy
+	// reload and retry at once.
+	CaddyHold bool
+	CaddyKick string
+	// CaddyTLSLog adds the logging block that writes Caddy's tls loggers to
+	// CaddyTLSLogFile. Only with the caddy-logs volume mounted: without
+	// /logs in Caddy's read-only container the block fails and Caddy
+	// refuses the whole caddy.json, keeping the old one.
+	CaddyTLSLog bool
 }
 
 // CB3: RenderHomeTunnel (HomeWireGuardConf and HomeRules) is in s3_home.go.

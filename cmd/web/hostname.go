@@ -64,6 +64,7 @@ type hostData struct {
 	CSRF   string
 	Method hostMethod
 	Remove hostRemove
+	Retry  hostRetry // UX14: "Try again now" for a failing certificate
 	Msg    string
 }
 
@@ -119,7 +120,9 @@ type hostRemove struct {
 }
 
 var hostMessages = map[string]string{
-	"method": "The way this hostname is checked was changed.",
+	"method":        "The way this hostname is checked was changed.",
+	"retry":         "Caddy is asking for the certificate again; the answer usually comes within seconds.",
+	"retry-pending": "Saved for later: caddy.json has changes waiting for Apply, and Caddy asks again when Apply writes them.",
 }
 
 func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +139,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Method = hostMethod{HandshakeOnly: slices.Contains(s.monitorSettings().HandshakeOnly, name), Can: s.control != nil}
 	d.Remove = s.hostRemove()
+	d.Retry = s.hostRetry(cfg, d.Status.Name)
 	s.render(w, r, http.StatusOK, hostPage, page{
 		Title: name, Nav: "hostnames", Data: d,
 		Live: s.liveOn(hostViewName, map[string]string{"name": name, "range": rg.Key}),
@@ -218,6 +222,13 @@ func (s *server) hostStatus(name string, cfg *config.Settings) hostStatusData {
 	p, ok := s.reader().LatestProbe(d.Name)
 	handshake := slices.Contains(set.HandshakeOnly, d.Name) || (ok && p.HandshakeOnly)
 	d.Hops = hopRows(cfg, p, ok, set.Stale(monitor.SourceProbe, p.At, now), handshake)
+	// UX14: where the certificate fails, Caddy's own reason first.
+	if row := &d.Hops[3]; row.State == monitor.MapBad || row.State == monitor.MapWarn {
+		if text, raw, ok := s.certCause(cfg, d.Name); ok {
+			row.Hints = append([]string{text}, row.Hints...)
+			row.More = strings.TrimSpace(raw + " " + row.More)
+		}
+	}
 	how := "then one HEAD / request"
 	if handshake {
 		how = "and nothing more (a TLS-only probe)"

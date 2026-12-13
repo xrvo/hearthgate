@@ -362,6 +362,10 @@ func TestWatchItems(t *testing.T) {
 	served.Up, served.CertExpiry = true, now.Add(60*24*time.Hour)
 	noTunnel := answering
 	noTunnel.Finding = &project.Finding{Hop: project.HopTunnel, Status: project.StatusFail, Message: "tunnel down"}
+	refused := project.CertLog{ErrAt: now.Add(-30 * time.Second), ErrStatus: 400, ErrType: "connection",
+		ErrDetail: "read: connection reset by peer", RetryAt: now.Add(90 * time.Second)}
+	limited := project.CertLog{ErrAt: now.Add(-30 * time.Second), ErrStatus: 429, ErrType: "rateLimited",
+		ErrDetail: "too many failed authorizations (5)", LimitedUntil: now.Add(150 * time.Minute)}
 
 	states := func(items []wizItem) string {
 		var s []string
@@ -390,7 +394,21 @@ func TestWatchItems(t *testing.T) {
 			GW: monitor.GatewaySample{At: now, Status: monitor.TunnelNoInterface}, EdgeSince: now.Add(-20 * time.Second)},
 			"edge=ok tunnel=run cert=wait", nil},
 		{"tunnel up", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, EdgeSince: now.Add(-time.Minute), TunnelSince: now.Add(-10 * time.Second)},
-			"edge=ok tunnel=ok cert=run", map[string]string{"tunnel": "the edge answered through the tunnel 4 s ago", "cert": "the first visit: Caddy is getting one"}},
+			"edge=ok tunnel=ok cert=run", map[string]string{"tunnel": "the edge answered through the tunnel 4 s ago", "cert": "Asking Let’s Encrypt for " + wizHost + "’s certificate"}},
+		// UX14: the hold, and Caddy's own reason from its TLS log.
+		{"tunnel up, still held", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-time.Second), Held: true},
+			"edge=ok tunnel=ok cert=run", map[string]string{"cert": "Caddy asks for it once the edge answers and the tunnel is up"}},
+		{"self-signed, asking", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-time.Second),
+			Cfg: &config.Settings{Edge: config.EdgeSettings{Address: wizAddr}, TLS: config.TLSSettings{CA: config.CAInternal}}},
+			"edge=ok tunnel=ok cert=run", map[string]string{"cert": "Caddy is making " + wizHost + "’s certificate"}},
+		{"Caddy's reason", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-time.Minute), Cert: refused},
+			"edge=ok tunnel=ok cert=run", map[string]string{"cert": "Let's Encrypt couldn't reach " + wizHost + " through the edge (connection reset). Caddy will try again at 12:01 UTC."}},
+		{"a reason from before the tunnel", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-5 * time.Second), Cert: refused},
+			"edge=ok tunnel=ok cert=run", map[string]string{"cert": "Asking Let’s Encrypt for " + wizHost + "’s certificate"}},
+		{"rate limited", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-time.Minute), Cert: limited},
+			"edge=ok tunnel=ok cert=fail", map[string]string{"cert": "Let's Encrypt is refusing new tries for " + wizHost + " until 14:30 UTC (too many failed attempts)."}},
+		{"Caddy's reason, for long", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-5 * time.Minute), Cert: refused},
+			"edge=ok tunnel=ok cert=fail", map[string]string{"cert": "Let's Encrypt couldn't reach " + wizHost + " through the edge (connection reset). Caddy will try again at 12:01 UTC."}},
 		{"all done", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up}, "edge=ok tunnel=ok cert=ok",
 			map[string]string{"cert": "issued by Let’s Encrypt, expires in 60 days"}},
 		{"all done, self-signed", watchInput{HasPro: true, Probe: served, HasGW: true, GW: up, Cfg: &config.Settings{Edge: config.EdgeSettings{Address: wizAddr}, TLS: config.TLSSettings{CA: config.CAInternal}}},
@@ -426,6 +444,9 @@ func TestWatchItems(t *testing.T) {
 				if want, ok := c.sub[it.ID]; ok && it.Sub != want {
 					t.Errorf("%s: %q, want %q", it.ID, it.Sub, want)
 				}
+			}
+			if cert := items[2]; (cert.More != "") != (c.in.Cert.Failing() && c.sub["cert"] != "" && strings.Contains(c.sub["cert"], "Let's Encrypt")) {
+				t.Errorf("cert More %q", cert.More)
 			}
 		})
 	}

@@ -107,6 +107,13 @@ var hearthgateVolumes = map[string]string{
 	"./nginx":     "/etc/nginx",
 }
 
+// UX14: the one volume another container writes for Hearthgate to read:
+// Caddy's TLS log, read-write in Caddy only, read only in Hearthgate.
+var caddyLogMounts = map[string]string{
+	"caddy":      "caddy-logs:/logs",
+	"hearthgate": "caddy-logs:/caddy-logs:ro",
+}
+
 var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9./-]*:[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // composeProblems lists every way text breaks the rules both compose files
@@ -177,6 +184,9 @@ func composeProblems(text string) []string {
 			if src == "." || strings.HasPrefix(src, "/") || strings.HasPrefix(src, "~") || strings.HasPrefix(src, "../") {
 				bad("%s: binds %s from the host", name, src)
 			}
+			if src == "caddy-logs" && caddyLogMounts[name] != v {
+				bad("%s: mounts caddy-logs as %q; only %v", name, v, caddyLogMounts)
+			}
 			want, ours := hearthgateVolumes[src]
 			if !ours || name == "hearthgate" {
 				continue
@@ -210,6 +220,8 @@ func TestComposeRulesCatchBreaks(t *testing.T) {
 		{"no no-new-privileges", "    security_opt: [no-new-privileges:true]    # hardening: setuid programs can't raise privileges\n    read_only: true                           # hardening: the image's files can't be changed\n    tmpfs: [\"/run:exec\"", "    read_only: true                           # hardening: the image's files can't be changed\n    tmpfs: [\"/run:exec\"", "wireguard: security_opt"},
 		{"writable consumer", "caddy:/etc/hearthgate:ro", "caddy:/etc/hearthgate", "caddy: mounts Hearthgate's caddy writable"},
 		{"path the image has", "caddy:/etc/hearthgate:ro", "caddy:/etc/caddy:ro", "only \"/etc/hearthgate\""},
+		{"writable caddy log in hearthgate", "caddy-logs:/caddy-logs:ro", "caddy-logs:/caddy-logs", "hearthgate: mounts caddy-logs"},
+		{"caddy log elsewhere", "      - wireguard:/config/wg_confs:ro", "      - wireguard:/config/wg_confs:ro\n      - caddy-logs:/logs:ro", "wireguard: mounts caddy-logs"},
 		{"unpinned image", "image: caddy:2.11-alpine", "image: caddy", "caddy: image"},
 		{"latest", "image: caddy:2.11-alpine", "image: caddy:latest", "caddy: image"},
 		{"anchor", "  caddy:\n    image: caddy:2.11-alpine", "  caddy:\n    image: &c caddy:2.11-alpine", "YAML anchor"},
@@ -248,7 +260,7 @@ func TestComposeServicesAndLeftovers(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: services %v, want %v", name, got, tc.want)
 		}
-		for _, gone := range []string{"gateway-init", "gateway-watch", "configs:", "/work", "SSH_AUTH_SOCK", "caddy-logs",
+		for _, gone := range []string{"gateway-init", "gateway-watch", "configs:", "/work", "SSH_AUTH_SOCK",
 			"PUID", "PGID", ".env", "\nx-", "profiles:", "entrypoint:", "  stream:", "  ctl:", "  gateway:", "CHOWN, SETUID, SETGID]          # needed: run workers"} {
 			if name == "edge compose" && strings.HasPrefix(gone, "CHOWN") {
 				continue // edge nginx is the one service that keeps these
@@ -279,8 +291,14 @@ func TestHearthgateService(t *testing.T) {
 	if c.Services["caddy"].DependsOn["hearthgate"].Condition != "service_healthy" {
 		t.Error("caddy must wait for hearthgate to be healthy: the first caddy.json is written then")
 	}
-	if !slices.Equal(hg.Volumes, []string{"hearthgate:/data", "wireguard:/out/wireguard", "caddy:/out/caddy"}) {
+	if !slices.Equal(hg.Volumes, []string{"hearthgate:/data", "wireguard:/out/wireguard", "caddy:/out/caddy", "caddy-logs:/caddy-logs:ro"}) {
 		t.Errorf("hearthgate volumes %v", hg.Volumes)
+	}
+	if !slices.Contains(c.Services["caddy"].Volumes, caddyLogMounts["caddy"]) {
+		t.Errorf("caddy volumes %v lack %s", c.Services["caddy"].Volumes, caddyLogMounts["caddy"])
+	}
+	if _, ok := c.Volumes["caddy-logs"]; !ok {
+		t.Error("volume caddy-logs is not declared")
 	}
 	for v := range hearthgateVolumes {
 		if _, ok := c.Volumes[v]; !strings.HasPrefix(v, "./") && !ok {

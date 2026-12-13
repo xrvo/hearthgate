@@ -62,7 +62,7 @@ func init() {
 
 // fileWizardRun, in Hearthgate's data volume, marks the run that generated
 // this project: the wizard may finish its install step while it exists.
-const fileWizardRun = "wizard-run"
+const fileWizardRun = project.WizardRunFile // UX14: project reads it for the certificate hold
 
 // setupNeeded reports whether Hearthgate's data directory has no
 // hearthgate.yml yet, so the dashboard offers a link to the wizard. A config
@@ -819,6 +819,10 @@ const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.Cha
 // it before anything is saved.
 func (s *server) generateProject(ctx context.Context, cfg *config.Settings, progress project.Progress) error {
 	p := s.ops.project()
+	// UX14: caddy.json asks for no certificate until Go live sees the path.
+	if err := p.HoldCaddy(); err != nil {
+		return err
+	}
 	plan, err := p.Setup(ctx, cfg, progress)
 	if errors.Is(err, project.ErrInitialized) {
 		// Generate again after a failed run: the keys stay.
@@ -942,6 +946,7 @@ func (s *server) setupFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wizard().settle()
+	s.releaseCaddyHold("the setup was finished") // UX14
 	if err := s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Printf("setup: %v", err)
 	}

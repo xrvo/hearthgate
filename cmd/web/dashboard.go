@@ -196,9 +196,9 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 	case m.Stalled:
 		d.State, d.Title, d.Sub = monitor.MapWarn, "No recent samples", "The numbers on this page are old. The monitor may have stopped."
 	case m.Broken != nil:
-		d.State, d.Title, d.Sub = monitor.MapBad, m.Broken.Where+" isn’t working", m.Broken.Message
+		d.State, d.Title, d.Sub = monitor.MapBad, m.Broken.Where+" isn’t working", m.Broken.Message+s.noticeCause(cfg, m.Broken)
 	case m.Warning != nil:
-		d.State, d.Title, d.Sub = monitor.MapWarn, m.Warning.Where+" needs a look", m.Warning.Message
+		d.State, d.Title, d.Sub = monitor.MapWarn, m.Warning.Where+" needs a look", m.Warning.Message+s.noticeCause(cfg, m.Warning)
 	default:
 		d.State, d.Title = monitor.MapOK, "Everything is reachable"
 		d.Sub = plural(published, "hostname") + " answering through " + cfg.Edge.Address
@@ -210,6 +210,19 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 	// themselves, so a changed file waits on them.
 	d.StaleFiles = s.staleEdgeCount(cfg)
 	return d
+}
+
+// noticeCause is Caddy's reason, after a space, when the notice is a
+// hostname's certificate (or its gateway answer) and Caddy's TLS log has one
+// (UX14).
+func (s *server) noticeCause(cfg *config.Settings, n *monitor.MapNotice) string {
+	if n.Hostname == "" || (n.Hop != project.HopCertificate && n.Hop != project.HopGateway) {
+		return ""
+	}
+	if text, _, ok := s.certCause(cfg, n.Hostname); ok {
+		return " " + text
+	}
+	return ""
 }
 
 func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {

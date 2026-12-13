@@ -119,7 +119,8 @@ func (p *Project) Prepare(ctx context.Context, s *config.Settings, st *state.Sta
 	if err != nil {
 		return nil, err
 	}
-	files, err := render.RenderAll(render.Input{Settings: s, State: st, EdgeIP: edge.IP, Images: images})
+	// UX14: caddy.json with the hold and the kick in place (caddyhold.go).
+	files, err := render.RenderAll(p.caddyMarks().input(render.Input{Settings: s, State: st, EdgeIP: edge.IP, Images: images}))
 	if err != nil {
 		return nil, err
 	}
