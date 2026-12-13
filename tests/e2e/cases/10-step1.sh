@@ -89,9 +89,12 @@ case $redirect in
 esac
 
 # Leave the wizard and mark the edge updated, as the user would.
-# The install step may already have closed by itself once the edge answered.
+# The install step may close by itself once the edge answers, before this
+# looks or between its page read and its post (then the post has no token):
+# either way, it counts as closed once the install page is gone.
 rc=closed
 [ "$(ui_code "/setup/install?how=manual")" = 200 ] && rc=$(ui_post "/setup/install?how=manual" /setup/finish)
+[ "$rc" != 303 ] && [ "$(ui_code "/setup/install?how=manual")" != 200 ] && rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 edge_hash=$(ui_field /edge hash)
 rc=$(ui_post /edge /edge/copied --data-urlencode "hash=$edge_hash")
