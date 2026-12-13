@@ -186,20 +186,21 @@ func wizCAViews(ca, recommended string) []wizCAView {
 		return "recommended"
 	}
 	defs := []wizCAView{
-		{Value: config.CALetsEncrypt, Label: "Let’s Encrypt",
+		{Value: config.CALetsEncrypt,
 			Summary:  "Trusted by every browser and app, and renewed automatically.",
 			Needs:    "each hostname’s DNS pointing straight at the VPS. Caddy proves control through the tunnel on port 443.",
 			Tradeoff: "every hostname you publish is listed in public Certificate Transparency logs. Five failed attempts in an hour, such as while DNS is wrong, lock that hostname out for the rest of the hour."},
-		{Value: config.CALetsEncryptStaging, Label: "Let’s Encrypt staging",
+		{Value: config.CALetsEncryptStaging,
 			Summary:  "A rehearsal: the same checks as Let’s Encrypt, with much looser rate limits.",
 			Needs:    "the same DNS as Let’s Encrypt.",
 			Tradeoff: "browsers and apps don’t trust these certificates. Switch to Let’s Encrypt once issuance works."},
-		{Value: config.CAInternal, Label: "Self-signed",
+		{Value: config.CAInternal,
 			Summary:  "Made at home by Caddy’s own certificate authority. Works straight away.",
 			Needs:    "nothing: no DNS, no challenge, and nothing about your hostnames is made public.",
 			Tradeoff: "every browser warns until you install Caddy’s root certificate on each device, and many phone apps refuse the connection."},
 	}
 	for i := range defs {
+		defs[i].Label = caLabel(defs[i].Value) // UX13: the names Settings uses
 		defs[i].On = defs[i].Value == ca
 		defs[i].Badge = badge(defs[i].Value)
 	}

@@ -248,7 +248,7 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 
 	wantRedirect(t, c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"internal"}, "email": {"me@example.net"}}), "/settings?msg=saved")
 	doc := c.readConfig()
-	if !strings.HasPrefix(doc, configHeader) || !strings.Contains(doc, "tls:\n  ca: internal\n  email: me@example.net\n") {
+	if !strings.HasPrefix(doc, configHeader) || !strings.Contains(doc, "tls:\n  email: me@example.net\n") || strings.Contains(doc, "internal") { // UX13: the CA changes only from /settings/certificates
 		t.Errorf("saved:\n%s", doc)
 	}
 	after, err := os.Stat(c.path())
@@ -260,7 +260,7 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	if os.SameFile(before, after) || after.Mode().Perm() != project.DataFileMode {
 		t.Errorf("not replaced atomically at %v: %v %v", project.DataFileMode, before.Mode(), after.Mode())
 	}
-	if body := c.page(); strings.Contains(body, "changed outside") || !strings.Contains(body, "Change the certificate settings") {
+	if body := c.page(); strings.Contains(body, "changed outside") || !strings.Contains(body, "Change the certificate contact email") {
 		t.Errorf("after the save:\n%s", body)
 	}
 

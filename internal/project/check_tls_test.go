@@ -94,14 +94,30 @@ func TestTLSFailure(t *testing.T) {
 		{"dial refused", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, HopEdge,
 			[]string{"cannot connect to the edge at 198.51.100.7:443: connection refused", "from the Edge page", "open 443/tcp", "edge.address (198.51.100.7)"}},
 		{"no TLS answer", io.EOF, HopGateway,
-			[]string{"accepted the connection, but no TLS answer came back from home", "docker compose up -d", "DNS for " + host + " must point at 198.51.100.7", "docker compose logs caddy"}},
+			[]string{"accepted the connection, but no TLS answer came back from home (the connection was closed)", "docker compose up -d", "DNS for " + host + " must point at 198.51.100.7", "docker compose logs caddy", "the exact error: EOF"}},
+		{"refused by home", tls.AlertError(80), HopGateway,
+			[]string{host + ": home refused the secure connection through 198.51.100.7:443; it may have no certificate for it yet", "the exact error: tls: internal error"}},
 		{"untrusted", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, HopCertificate,
-			[]string{"is not valid", "letsencrypt-staging or internal", "docker compose logs caddy"}},
-		{"expired", x509.CertificateInvalidError{Reason: x509.Expired}, HopCertificate, []string{"is not valid"}},
-		{"wrong host", x509.HostnameError{Certificate: &x509.Certificate{}, Host: host}, HopCertificate, []string{"is not valid"}},
+			[]string{host + ": the certificate comes from an authority browsers don't trust\n", "Let's Encrypt (practice) or self-signed", "docker compose logs caddy",
+				"the exact error: tls: failed to verify certificate: x509: certificate signed by unknown authority"}},
+		{"untrusted, issuer named", &tls.CertificateVerificationError{UnverifiedCertificates: []*x509.Certificate{issuedBy(t, "Caddy Local Authority - ECC Intermediate")}, Err: x509.UnknownAuthorityError{}}, HopCertificate,
+			[]string{`browsers don't trust ("Caddy Local Authority - ECC Intermediate")`}},
+		{"practice certificate", &tls.CertificateVerificationError{UnverifiedCertificates: []*x509.Certificate{issuedBy(t, "(STAGING) Pretend Pear X1")}, Err: x509.UnknownAuthorityError{}}, HopCertificate,
+			[]string{host + " still has the practice certificate; the real one hasn't arrived yet\n", "usually comes within a minute", "docker compose logs caddy", "the exact error: "}},
+		{"expired", x509.CertificateInvalidError{Reason: x509.Expired, Detail: "current time 2026-11-24T12:00:00Z is after 2026-11-24T11:00:00Z"}, HopCertificate,
+			[]string{host + ": the certificate has expired\n", "renews certificates on its own", "the exact error: x509: certificate has expired or is not yet valid: current time"}},
+		{"expired, dated", x509.CertificateInvalidError{Cert: &x509.Certificate{NotAfter: now}, Reason: x509.Expired, Detail: "current time 2026-11-25T12:00:00Z is after 2026-11-24T12:00:00Z"}, HopCertificate,
+			[]string{host + ": the certificate expired on 2026-11-24\n"}},
+		{"not yet valid", x509.CertificateInvalidError{Cert: &x509.Certificate{NotBefore: now}, Reason: x509.Expired, Detail: "current time 2026-11-23T12:00:00Z is before 2026-11-24T12:00:00Z"}, HopCertificate,
+			[]string{host + ": the certificate isn't valid until 2026-11-24\n", "clock"}},
+		{"wrong host", x509.HostnameError{Certificate: &x509.Certificate{}, Host: host}, HopCertificate,
+			[]string{host + ": the certificate is for a different name\n", "the exact error: certificate is not valid for " + host}},
 	} {
 		f := TLSFailure(cfg, host, EdgeHTTPS(cfg), c.err)
 		text := f.Message + "\n" + strings.Join(f.Hints, "\n")
+		if strings.Contains(f.Message, "x509") || strings.Contains(f.Message, "tls:") {
+			t.Errorf("%s: Go's words in the message: %s", c.name, f.Message)
+		}
 		if f.Hop != c.hop || f.Status != StatusFail || f.Hostname != host {
 			t.Errorf("%s: %+v", c.name, f)
 		}
@@ -195,7 +211,7 @@ func TestCheckTLS(t *testing.T) {
 
 	// The same gateway, checked as the production CA: the chain fails.
 	cfg.TLS.CA = config.CALetsEncrypt
-	if f := CheckTLS(ctx, cfg, host); f.Hop != HopCertificate || f.Status != StatusFail || !strings.Contains(f.Message, "is not valid") {
+	if f := CheckTLS(ctx, cfg, host); f.Hop != HopCertificate || f.Status != StatusFail || f.Message != host+`: the certificate comes from an authority browsers don't trust ("Test CA")` {
 		t.Errorf("untrusted chain: %+v", f)
 	}
 }
@@ -287,11 +303,12 @@ func TestCertificateFindingAndTLSFailureBoundPeerText(t *testing.T) {
 		if tf.Hop != HopCertificate || tf.Status != StatusFail {
 			t.Fatalf("TLSFailure huge SAN: %+v", tf)
 		}
-		if !strings.Contains(tf.Message, "is not valid") || !strings.Contains(tf.Message, "certificate is not valid for "+host) {
-			t.Errorf("TLSFailure message = %q", tf.Message)
+		exact := tf.Hints[len(tf.Hints)-1]
+		if tf.Message != host+": the certificate is for a different name" || exact != ExactErrorHint+"certificate is not valid for "+host {
+			t.Errorf("TLSFailure message = %q, exact = %q", tf.Message, exact)
 		}
-		if len(tf.Message) > 512 || strings.Contains(tf.Message, "san-000") {
-			t.Errorf("TLSFailure leaked SAN text (len=%d): %q", len(tf.Message), tf.Message)
+		if text := tf.Message + strings.Join(tf.Hints, ""); len(text) > 2048 || strings.Contains(text, "san-000") {
+			t.Errorf("TLSFailure leaked SAN text (len=%d): %q", len(text), text)
 		}
 	}
 
@@ -324,11 +341,13 @@ func TestCertificateFindingAndTLSFailureBoundPeerText(t *testing.T) {
 		TLSFailure(trusted, host, addr, hugeErr),
 		AppFailure(trusted, host, addr, 0, hugeErr),
 	} {
-		if len(gf.Message) > 512 {
-			t.Errorf("error message not bounded (len=%d): %q", len(gf.Message), gf.Message)
-		}
-		if strings.ContainsAny(gf.Message, "\x1b\r\n\t\x00\x7f") {
-			t.Errorf("control characters survived in error message: %q", gf.Message)
+		for _, text := range append([]string{gf.Message}, gf.Hints...) { // UX13: Go's text is a hint now
+			if len(text) > 512 {
+				t.Errorf("error text not bounded (len=%d): %q", len(text), text)
+			}
+			if strings.ContainsAny(text, "\x1b\r\n\t\x00\x7f") {
+				t.Errorf("control characters survived in error text: %q", text)
+			}
 		}
 	}
 }

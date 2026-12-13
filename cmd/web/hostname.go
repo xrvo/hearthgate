@@ -81,6 +81,16 @@ type hostHop struct {
 	State monitor.MapStatus
 	Sub   string
 	Hints []string
+	More  string // UX13: Go's own words for a TLS failure, folded under More
+}
+
+// splitExact takes TLSFailure's last hint, Go's own words for the error, out
+// of hints, for the row's More (UX13).
+func splitExact(hints []string) ([]string, string) {
+	if n := len(hints); n > 0 && strings.HasPrefix(hints[n-1], project.ExactErrorHint) {
+		return hints[:n-1], sentence(hints[n-1])
+	}
+	return hints, ""
 }
 
 type hostBodyData struct {
@@ -304,13 +314,15 @@ func hopRows(cfg *config.Settings, p monitor.ProbeSample, have, stale, handshake
 		if f != nil {
 			i, msg, hints = rowOf(f.Hop), f.Message, f.Hints
 		}
-		rows[i].State, rows[i].Sub, rows[i].Hints = monitor.MapBad, msg, hints
+		rows[i].State, rows[i].Sub = monitor.MapBad, msg
+		rows[i].Hints, rows[i].More = splitExact(hints)
 		for j := i + 1; j < len(rows); j++ {
 			rows[j].State, rows[j].Sub = monitor.MapOff, "not checked"
 		}
 	case f != nil && (f.Status == project.StatusWarn || f.Status == project.StatusFail):
 		i := rowOf(f.Hop)
-		rows[i].State, rows[i].Sub, rows[i].Hints = monitor.MapWarn, f.Message, f.Hints
+		rows[i].State, rows[i].Sub = monitor.MapWarn, f.Message
+		rows[i].Hints, rows[i].More = splitExact(f.Hints)
 	}
 	return rows
 }
@@ -367,11 +379,4 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 	return d
 }
 
-func caLabel(ca string) string {
-	for _, o := range caOptions {
-		if o.Value == ca {
-			return o.Label
-		}
-	}
-	return "Let’s Encrypt"
-}
+// UX13: caLabel is in settings.go, with the options it names.

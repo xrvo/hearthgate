@@ -65,6 +65,7 @@ the probe method posts to /hostname/method. */}}
 <span class="hl">{{.Label}}</span>
 <span class="small hsub">{{.Sub}}</span>
 {{- if .Hints}}<ul class="hints small ink2">{{range .Hints}}<li>{{template "hint-text" .}}</li>{{end}}</ul>{{end}}
+{{- template "more" .More}}{{/* UX13 */}}
 </li>
 {{- end}}
 </ol>

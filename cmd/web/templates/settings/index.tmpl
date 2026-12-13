@@ -1,8 +1,9 @@
 {{/* Settings: certificates, monitoring, backup and account. Data:
-*settingsData. Certificate changes are saved edits queued in the tray. */}}
+*settingsData. The email is a saved edit queued in the tray; the certificate
+authority changes from /settings/certificates, applied at once (UX13). */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Settings</h1>
-<p class="ink2">Certificates and your account. Changes to certificates wait in the tray until you apply them.</p></div>
+<p class="ink2">Certificates, monitoring, backup and your account.</p></div>
 {{- with .Msg}}
 <p class="notice ok" role="status">{{.}}</p>
 {{- end}}
@@ -13,22 +14,16 @@
 {{- if .File.Managed}}
 <section class="card cardp" aria-labelledby="set-certs">
 <h2 id="set-certs" class="h2">Certificates</h2>
-<form method="post" action="/settings/tls" class="fld">{{template "csrf" $}}{{template "configedit-hash" .File}}
+<div class="srow"><div class="curval"><span class="small muted">Certificates from</span><strong>{{.CA.Label}}</strong><span class="small ink2">{{.CA.Text}}</span></div><a class="btn2" href="/settings/certificates">Change…</a></div>
+<form method="post" action="/settings/tls" class="srow">{{template "csrf" $}}{{template "configedit-hash" .File}}
+<div class="fld">
 {{- template "configedit-errors" (.TLS.Errs.Except "tls.ca" "tls.email")}}
-<fieldset class="opts">
-<legend>Certificates from</legend>
-{{- range .CAs}}
-<label class="opt"><input type="radio" name="ca" value="{{.Value}}"{{if eq .Value $.Data.TLS.CA}} checked{{end}}> <strong>{{.Label}}</strong>
-<span class="ink2 small"><em>Needs:</em> {{.Needs}}</span>
-<span class="ink2 small"><em>Trade-off:</em> {{.Tradeoff}}</span></label>
-{{- end}}
-</fieldset>
-{{- template "configedit-errors" (.TLS.Errs.For "tls.ca")}}
 <label for="email">Contact email (optional)</label>
 <input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.TLS.Email}}">
 <p class="ink2 small">Rarely needed: Let's Encrypt stopped sending expiry emails in 2025, and Caddy renews by itself.</p>
 {{- template "configedit-errors" (.TLS.Errs.For "tls.email")}}
-<div class="actions"><button class="btn" type="submit">Save the certificate settings</button></div>
+</div>
+<button class="btn2" type="submit">Save the email</button>
 </form>
 </section>
 {{- else if .File.Err}}
