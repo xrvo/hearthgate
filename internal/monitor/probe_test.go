@@ -306,7 +306,7 @@ func TestProbeClassification(t *testing.T) {
 		{name: "certificate: wrong name, verified", setup: probeSetup{roots: roots},
 			port: func(t *testing.T) int { return gatewayPort(t, other, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: other.Leaf.NotAfter,
-			message: "is not valid"},
+			message: "the certificate is for a different name"}, // UX13: was Go's "is not valid"
 		{name: "certificate: expired, not verified", ca: config.CAInternal,
 			port: func(t *testing.T) int { return gatewayPort(t, expired, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: expired.Leaf.NotAfter,
@@ -314,7 +314,7 @@ func TestProbeClassification(t *testing.T) {
 		{name: "certificate: expired, verified", setup: probeSetup{roots: roots},
 			port: func(t *testing.T) int { return gatewayPort(t, expired, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: expired.Leaf.NotAfter,
-			message: "is not valid"},
+			message: "the certificate expired on 2026-11-24"}, // UX13: was Go's "is not valid"
 		{name: "certificate: untrusted chain",
 			port: func(t *testing.T) int { return gatewayPort(t, good, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: good.Leaf.NotAfter,
@@ -388,7 +388,7 @@ func TestProbeClassification(t *testing.T) {
 			if f.Hop != c.hop || f.Status != c.status || f.Hostname != probeHost || !strings.Contains(f.Message, c.message) {
 				t.Errorf("finding = %+v", *f)
 			}
-			if c.hints != nil && !reflect.DeepEqual(f.Hints, c.hints(cfg)) {
+			if c.hints != nil && !reflect.DeepEqual(withoutExact(f.Hints), withoutExact(c.hints(cfg))) {
 				t.Errorf("hints = %q, want %q", f.Hints, c.hints(cfg))
 			}
 		})
@@ -817,4 +817,16 @@ func TestProbeRefusesBlockedEndpointIPs(t *testing.T) {
 	if n := accepted.Load(); n != 0 {
 		t.Errorf("loopback listener accepted %d connections, want 0", n)
 	}
+}
+
+// withoutExact is hints without TLSFailure's last one, Go's own words for the
+// error (UX13), which a made-up error can't match.
+func withoutExact(hints []string) []string {
+	var out []string
+	for _, h := range hints {
+		if !strings.HasPrefix(h, project.ExactErrorHint) {
+			out = append(out, h)
+		}
+	}
+	return out
 }

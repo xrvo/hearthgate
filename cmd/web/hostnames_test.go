@@ -168,7 +168,7 @@ func TestHostnameEditPageAndMissing(t *testing.T) {
 
 func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 	c := p3(t)
-	wantContains(t, "/settings", c.body("/settings"), `aria-current="page">Settings`, "Let&#39;s Encrypt staging", "Needs:", "Trade-off:",
+	wantContains(t, "/settings", c.body("/settings"), `aria-current="page">Settings`, "Certificates from", "Let’s Encrypt", `href="/settings/certificates"`, "Change…",
 		`name="email"`, `href="/password"`, `href="/settings/monitoring"`, "Other sessions")
 	// The subnets are fixed (plan C decision 8): no form, and no route.
 	for _, not := range []string{`name="tunnel"`, `name="dmz"`, `name="mgmt"`, "/settings/subnets", "Subnets"} {
@@ -179,17 +179,18 @@ func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 	if w := c.send("/settings/subnets", "tunnel", "10.99.0.0/30"); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST /settings/subnets: %d", w.Code)
 	}
+	// UX13: /settings/tls saves the email only; a posted ca is ignored.
 	wantRedirect(t, c.send("/settings/tls", "ca", config.CAInternal, "email", "me@example.net"), "/settings?msg=saved")
-	if cfg := c.cfg(); cfg.TLS.CA != config.CAInternal || cfg.TLS.Email != "me@example.net" {
+	if cfg := c.cfg(); cfg.TLS.CA != config.CALetsEncrypt || cfg.TLS.Email != "me@example.net" {
 		t.Errorf("tls = %q %q", cfg.TLS.CA, cfg.TLS.Email)
 	}
-	wantContains(t, "settings after save", c.body("/settings"), `value="me@example.net"`, `value="internal" checked`)
+	wantContains(t, "settings after save", c.body("/settings"), `value="me@example.net"`)
 	w := c.send("/settings/tls", "ca", "bogus", "email", "not an email")
-	wantContains(t, "bad tls", w.Body.String(), "tls.ca", "not a valid email")
+	wantContains(t, "bad tls", w.Body.String(), "not a valid email")
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("bad tls: %d", w.Code)
 	}
-	wantContains(t, "titles", strings.Join(c.editTitles(), "|"), "Change the certificate settings")
+	wantContains(t, "titles", strings.Join(c.editTitles(), "|"), "Change the certificate contact email")
 }
 
 func TestSettingsEndsOtherSessions(t *testing.T) {

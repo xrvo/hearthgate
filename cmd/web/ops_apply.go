@@ -14,6 +14,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -380,6 +381,9 @@ type applySteps struct {
 	sendEdge func(ctx context.Context, o *opsState, pd *pending, p project.Progress) (sent bool, err error)
 	// checks runs the checks; c is nil without SSH.
 	checks func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
+	// checksAfterCA is checks right after tls.ca changed: the endpoint
+	// check waits for the new certificates (UX13). nil runs checks.
+	checksAfterCA func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
 }
 
 // Apply's waits.
@@ -397,7 +401,7 @@ var (
 )
 
 func defaultApplySteps() applySteps {
-	return applySteps{waitHome: waitHomeReload, checks: runChecks}
+	return applySteps{waitHome: waitHomeReload, checks: runChecks, checksAfterCA: runChecksAfterCA}
 }
 
 // waitHomeReload gives Caddy time to load caddy.json (--watch picks it up in
@@ -439,10 +443,33 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 // runChecks runs the checks Apply ends with: DNS and the public endpoints,
 // and with SSH the home firewall probed from the edge (as the full checks do).
 func runChecks(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) {
+	runChecksWith(ctx, cfg, c, p, false)
+}
+
+// How long, and how often, the endpoint check after a change of tls.ca
+// tries again for the new certificates (UX13). Let's Encrypt decides how
+// long issuing takes, so these aren't scaled for the test timing.
+var (
+	certWait      = 3 * time.Minute
+	certWaitEvery = 10 * time.Second
+)
+
+// runChecksAfterCA is runChecks right after tls.ca changed: the endpoint
+// check waits up to certWait for each hostname's new certificate.
+func runChecksAfterCA(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) {
+	runChecksWith(ctx, cfg, c, p, true)
+}
+
+func runChecksWith(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress, waitCerts bool) {
 	p.Emit(project.Event{Kind: project.EventStep, Step: "dns", Title: "DNS"})
 	project.CheckDNS(ctx, checksLookup, cfg, project.FindingsTo(p, "dns")) // TR2: was net.DefaultResolver.LookupHost
 	p.Emit(project.Event{Kind: project.EventStep, Step: "endpoints", Title: "Public endpoints"})
-	project.CheckEndpoints(ctx, cfg, project.FindingsTo(p, "endpoints"))
+	if waitCerts {
+		say := func(text string) { p.Emit(project.Event{Kind: project.EventLog, Step: "endpoints", Text: text}) }
+		project.WaitEndpoints(ctx, cfg, certWait, certWaitEvery, say, project.FindingsTo(p, "endpoints"))
+	} else {
+		project.CheckEndpoints(ctx, cfg, project.FindingsTo(p, "endpoints"))
+	}
 	if c != nil {
 		p.Emit(project.Event{Kind: project.EventStep, Step: "home-firewall", Title: "Home firewall, probed from the edge"})
 		project.ProbeHome(ctx, c, cfg, project.FindingsTo(p, "home-firewall"))
@@ -467,6 +494,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	home, edge := pd.home(), pd.edge()
 	homeWG := needs(home, render.ActionHomeWireGuard)
 	caddy := needs(home, render.ActionNone)
+	newCA := caddy && o.caChanges(pd) // UX13: read before the write
 	send := o.apply.sendEdge
 	if send == nil && cfg.Edge.SSH != nil { // CH2
 		send = sendEdgeOverSSH
@@ -536,7 +564,11 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			}
 			if checks && (sent || len(edge) == 0) {
 				before := o.fails()
-				o.apply.checks(ctx, cfg, nil, p)
+				run := o.apply.checks
+				if newCA && o.apply.checksAfterCA != nil {
+					run = o.apply.checksAfterCA
+				}
+				run(ctx, cfg, nil, p)
 				if ctx.Err() != nil {
 					return res, ctx.Err()
 				}
@@ -555,6 +587,52 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			return res, nil
 		},
 	}
+}
+
+// caChanges reports whether Apply would change the certificate authority
+// in caddy.json: the issuer pd renders against the one in place (UX13).
+func (o *opsState) caChanges(pd *pending) bool {
+	f, ok := pd.plan.Files[render.HomeCaddyJSON]
+	if !ok {
+		return false
+	}
+	out := o.s.out
+	if out == "" {
+		out = project.OutDir
+	}
+	old, err := project.Volumes{Data: o.s.dir, Out: out}.ReadHome(render.HomeCaddyJSON)
+	if err != nil {
+		return false
+	}
+	was, okWas := caddyIssuer(old)
+	now, okNow := caddyIssuer(f.Content)
+	return okWas && okNow && was != now
+}
+
+// caddyIssuer is the certificate authority caddy.json's TLS policy names:
+// the issuer's module and ACME directory, without the contact email.
+func caddyIssuer(data []byte) (string, bool) {
+	var c struct {
+		Apps struct {
+			TLS struct {
+				Automation struct {
+					Policies []struct {
+						Issuers []struct{ Module, CA string }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return "", false
+	}
+	var out []string
+	for _, p := range c.Apps.TLS.Automation.Policies {
+		for _, i := range p.Issuers {
+			out = append(out, i.Module+" "+i.CA)
+		}
+	}
+	return strings.Join(out, ","), true
 }
 
 // handOverEdge ends Apply on the manual path: the changed edge files and

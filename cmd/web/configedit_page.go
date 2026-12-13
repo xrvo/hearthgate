@@ -22,8 +22,6 @@ package main
 
 import (
 	"net/http"
-
-	"github.com/xrvo/hearthgate/internal/config"
 )
 
 func init() {
@@ -59,13 +57,7 @@ type tlsForm struct {
 	Errs      fieldErrors
 }
 
-type caOption struct{ Value, Label string }
-
-var caOptions = []caOption{
-	{config.CALetsEncrypt, "Let's Encrypt"},
-	{config.CALetsEncryptStaging, "Let's Encrypt staging"},
-	{config.CAInternal, "Self-signed (Caddy's own certificate authority)"},
-}
+// UX13: the certificate authorities' names are certOptions, in settings.go.
 
 func (s *server) configPage(w http.ResponseWriter, r *http.Request) {
 	s.renderConfig(w, r, http.StatusOK, &configPageData{Msg: configMessages[r.URL.Query().Get("msg")]})

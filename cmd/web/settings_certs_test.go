@@ -1,0 +1,202 @@
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
+	"github.com/xrvo/hearthgate/internal/render"
+)
+
+// certsHarness is a set-up, adopted project whose Apply steps are fakes that
+// record which checks ran.
+func certsHarness(t *testing.T) (*configHarness, func() []string) {
+	t.Helper()
+	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
+	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
+	c := newConfigHarness(t, configTestDoc)
+	setUpS3(t, c.s, configTestDoc)
+	c.writeConfig(configTestDoc)
+	c.adopt()
+	var mu sync.Mutex
+	var calls []string
+	record := func(name string) func(context.Context, *config.Settings, *remote.Client, project.Progress) {
+		return func(_ context.Context, cfg *config.Settings, _ *remote.Client, _ project.Progress) {
+			mu.Lock()
+			calls = append(calls, name+" "+cfg.TLS.CA)
+			mu.Unlock()
+		}
+	}
+	c.s.ops.apply = applySteps{
+		waitHome:      func(context.Context, *opsState, time.Time, project.Progress) {},
+		checks:        record("checks"),
+		checksAfterCA: record("waiting"),
+	}
+	return c, func() []string {
+		c.s.ops.wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
+}
+
+func TestSettingsShowsTheCertificatesInUse(t *testing.T) {
+	c, _ := certsHarness(t)
+	body := c.body("/settings")
+	wantContains(t, "/settings", body, "Certificates from", "<strong>Let’s Encrypt</strong>",
+		"Real certificates that every browser trusts.", `<a class="btn2" href="/settings/certificates">Change…</a>`, `name="email"`, "Save the email")
+	if strings.Contains(body, `name="ca"`) {
+		t.Error("/settings still has the certificate radios")
+	}
+}
+
+func TestSettingsCertificatesConfirmPage(t *testing.T) {
+	c, _ := certsHarness(t)
+	body := c.body("/settings/certificates")
+	wantContains(t, "confirm page", body,
+		`<input type="radio" name="ca" value="letsencrypt" data-label="Let’s Encrypt" data-current checked>`,
+		`<span class="cur">· in use now</span>`,
+		`value="letsencrypt-staging" data-label="Let’s Encrypt (practice)">`,
+		`value="internal" data-label="Self-signed">`,
+		"its limits are far higher, so a mistake can’t lock you out.",
+		"Works without any DNS, for trying Hearthgate on your own network.",
+		`data-ca-warn hidden>`, // Let's Encrypt is in use: nothing to warn of
+		"5 failed tries", "Failed tries: 5 per hostname an hour, one more allowed every 12 minutes.",
+		"New certificates: 5 a week for the same set of hostnames.", "docker compose down -v", "letsencrypt.org/docs/rate-limits",
+		`data-switch>Switch</button>`, `<a class="btn2" href="/settings">Cancel</a>`,
+		`name="config-hash"`, `name="csrf"`, `data-ca-form`)
+}
+
+func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
+	c, calls := certsHarness(t)
+	before := c.readConfig()
+
+	// CSRF and the config hash, as every edit.
+	wantStatus(t, c.post("/settings/certificates", url.Values{"ca": {"internal"}}), http.StatusConflict)
+	wantStatus(t, c.post("/settings/certificates", url.Values{configHashField: {strings.Repeat("0", 64)}, "ca": {"internal"}}), http.StatusConflict)
+	wantStatus(t, c.send("/settings/certificates", "ca", "bogus"), http.StatusUnprocessableEntity)
+	if c.readConfig() != before || len(calls()) != 0 {
+		t.Fatal("a refused switch wrote or applied")
+	}
+	// The CA in use: nothing to do.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt"), "/settings")
+	if c.readConfig() != before || len(calls()) != 0 {
+		t.Fatal("switching to the CA in use did something")
+	}
+
+	// Practice: saved, applied at once, and the checks wait for the new certificates.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt-staging"), "/settings?msg=switching")
+	if got := calls(); !slices.Equal(got, []string{"waiting letsencrypt-staging"}) {
+		t.Errorf("checks = %q", got)
+	}
+	if cfg := c.cfg(); cfg.TLS.CA != config.CALetsEncryptStaging {
+		t.Errorf("tls.ca = %q", cfg.TLS.CA)
+	}
+	caddy, err := project.Volumes{Data: c.s.dir, Out: c.s.out}.ReadHome(render.HomeCaddyJSON)
+	if err != nil || !strings.Contains(string(caddy), render.LetsEncryptStagingDir) {
+		t.Errorf("caddy.json (%v):\n%s", err, caddy)
+	}
+	if edits := (configPending{c.s}).Edits(); len(edits) != 0 {
+		t.Errorf("still pending: %+v", edits)
+	}
+	if run := c.s.ops.cur; run == nil || run.Kind != "apply" || !run.OK {
+		t.Errorf("run = %+v", run)
+	}
+	wantContains(t, "after", c.body("/settings?msg=switching"), "Switching the certificates", "<strong>Let’s Encrypt (practice)</strong>")
+
+	// With practice in use, the warning shows until another option is chosen.
+	body := c.body("/settings/certificates")
+	if strings.Contains(body, "data-ca-warn hidden") || !strings.Contains(body, `data-label="Let’s Encrypt (practice)" data-current checked>`) {
+		t.Errorf("confirm page with practice in use:\n%s", body)
+	}
+
+	// Back to Let's Encrypt: waits again.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt"), "/settings?msg=switching")
+	if got := calls(); !slices.Equal(got, []string{"waiting letsencrypt-staging", "waiting letsencrypt"}) {
+		t.Errorf("checks = %q", got)
+	}
+
+	// The email changes no CA: a later Apply doesn't wait.
+	wantRedirect(t, c.send("/settings/tls", "email", "me@example.net"), "/settings?msg=saved")
+	pd, err := c.s.ops.compute()
+	if err != nil || len(pd.changes) == 0 || c.s.ops.caChanges(pd) {
+		t.Fatalf("after the email: %v, %d changes", err, len(pd.changes))
+	}
+}
+
+func TestSettingsCertificatesSwitchWaitsForAnotherOperation(t *testing.T) {
+	c, calls := certsHarness(t)
+	before := c.readConfig()
+	c.s.ops.mu.Lock()
+	c.s.ops.busy = true
+	c.s.ops.mu.Unlock()
+	w := c.send("/settings/certificates", "ca", "internal")
+	wantStatus(t, w, http.StatusConflict)
+	wantContains(t, "busy", w.Body.String(), "Another operation is running", `value="internal" data-label="Self-signed" checked>`, "Switch to Self-signed")
+	if c.readConfig() != before || len(calls()) != 0 {
+		t.Error("switched while another operation ran")
+	}
+}
+
+func TestCaddyIssuer(t *testing.T) {
+	caddyFor := func(ca, email string) []byte {
+		t.Helper()
+		files, err := render.RenderCaddy(render.Input{Settings: &config.Settings{TLS: config.TLSSettings{CA: ca, Email: email}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files[render.HomeCaddyJSON].Content
+	}
+	le, _ := caddyIssuer(caddyFor(config.CALetsEncrypt, ""))
+	leMail, _ := caddyIssuer(caddyFor(config.CALetsEncrypt, "me@example.net"))
+	staging, _ := caddyIssuer(caddyFor(config.CALetsEncryptStaging, ""))
+	internal, _ := caddyIssuer(caddyFor(config.CAInternal, ""))
+	if le != leMail || le == staging || le == internal || staging == internal || le == "" {
+		t.Errorf("issuers: %q %q %q %q", le, leMail, staging, internal)
+	}
+	if _, ok := caddyIssuer([]byte("not json")); ok {
+		t.Error("not json read as an issuer")
+	}
+}
+
+// After a change of CA the checks run the same steps; an edge that can't be
+// reached isn't waited for (project's tests cover the wait itself).
+func TestRunChecksAfterCADoesntWaitForTheEdge(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	fakeLookup(t, "127.0.0.1")
+	cfg := checksConfig(t, e)
+	var l stepEvents
+	start := time.Now()
+	runChecksAfterCA(context.Background(), cfg, nil, l.progress())
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the checks took %v", took)
+	}
+	if got := l.steps(); !slices.Equal(got, []string{"dns", "endpoints"}) {
+		t.Errorf("steps %q", got)
+	}
+	if got := l.findings(); got["endpoints"] != 1 {
+		t.Errorf("findings by step %v", got)
+	}
+}
+
+// The hostname page folds Go's words for a TLS failure under More.
+func TestSplitExact(t *testing.T) {
+	cfg := &config.Settings{Edge: config.EdgeSettings{Address: "198.51.100.7"}, TLS: config.TLSSettings{CA: config.CALetsEncrypt}}
+	f := project.TLSFailure(cfg, "photos.example.net", "198.51.100.7:443", x509.UnknownAuthorityError{})
+	hints, more := splitExact(f.Hints)
+	if len(hints) != len(f.Hints)-1 || more != "The exact error: x509: certificate signed by unknown authority." {
+		t.Errorf("hints %q, more %q", hints, more)
+	}
+	if hints, more := splitExact([]string{"a", "b"}); len(hints) != 2 || more != "" {
+		t.Errorf("without one: %q %q", hints, more)
+	}
+}

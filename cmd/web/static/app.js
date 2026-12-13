@@ -243,3 +243,24 @@ document.addEventListener("click", (e) => {
   }
   pressed();
 });
+
+// ---- Certificate switch (UX13) ------------------------------------------
+
+// The confirm page's button names the option chosen (data-label), the one in
+// use (data-current) can't be switched to, and the [data-ca-warn] note shows
+// only for a switch to Let's Encrypt.
+function caSync(form) {
+  const picked = form.querySelector("input[name=ca]:checked");
+  const btn = form.querySelector("[data-switch]");
+  const warn = form.querySelector("[data-ca-warn]");
+  if (!picked || !btn) return;
+  const same = picked.hasAttribute("data-current");
+  btn.disabled = same;
+  btn.textContent = same ? "Already in use" : "Switch to " + picked.getAttribute("data-label");
+  if (warn) warn.hidden = same || picked.value !== "letsencrypt";
+}
+document.querySelectorAll("[data-ca-form]").forEach(caSync);
+document.addEventListener("change", (e) => {
+  const form = e.target instanceof Element && e.target.closest("[data-ca-form]");
+  if (form) caSync(form);
+});
