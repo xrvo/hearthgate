@@ -3,8 +3,9 @@ Each define is the inner HTML of a live region (cmd/web/ops.go), rendered by
 the page and by the live layer alike. No inline script or style. */}}
 
 {{/* ops-strip: the operation at the top of every page; empty when there is
-none. Data: opsView. */}}
-{{define "ops-strip"}}{{if .Show}}<section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}" aria-live="polite" aria-labelledby="op-title">
+none. data-running tells app.js to hold the page's data-busy buttons (UX12).
+Data: opsView. */}}
+{{define "ops-strip"}}{{if .Show}}<section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}"{{if .Running}} data-running{{end}} aria-live="polite" aria-labelledby="op-title">
 <div class="op-head">
 <span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else}}Stopped{{end}}</span>
 <div class="op-what"><h2 id="op-title">{{.Title}}</h2>

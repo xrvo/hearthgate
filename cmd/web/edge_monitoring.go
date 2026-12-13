@@ -7,7 +7,7 @@
 // with Follow.
 //
 // Everything is a region of the "edge" live view: edge-home, edge-vps and
-// edge-follow, rendered from templates/partials/edge-monitoring.tmpl (shared
+// edge-follow (and edge-ssh, the SSH setup's test result, UX12), rendered from templates/partials/edge-monitoring.tmpl (shared
 // by every page, because a page file can't fill another page's slots).
 // Ages carry data-since and data-stale-after from the monitoring settings
 // (monitor.Stale).
@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -81,7 +82,35 @@ func edgeLiveView() view.View[*server] {
 				}
 				return m.Follow
 			}),
-	}}
+		// UX12: the SSH setup's test result and Turn on, following the test.
+		{ID: "edge-ssh", On: view.TopicProgress | view.TopicPending,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				return s.edgeSSHResult(in)
+			}},
+	}, Params: []string{"setup", "user", "host", "port"}}
+}
+
+// edgeSSHResult renders the edge-ssh region: the SSH setup as the page
+// showed it (its setup, user, host and port), while SSH access is off.
+func (s *server) edgeSSHResult(in view.Input) (template.HTML, error) {
+	cfg, err := readConfig(s.dir)
+	t := s.pages["edge/index"]
+	if err != nil || cfg.Edge.SSH != nil || t == nil {
+		return "", nil
+	}
+	q := url.Values{}
+	for k, v := range in.Params {
+		q.Set(k, v)
+	}
+	v := edgeView{CSRF: in.CSRF, Busy: s.ops.running(), Setup: s.setupView(cfg, q)}
+	if !v.Setup.Open {
+		return "", nil
+	}
+	var b strings.Builder
+	if err := t.ExecuteTemplate(&b, "edge-ssh-result", v); err != nil {
+		return "", err
+	}
+	return template.HTML(b.String()), nil
 }
 
 // ---------------------------------------------------------------------------

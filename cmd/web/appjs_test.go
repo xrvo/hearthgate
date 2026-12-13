@@ -114,3 +114,23 @@ func TestAppJSFollowsFields(t *testing.T) {
 		}
 	}
 }
+
+// TestAppJSButtonsFollowTheOperation (UX12): data-busy buttons follow the
+// strip's data-running as it is swapped, so none stays disabled after its
+// operation ended; a live output box is scrolled to its newest line.
+func TestAppJSButtonsFollowTheOperation(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, want := range []string{`"[data-running]"`, `"button[data-busy]"`, `m.region === "ops-strip"`, `syncBusy()`,
+		`"[data-scroll-end]"`, `b.scrollTop = b.scrollHeight`} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+	strip, err := embedded.ReadFile("templates/partials/progress.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(strip), `{{if .Running}} data-running{{end}}`) {
+		t.Error("the strip doesn't mark a running operation for app.js")
+	}
+}

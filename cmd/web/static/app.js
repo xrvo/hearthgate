@@ -1,7 +1,8 @@
 // Hearthgate web UI script. Every page works without it; it only makes the
-// page update by itself. It does six things: swap live regions, keep ages
+// page update by itself. It does eight things: swap live regions, keep ages
 // ticking, grey stale values, show chart readouts, fill typed fields into the
-// commands that use them, and toggle the theme. It
+// commands that use them, let buttons wait while an operation runs, keep a
+// live output's newest line in view, and toggle the theme. It
 // runs under the CSP with Trusted Types (one policy, hg-swap), builds no HTML
 // from data, and every action stays a form post. Served only to a session,
 // from 'self'.
@@ -47,8 +48,40 @@ function onMessage(ev) {
   }
   if (!m || typeof m.region !== "string" || typeof m.html !== "string") return;
   const el = document.getElementById(m.region);
-  if (el && el.hasAttribute("data-live")) swap(el, m.html);
+  if (!el || !el.hasAttribute("data-live")) return;
+  swap(el, m.html);
+  scrollEnd(el);
+  if (m.region === "ops-strip") syncBusy();
 }
+
+// ---- Waiting buttons and live output ----------------------------------
+
+// The progress strip (in every page's stream) carries data-running while an
+// operation runs. A button with data-busy is disabled while one does (the
+// server renders it so; the strip's swaps keep it so), and one with
+// data-needs while its input is empty: no button stays grey after its
+// operation ended.
+function busy() {
+  const strip = document.getElementById("ops-strip");
+  return !!(strip && strip.querySelector("[data-running]"));
+}
+
+function waits(b, isBusy) {
+  const input = document.getElementById(b.getAttribute("data-needs") || "");
+  const empty = input instanceof HTMLInputElement && input.value.trim() === "";
+  b.disabled = (isBusy && b.hasAttribute("data-busy")) || empty;
+}
+
+function syncBusy() {
+  document.querySelectorAll("button[data-busy]").forEach((b) => waits(b, busy()));
+}
+
+// A live output box (data-scroll-end) shows its newest line: scrolled to the
+// bottom on load and after each swap.
+function scrollEnd(root) {
+  root.querySelectorAll("[data-scroll-end]").forEach((b) => (b.scrollTop = b.scrollHeight));
+}
+scrollEnd(document);
 
 // retry reopens a closed stream after the current delay, which doubles up to 60 s.
 function retry() {
@@ -168,7 +201,8 @@ document.addEventListener("pointerout", (e) => {
 // only. The text is data-empty while the input is empty; with data-port it is
 // the format with # replaced by the port, nothing for 22 (ssh's default), and
 // data-empty while the value isn't a port. A button with data-needs="<input
-// id>" is disabled while that input is empty. The server renders the same
+// id>" is disabled while that input is empty (and, with data-busy, while an
+// operation runs). The server renders the same
 // from the values it was sent, so the page works without this.
 function followed(el, raw) {
   const v = raw.trim();
@@ -188,9 +222,8 @@ document.addEventListener("input", (e) => {
     if (el instanceof HTMLInputElement) el.value = input.value.trim();
     else el.textContent = followed(el, input.value);
   });
-  document.querySelectorAll("button[data-needs]").forEach((b) => {
-    if (b.getAttribute("data-needs") === input.id) b.disabled = input.value.trim() === "";
-  });
+  const isBusy = busy();
+  document.querySelectorAll("button[data-needs]").forEach((b) => b.getAttribute("data-needs") === input.id && waits(b, isBusy));
 });
 
 // ---- Theme --------------------------------------------------------------

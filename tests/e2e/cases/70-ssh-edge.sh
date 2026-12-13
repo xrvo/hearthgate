@@ -127,7 +127,9 @@ rc4=$(ui_post /setup/review /setup/generate --data-urlencode step=review)
 if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS name $VPS_NAME, a hostname and certificates, then Generate"; else fail "the wizard takes the VPS name, a hostname and certificates, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
 if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_A:51820"; then pass "home's wg0.conf has the name's resolved address ($VPS_IP_A) as its Endpoint"; else fail "home's wg0.conf has the name's resolved address as its Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint || true; fi
 
-SETUP_SSH="/setup/install?how=ssh"
+# The install step's sub-steps (UX12): Connect, then Install.
+SETUP_SSH="/setup/install/connect"
+SETUP_INSTALL="/setup/install/install"
 if ui_wait 60 "$SETUP_SSH" 'action="/setup/ssh/key"|action="/setup/ssh/test"'; then pass "Generate finishes and the install step offers SSH"; else fail "Generate finishes and the install step offers SSH"; ui_text "$SETUP_SSH" | cut -c1-400; fi
 rc=$(ui_post "$SETUP_SSH" /setup/ssh/key)
 key_line=$(page "$SETUP_SSH" | grep -o 'ssh-ed25519 [A-Za-z0-9+/=]* hearthgate-web' | head -1 || true)
@@ -135,7 +137,7 @@ if [ "$rc" = 303 ] && [ -n "$key_line" ]; then pass "Hearthgate makes its SSH ke
 # What the page tells the user to run on the VPS.
 vps_sh "umask 077; mkdir -p ~/.ssh; echo \"$key_line\" >> ~/.ssh/authorized_keys" || true
 
-# ssh_test: "Test connection" with the fields as the page fills them.
+# ssh_test: "Verify SSH" with the fields as the page fills them.
 ssh_test() {
 	local html
 	html=$(ui_get "$SETUP_SSH")
@@ -146,7 +148,7 @@ ssh_test() {
 # First contact: the test pins the host key the VPS presents and signs in
 # with it in the same run; there is nothing to trust.
 rc=$(ssh_test)
-if [ "$rc" = 303 ] && ui_wait 90 "$SETUP_SSH" 'Connected as'; then pass "the first test pins the VPS's host key, signs in with it and finds Docker and Compose"; else fail "the first test pins the host key and signs in ($rc)"; ui_text "$SETUP_SSH" | cut -c1-500; fi
+if [ "$rc" = 303 ] && ui_wait 90 "$SETUP_SSH" 'Signed in as'; then pass "the first test pins the VPS's host key, signs in with it and finds Docker and Compose"; else fail "the first test pins the host key and signs in ($rc)"; ui_text "$SETUP_SSH" | cut -c1-500; fi
 if vol_cat "${HOME_PROJECT}_hearthgate" known_hosts 2>/dev/null | grep -q "$VPS_NAME"; then pass "the first test wrote the host key to known_hosts"; else fail "the first test wrote the host key to known_hosts"; fi
 vps_fp=$(docker exec "$VPS" ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | awk '{print $2}' || true)
 says "the page shows the pinned fingerprint, as ssh-keygen -lf prints it on the VPS ($vps_fp)" "Pinned the VPS’s host key ED25519 ${vps_fp:-no fingerprint}" "$(page "$SETUP_SSH" | tr -s ' \n' ' ')"
@@ -154,13 +156,15 @@ if grep -q 'action="/setup/ssh/trust"' <<<"$(ui_get "$SETUP_SSH")"; then fail "n
 
 # A file Hearthgate didn't put in ~/hearthgate: the install asks first.
 vps_sh 'mkdir -p hearthgate && echo mine > hearthgate/notes.txt' || true
-rc=$(op_post "$SETUP_SSH" /setup/ssh/deploy)
-if [ "$rc" = 303 ] && ui_wait 60 "$SETUP_SSH" 'Replace them and install'; then pass "an install into a ~/hearthgate with someone else's file stops and asks"; else fail "an install into a ~/hearthgate with someone else's file stops and asks ($rc)"; ui_text /ops | cut -c1-600; fi
-says "the question names the file" "~/hearthgate on the VPS already has files Hearthgate didn't put there: notes.txt." "$(page "$SETUP_SSH" | tr -s ' \n' ' ')"
+if ui_wait 10 "$SETUP_SSH" '>Verify SSH</button>' && ! grep -q 'disabled>Verify SSH' <<<"$(ui_get "$SETUP_SSH")"; then pass "Verify SSH can be pressed again once the check ended"; else fail "Verify SSH can be pressed again once the check ended"; fi
+if [ "$(ui_code "$SETUP_INSTALL")" = 200 ] && grep -q 'Install the edge</button>' <<<"$(ui_get "$SETUP_INSTALL")"; then pass "a passed check opens Install, which waits for a click"; else fail "a passed check opens Install, which waits for a click ($(ui_code "$SETUP_INSTALL"))"; fi
+rc=$(op_post "$SETUP_INSTALL" /setup/ssh/deploy)
+if [ "$rc" = 303 ] && ui_wait 60 "$SETUP_INSTALL" 'Replace them and install'; then pass "an install into a ~/hearthgate with someone else's file stops and asks"; else fail "an install into a ~/hearthgate with someone else's file stops and asks ($rc)"; ui_text /ops | cut -c1-600; fi
+says "the question names the file" "~/hearthgate on the VPS already has files Hearthgate didn't put there: notes.txt." "$(page "$SETUP_INSTALL" | tr -s ' \n' ' ')"
 left=$(ls -A "$VPS_EDGE" 2>/dev/null | tr '\n' ' ' || true)
 if [ "$left" = "notes.txt " ]; then pass "nothing was written before the answer"; else fail "nothing was written before the answer (the directory holds: $left)"; fi
 
-rc=$(op_post "$SETUP_SSH" /setup/ssh/deploy --data-urlencode confirm=replace)
+rc=$(op_post "$SETUP_INSTALL" /setup/ssh/deploy --data-urlencode confirm=replace)
 if [ "$rc" = 303 ]; then pass "Replace them and install starts the install"; else fail "Replace them and install starts the install ($rc)"; fi
 running=""
 for _ in $(seq 1 60); do
@@ -192,6 +196,17 @@ else
 	echo "--- edge wireguard"; edge logs --tail 10 wireguard 2>&1 || true
 fi
 if ce2_fetch_ok app.e2e.test 90; then pass "app.e2e.test answers through the SSH-installed edge"; else fail "app.e2e.test answers through the SSH-installed edge"; fi
+# Install shows how it went (once the install's wait for home ends), with the
+# output box; the wizard may close by itself meanwhile.
+for _ in $(seq 1 45); do
+	inst=$(ui_get "$SETUP_INSTALL")
+	grep -q 'The edge is installed and running' <<<"$inst" && break
+	[ "$(ui_code "$SETUP_INSTALL")" != 200 ] && break
+	sleep 2
+done
+if grep -q 'The edge is installed and running' <<<"$inst" && grep -q 'id="setup-out"' <<<"$inst" && grep -q 'href="/setup/install/golive"' <<<"$inst"; then pass "Install says the edge runs, shows the output and goes on to Go live"
+elif [ "$(ui_code "$SETUP_INSTALL")" != 200 ]; then pass "Install says the edge runs (the wizard already closed by itself)"
+else fail "Install says the edge runs, shows the output and goes on to Go live"; ui_text "$SETUP_INSTALL" | cut -c1-500; fi
 rc=closed
 [ "$(ui_code "$SETUP_SSH")" = 200 ] && rc=$(ui_post "$SETUP_SSH" /setup/finish)
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi

@@ -88,8 +88,9 @@ func TestWriteSnapshots(t *testing.T) {
 	if run := wz.generate(); !run.OK {
 		t.Fatalf("Generate failed: %s %v", run.Title, run.Lines)
 	}
-	write("setup-install-ssh.html", wz.page("/install?how=ssh"))
-	write("setup-install-manual.html", wz.page("/install?how=manual"))
+	for _, sub := range []string{subConnect, subDownload, subRun, subGoLive} {
+		write("setup-install-"+sub+".html", wz.page("/install/"+sub))
+	}
 
 	// /claim before anyone has claimed, /login after.
 	h := newHarness(t)
