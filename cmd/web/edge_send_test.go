@@ -107,7 +107,7 @@ func TestEdgePageOffersUpdateOnDrift(t *testing.T) {
 	e.store.hasEdg = true
 	body := e.page("")
 	for _, want := range []string{"The edge differs from what Hearthgate wrote.", "This file was changed on the VPS: <span class=\"mono\">nginx/nginx.conf</span>",
-		`<input type="hidden" name="update" value="1"><button class="btn" type="submit">Update the edge to match</button>`} {
+		`<input type="hidden" name="update" value="1"><button class="btn" type="submit" data-busy>Update the edge to match</button>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}

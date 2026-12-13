@@ -737,3 +737,48 @@ details.more > summary { font-size: 13px; }
 [data-ca-form] .opt:has(input:checked) { border: 2px solid var(--accent); padding: 11px; background: var(--accent-wash); }
 .note[hidden] { display: none; }
 .note .wnote details.more { margin-top: 4px; }
+
+/* ---- UX12 ---- */
+/* A disabled button is clearly muted everywhere: grey, no accent, and the
+   cursor says it can't be pressed (not a faded accent that reads as active). */
+.btn:disabled, .btn2:disabled, .btnd:disabled, .btnq:disabled { opacity: 1; background: var(--sunk); border-color: var(--line2); color: var(--muted); cursor: not-allowed; filter: none; }
+.seg button:disabled { color: var(--muted); cursor: not-allowed; }
+/* The wizard is one column: no map beside it. */
+.wmain.wsingle { flex: none; max-width: 52rem; }
+/* The install step's sub-steps: a rail on its own row under the stepper. */
+.subrail { display: flex; flex-wrap: wrap; align-items: center; list-style: none; margin: -6px 0 0; padding: 0; gap: 6px 0; }
+.subrail li { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.subrail li + li::before { content: ""; width: 26px; height: 2px; margin: 0 8px; background: var(--line2); border-radius: 2px; }
+.subrail .sn { width: 22px; height: 22px; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; line-height: 1; border: 1px solid var(--line2); background: var(--raised); color: var(--muted); flex: none; }
+.subrail .sn .si { width: 12px; height: 12px; }
+.subrail li.done { color: var(--ink2); }
+.subrail li.done .sn { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.subrail li.done + li::before, .subrail li.cur + li::before { background: var(--accent); }
+.subrail li.cur { color: var(--ink); font-weight: 650; }
+.subrail li.cur .sn { background: var(--accent-wash); border: 2px solid var(--accent); color: var(--accent-ink); }
+.wsubhead { display: flex; flex-direction: column; gap: 4px; }
+.wsubhead .eyebrow { margin-bottom: 0; }
+.wresult { display: flex; flex-direction: column; gap: 8px; }
+.wresult:empty { display: none; }
+.wresult > .actions, .wresult > form { margin: 0; }
+.wswitch { font-size: 13px; color: var(--muted); }
+/* "Back" and "Skip for now": quiet text links, links or form buttons alike. */
+.wnav.textnav { gap: 22px; align-items: center; padding-top: 16px; }
+.tlink { color: var(--muted); text-decoration: none; font: inherit; font-size: 13.5px; font-weight: 550; background: none; border: 0; padding: 0; cursor: pointer; }
+.tlink:hover { color: var(--ink2); text-decoration: underline; }
+.tlink:disabled { cursor: not-allowed; text-decoration: none; }
+.wnav .tlink { align-self: center; }
+.wnav .btn + .tlink, .wnav .tlink + .tlink { margin-left: 10px; }
+/* The install's live output: the last lines, the newest marked. */
+.termbox { display: flex; flex-direction: column; gap: 6px; }
+.termhead { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.termhead .grow { flex: 1; }
+.termhead .dot { width: 8px; height: 8px; }
+.livedot { background: var(--info); animation: hgpulse 1.2s ease-in-out infinite; }
+@keyframes hgpulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .livedot { animation: none; } }
+.term.live { height: calc(12 * 1.6em + 24px); max-height: none; overflow-y: auto; }
+.term.live .ln { display: block; padding: 0 6px; margin: 0 -6px; border-radius: 4px; }
+.term.live .ln.cur { background: rgba(255, 255, 255, 0.09); box-shadow: inset 2px 0 0 var(--accent); color: var(--term-ink); }
+/* The Edge page's SSH test result is a live region that keeps its parent's layout. */
+.edge-sshres { display: contents; }

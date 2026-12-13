@@ -32,8 +32,10 @@ rc3=$(wiz certificates --data-urlencode ca=internal --data-urlencode email=)
 rc4=$(ui_post /setup/review /setup/generate --data-urlencode step=review)
 if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS, hostname and certificate steps, then Generate"; else fail "the wizard takes the VPS, hostname and certificate steps, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
 
-if ui_wait 60 "/setup/install?how=manual" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup/install?how=manual" | cut -c1-400; fi
-refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text "/setup/install?how=manual")"
+if ui_wait 60 "/setup/install/download" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup/install/download" | cut -c1-400; fi
+loc=$(_uc -o /dev/null -w '%{http_code} %header{location}' "$UI/setup/install?how=manual" || true)
+if [ "$loc" = "303 /setup/install/download" ]; then pass "an old /setup/install?how=manual link goes to the Download sub-step"; else fail "an old /setup/install?how=manual link goes to the Download sub-step ($loc)"; fi
+refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text /setup/install/download)$(ui_text /setup/install/run)"
 if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q app.e2e.test; then
 	pass "home's wg0.conf and caddy.json are in their volumes"
 else
@@ -93,8 +95,8 @@ esac
 # looks or between its page read and its post (then the post has no token):
 # either way, it counts as closed once the install page is gone.
 rc=closed
-[ "$(ui_code "/setup/install?how=manual")" = 200 ] && rc=$(ui_post "/setup/install?how=manual" /setup/finish)
-[ "$rc" != 303 ] && [ "$(ui_code "/setup/install?how=manual")" != 200 ] && rc=closed
+[ "$(ui_code /setup/install/golive)" = 200 ] && rc=$(ui_post /setup/install/golive /setup/finish)
+[ "$rc" != 303 ] && [ "$(ui_code /setup/install/golive)" != 200 ] && rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 edge_hash=$(ui_field /edge hash)
 rc=$(ui_post /edge /edge/copied --data-urlencode "hash=$edge_hash")

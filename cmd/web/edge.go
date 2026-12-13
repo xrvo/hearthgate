@@ -25,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -478,7 +479,7 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Monitoring slots and live view.
 	v.Mon = s.edgeMon(cfg, v.CSRF)
-	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, nil)})
+	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, edgeLiveParams(q))})
 }
 
 func contains(list []string, s string) bool {
@@ -588,4 +589,16 @@ func (s *server) edgeCopiedPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/edge?msg=copied", http.StatusSeeOther)
+}
+
+// edgeLiveParams are the Edge page's query values its live view needs: the
+// SSH setup's, so the edge-ssh region shows what the page shows (UX12).
+func edgeLiveParams(q url.Values) map[string]string {
+	out := map[string]string{}
+	for _, k := range []string{"setup", "user", "host", "port"} {
+		if q.Has(k) {
+			out[k] = q.Get(k)
+		}
+	}
+	return out
 }

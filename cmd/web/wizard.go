@@ -17,8 +17,8 @@
 // marker in Hearthgate's data volume (wizard-run) that "Open the dashboard"
 // and "Skip for now" remove. The install step watches for the edge by itself:
 // it reads the store's latest probe and gateway samples and kicks the sampler
-// while it waits (wizard_install.go). Beside every step the status map fills
-// in.
+// while it waits (wizard_install.go). The install step is three sub-steps,
+// each a page of its own (UX12).
 package main
 
 import (
@@ -43,6 +43,9 @@ func init() {
 	addRoute("GET", "/setup", (*server).setupIndex)
 	for _, st := range wizSteps {
 		addRoute("GET", "/setup/"+st.Key, (*server).setupPage)
+	}
+	for _, sub := range wizSubKeys { // UX12: the install step's sub-steps
+		addRoute("GET", subPath(sub), (*server).setupInstallSub)
 	}
 	addRoute("POST", "/setup/save", (*server).setupSave)
 	addRoute("POST", "/setup/generate", (*server).setupGenerate)
@@ -241,48 +244,6 @@ func (d *wizDraft) firstIncomplete(n int) int {
 	return n
 }
 
-// mapConfig is the draft as a config for the map beside the step: what has
-// been answered and is valid shows, the rest stays empty.
-func (d *wizDraft) mapConfig() *config.Settings {
-	const placeholderAddr = "192.0.2.1"
-	doc := d.doc()
-	blankAddr, blankPub := false, false
-	if doc.EdgeAddress == "" {
-		doc.EdgeAddress, blankAddr = placeholderAddr, true
-	}
-	if len(doc.Publish) == 0 {
-		doc.Publish, blankPub = placeholderPublish, true
-	}
-	for range 4 {
-		_, cfg, fe, err := checkDoc(doc)
-		if err != nil {
-			break
-		}
-		if len(fe) == 0 {
-			if blankAddr {
-				cfg.Edge.Address = ""
-			}
-			if blankPub {
-				cfg.Publish = nil
-			}
-			return cfg
-		}
-		for _, e := range fe {
-			switch {
-			case e.Key == "edge.address":
-				doc.EdgeAddress, blankAddr = placeholderAddr, true
-			case strings.HasPrefix(e.Key, "edge."):
-				doc.WireGuardPort = 0
-			case keyStep(e.Key) == stepHostname:
-				doc.Publish, blankPub = placeholderPublish, true
-			case strings.HasPrefix(e.Key, "tls."):
-				doc.TLSCA, doc.TLSEmail = "", ""
-			}
-		}
-	}
-	return &config.Settings{Edge: config.EdgeSettings{WireGuardPort: config.DefaultWireGuardPort}}
-}
-
 // ---------------------------------------------------------------------------
 // The wizard's state on a server
 
@@ -420,7 +381,7 @@ type wizNote struct{ Class, Text string }
 
 var wizMessages = map[string]wizNote{
 	"bad-user":   {"bad", "Enter only the user name, such as ubuntu: the address comes from the first step."},
-	"test-first": {"warn", "Test the connection first."},
+	"test-first": {"warn", "Verify SSH first."},
 	"trusted":    {"ok", "The host key is saved in Hearthgate’s known_hosts."},
 	"mismatch":   {"bad", "Not connected, and nothing was saved: find out why the keys differ before you go on, as something may be intercepting the connection to your VPS."},
 	"saved":      {"ok", "Saved."},
@@ -457,9 +418,6 @@ type wizPage struct {
 
 	File    *configFile // the form hash, for the install step's saves
 	Install *wizInstall
-
-	Map     monitor.MapState
-	MapFoot string
 }
 
 // wizStepViews lists the steps with cur current: those before it are done,
@@ -547,7 +505,7 @@ func (s *server) setupPage(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, stepPath(stepInstall), http.StatusSeeOther)
 			return
 		}
-		s.renderWizardInstall(w, r, http.StatusOK, ph, csrf, q.Get("how"), q.Get("user"), note, nil)
+		s.setupInstall(w, r, ph, "")
 		return
 	}
 	if n == stepInstall {
@@ -588,7 +546,6 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 		CSRF: csrf, Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
 		Addr: d.Addr, WG: d.WG, Host: d.Host, Target: d.Target,
 		Email: d.Email, Errs: errs,
-		MapFoot: "Nothing is written until you press Generate on the Review step.",
 	}
 	if c, _, ok := strings.Cut(d.Target, ":"); ok && strings.TrimSpace(c) != "" {
 		pg.Container = strings.TrimSpace(c)
@@ -611,21 +568,7 @@ func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors) *wizPage {
 			pg.Top = append(pg.Top, e.Text)
 		}
 	}
-	pg.Map = wz.s.wizardMap(d.mapConfig())
 	return pg
-}
-
-// wizardMap is the status map for cfg, from the store's samples.
-func (s *server) wizardMap(cfg *config.Settings) monitor.MapState {
-	var r monitor.Reader = nopReader{}
-	if s.store != nil {
-		r = s.store
-	}
-	set := monitor.DefaultSettings()
-	if s.control != nil {
-		set = s.control.Settings()
-	}
-	return monitor.NewMapState(r, monitor.MapInput{Config: cfg, Settings: set, Now: s.now()})
 }
 
 // nopReader is a store with nothing in it: before the first sample, and in
@@ -965,7 +908,7 @@ func (s *server) setupOptions(w http.ResponseWriter, r *http.Request) {
 	if !s.wizardOptionsDone(w, r, f, err) {
 		return
 	}
-	http.Redirect(w, r, wizardInstallRedirect("manual", "msg", "saved"), http.StatusSeeOther)
+	http.Redirect(w, r, wizardSubRedirect(subDownload, "msg", "saved"), http.StatusSeeOther)
 }
 
 // wizardOptionsDone answers a failed save of the options and returns false;
@@ -975,11 +918,11 @@ func (s *server) wizardOptionsDone(w http.ResponseWriter, r *http.Request, f *co
 	case err == nil:
 		return true
 	case errors.Is(err, errConfigInvalid):
-		how := "ssh"
+		sub := subConnect
 		if r.URL.Path == "/setup/options" {
-			how = "manual"
+			sub = subDownload
 		}
-		s.renderWizardInstall(w, r, http.StatusUnprocessableEntity, phaseInstall, mustSession(r).csrf, how, r.PostFormValue("user"), nil, f.Errs)
+		s.renderWizardInstall(w, r, http.StatusUnprocessableEntity, sub, r.PostFormValue("user"), f.Errs)
 	case configRefusal(err) != "":
 		s.message(w, r, http.StatusConflict, "Nothing was saved", configRefusal(err))
 	default:

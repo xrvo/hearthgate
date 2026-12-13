@@ -469,3 +469,42 @@ func TestEdgeFollowStopsOnResetPassword(t *testing.T) {
 		t.Error("SSH kept running after reset-password")
 	}
 }
+
+// UX12: the SSH setup's test result and "Turn on SSH access" are a live
+// region, so they follow the test as it ends instead of staying as the page
+// was rendered; the page's live view carries the setup's query.
+func TestEdgeSSHResultFollowsTheTest(t *testing.T) {
+	e, _ := newMonHarness(t, false)
+	wantRedirect(t, e.post("/edge/ssh/setup", nil), "/edge?setup=1")
+	body := e.page("?setup=1&user=ubuntu")
+	for _, want := range []string{`<div id="edge-ssh" class="edge-sshres" data-live>`, `data-live-query="setup=1&amp;user=ubuntu"`, `disabled>Turn on SSH access`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %s:\n%s", want, body)
+		}
+	}
+	e.preflight = func(*remote.Client) []project.Finding {
+		return []project.Finding{{Status: project.StatusOK, Message: "ssh works"}}
+	}
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
+		t.Fatalf("test: %+v", r.Result)
+	}
+	v, _ := e.s.views.Lookup(edgeLiveName)
+	reg, ok := v.Region("edge-ssh")
+	if !ok {
+		t.Fatal("no edge-ssh region")
+	}
+	h, err := reg.Render(context.Background(), e.s, view.Input{CSRF: e.csrfToken, Params: map[string]string{"setup": "1", "user": "ubuntu"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Connected as", `<button class="btn" type="submit">Turn on SSH access</button>`, `value="` + e.csrfToken + `"`} {
+		if !strings.Contains(string(h), want) {
+			t.Errorf("edge-ssh after the test lacks %s:\n%s", want, h)
+		}
+	}
+	// With SSH on, the region is empty.
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
+	if h, err := reg.Render(context.Background(), e.s, view.Input{CSRF: e.csrfToken, Params: map[string]string{"setup": "1"}}); err != nil || h != "" {
+		t.Errorf("edge-ssh with SSH on: %q %v", h, err)
+	}
+}

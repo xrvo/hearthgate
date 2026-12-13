@@ -499,7 +499,7 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if len(run.Result.Next) != 0 || run.Result.NextWhy != "" {
 		t.Errorf("result: %+v", run.Result)
 	}
-	if p := w.page("/install"); !strings.Contains(p, "Home’s WireGuard picks up its") || strings.Contains(p, "restart wireguard") {
+	if p := w.page("/install"); !strings.Contains(run.Result.More, "Home’s WireGuard and Caddy pick up their files by themselves") || strings.Contains(p, "restart wireguard") {
 		t.Errorf("the install step should say home's WireGuard needs no restart:\n%s", p)
 	}
 	// CB2: there is no .env, and nothing advises about one.
@@ -520,12 +520,12 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if !w.s.wizardMarked() {
 		t.Error("no marker")
 	}
-	if p := w.page(""); !strings.Contains(p, "Install the edge on your VPS") || !strings.Contains(p, "Generated.") {
+	if p := w.page(""); !strings.Contains(p, "Let Hearthgate sign in to your VPS") {
 		t.Errorf("not at the install step:\n%s", p)
 	}
 	// Steps before Generate are locked, and Generate can't run twice.
 	html := w.page("/vps")
-	if strings.Contains(html, `href="/setup/vps"`) || !strings.Contains(html, "Install the edge on your VPS") {
+	if strings.Contains(html, `href="/setup/vps"`) || !strings.Contains(html, "Let Hearthgate sign in to your VPS") {
 		t.Errorf("a locked step is open:\n%s", html)
 	}
 	before := w.readConfigFile()
@@ -571,7 +571,7 @@ func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
 	if run := w.lastOp(); !run.OK {
 		t.Fatalf("retry failed: %s", run.Title)
 	}
-	if p := w.page(""); !strings.Contains(p, "Install the edge on your VPS") {
+	if p := w.page(""); !strings.Contains(p, "Let Hearthgate sign in to your VPS") {
 		t.Errorf("not at the install step:\n%s", p)
 	}
 }
@@ -617,29 +617,18 @@ func TestWizardFinishClosesTheWizard(t *testing.T) {
 	}
 }
 
-func TestWizardMapBesideEveryStep(t *testing.T) {
+// UX12: no map anywhere in the wizard; Back is a quiet text link.
+func TestWizardHasNoMap(t *testing.T) {
 	w := newWizHarness(t)
 	for _, step := range []string{"vps", "hostname", "certificates", "review"} {
 		html := w.page("/" + step)
-		if !strings.Contains(html, `id="setup-map" data-live`) || !strings.Contains(html, "The path, right now") {
-			t.Errorf("%s: no map", step)
+		if strings.Contains(html, "setup-map") || strings.Contains(html, "The path, right now") {
+			t.Errorf("%s: a map", step)
+		}
+		if step != "vps" && !strings.Contains(html, `<button class="tlink" type="submit" name="go" value="back">Back</button>`) {
+			t.Errorf("%s: Back isn't a text link", step)
 		}
 		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
-	}
-	// Answers appear on the map.
-	html := w.page("/review")
-	for _, want := range []string{wizAddr, wizHost, "immich-server:2283", "Waiting for the first samples"} {
-		if !strings.Contains(html, want) {
-			t.Errorf("the map lacks %q", want)
-		}
-	}
-	// With the first samples in, it shows them.
-	w.generate()
-	now := w.s.now()
-	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
-	html = w.page("")
-	if strings.Contains(html, "Waiting for the first samples") || !strings.Contains(html, `<span class="val">up <span class="age"`) { // CM2: the tunnel link reads the 45899 probe
-		t.Errorf("the map ignores the gateway's status:\n%s", html)
 	}
 }
 
@@ -650,7 +639,7 @@ func TestWizardPagesRenderCleanly(t *testing.T) {
 		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
 	}
 	w.generate()
-	for _, how := range []string{"", "/install?how=ssh", "/install?how=manual"} {
+	for _, how := range []string{"", "/install?how=ssh", "/install?how=manual", "/install/connect", "/install/download", "/install/run", "/install/golive"} {
 		w.page(how)
 	}
 }
@@ -660,7 +649,7 @@ func TestWizardLiveViewIsRegistered(t *testing.T) {
 	if !ok {
 		t.Fatal("no setup view")
 	}
-	for _, id := range []string{"setup-status", "setup-ssh", "setup-watch", "setup-map"} {
+	for _, id := range []string{"setup-status", "setup-ssh", "setup-verify", "setup-run", "setup-out", "setup-watch"} {
 		if _, ok := v.Region(id); !ok {
 			t.Errorf("no region %s", id)
 		}
@@ -770,7 +759,7 @@ func TestWizardStepPages(t *testing.T) {
 	wantRedirect(t, w.get("/setup", w.token), "/setup/install")
 	wantRedirect(t, w.get("/setup/vps", w.token), "/setup/install")
 	wantRedirect(t, w.get("/setup?step=review", w.token), "/setup/review")
-	if p := w.page("/install?how=manual"); !strings.Contains(p, `href="/setup/install?how=ssh"`) {
+	if p := w.page("/install?how=manual"); !strings.Contains(p, `href="/setup/install/connect"`) {
 		t.Errorf("the install step doesn't link its SSH path:\n%s", p)
 	}
 }

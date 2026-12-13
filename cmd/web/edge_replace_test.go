@@ -80,19 +80,19 @@ func TestWizardAsksBeforeReplacing(t *testing.T) {
 	w.s.edge().steps.send = askingSend(&owners, w.call)
 	w.testSSH("ubuntu", nil)
 
-	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup/install?how=ssh")
+	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup/install/install")
 	r := w.lastOp()
 	if r.OK || r.Result.Replace != "/setup/ssh/deploy" || len(owners) != 1 || owners[0].Replace {
 		t.Fatalf("ask: %+v, owners %+v", r.Result, owners)
 	}
-	p := strings.ReplaceAll(w.page("/install?how=ssh"), "&#39;", "’")
+	p := strings.ReplaceAll(w.page("/install/install"), "&#39;", "’")
 	for _, want := range []string{askedText, `action="/setup/ssh/deploy"`, `name="confirm" value="replace"`, "Replace them and install"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
 
-	wantRedirect(t, w.post("/setup/ssh/deploy", url.Values{"confirm": {"replace"}}), "/setup/install?how=ssh")
+	wantRedirect(t, w.post("/setup/ssh/deploy", url.Values{"confirm": {"replace"}}), "/setup/install/install")
 	if r := w.lastOp(); !r.OK || len(owners) != 2 || !owners[1].Replace {
 		t.Fatalf("replace: %+v, owners %+v", r.Result, owners)
 	}
