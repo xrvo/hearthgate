@@ -384,6 +384,10 @@ type applySteps struct {
 	// checksAfterCA is checks right after tls.ca changed: the endpoint
 	// check waits for the new certificates (UX13). nil runs checks.
 	checksAfterCA func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
+	// dropCerts waits, after a change of CA wrote caddy.json with the
+	// certificates held back, until Caddy has dropped the old ones (UX16).
+	// nil writes no hold.
+	dropCerts func(ctx context.Context, cfg *config.Settings, p project.Progress)
 }
 
 // Apply's waits.
@@ -401,7 +405,16 @@ var (
 )
 
 func defaultApplySteps() applySteps {
-	return applySteps{waitHome: waitHomeReload, checks: runChecks, checksAfterCA: runChecksAfterCA}
+	return applySteps{waitHome: waitHomeReload, checks: runChecks, checksAfterCA: runChecksAfterCA, dropCerts: waitCertsDropped}
+}
+
+// waitCertsDropped waits until Caddy presents no certificate for cfg's
+// hostnames, or a bounded while (UX16, project.WaitCertsDropped).
+func waitCertsDropped(ctx context.Context, cfg *config.Settings, p project.Progress) {
+	say := func(text string) { p.Emit(project.Event{Kind: project.EventLog, Step: stepDrop, Text: text}) }
+	if project.WaitCertsDropped(ctx, cfg, project.DropWait, project.DropBlind, project.DropEvery, say) {
+		say("Caddy has dropped it.")
+	}
 }
 
 // waitHomeReload gives Caddy time to load caddy.json (--watch picks it up in
@@ -481,7 +494,11 @@ func runChecksWith(ctx context.Context, cfg *config.Settings, c *remote.Client, 
 const (
 	stepHome = "home" // Caddy loads caddy.json
 	stepEdge = "edge" // the edge part: sent, or handed to the user
+	stepDrop = "drop" // UX16: Caddy drops the old CA's certificates
 )
+
+// dropText is the drop step's title (UX16).
+const dropText = "Asking Caddy to drop the old certificate"
 
 // homeWireGuardText is Apply's result when home's WireGuard has new files
 // to pick up, which it does by itself after Apply ends.
@@ -496,12 +513,19 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	homeWG := needs(home, render.ActionHomeWireGuard)
 	caddy := needs(home, render.ActionNone)
 	newCA := caddy && o.caChanges(pd) // UX13: read before the write
+	// UX16: a cached certificate outlives a reload that only changes the
+	// CA, so Caddy is first asked to manage none, then the new CA's.
+	drop := newCA && len(cfg.Publish) > 0 && o.apply.dropCerts != nil
 	send := o.apply.sendEdge
 	if send == nil && cfg.Edge.SSH != nil { // CH2
 		send = sendEdgeOverSSH
 	}
 
-	steps := []opStep{{Key: project.StepWrite, Title: "Write the home files"}}
+	var steps []opStep
+	if drop {
+		steps = append(steps, opStep{Key: stepDrop, Title: dropText})
+	}
+	steps = append(steps, opStep{Key: project.StepWrite, Title: "Write the home files"})
 	if caddy {
 		steps = append(steps, opStep{Key: stepHome, Title: "Caddy loads its new file"})
 	}
@@ -535,7 +559,25 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					o.s.kickAfterApply(sent)
 				}
 			}()
+			undo := func() error { return nil }
+			if drop {
+				p.Emit(project.Event{Kind: project.EventStep, Step: stepDrop, Title: dropText})
+				p.Emit(project.Event{Kind: project.EventLog, Step: stepDrop, Text: "Until the new certificate comes, visitors get a TLS error."})
+				if undo, err = o.project().HoldCaddyCerts(ctx, cfg); err != nil {
+					return res, fmt.Errorf("asking Caddy to drop the old certificate: %w", err)
+				}
+				o.apply.dropCerts(ctx, cfg, p)
+				if err := ctx.Err(); err != nil {
+					if uerr := undo(); uerr != nil {
+						return res, fmt.Errorf("stopped with Caddy's certificates held back, and caddy.json couldn't be put back (%v): apply again", uerr)
+					}
+					return res, err
+				}
+			}
 			if _, err := o.project().ApplyPlan(pd.plan, o.s.edgeHas(), false, p); err != nil {
+				if uerr := undo(); uerr != nil {
+					return res, fmt.Errorf("writing the home files: %w; Caddy's certificates are still held back (%v): apply again", err, uerr)
+				}
 				return res, fmt.Errorf("writing the home files: %w", err)
 			}
 			if len(edge) > 0 {
