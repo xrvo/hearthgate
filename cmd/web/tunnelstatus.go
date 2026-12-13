@@ -73,7 +73,8 @@ func tunnelMessages(in tunnelInput) []tunnelMsg {
 	probe := config.GatewayAlias + ":" + strconv.Itoa(config.EdgeHashPort)
 	switch in.Gateway.Status {
 	case monitor.TunnelUp:
-		out = append(out, tunnelMsg{Kind: "ok", Title: "The tunnel is up.", Text: "The edge runs the files Hearthgate generated."})
+		// Nothing to say: a notice is for something to do or know, and the
+		// status line already says all is well.
 	case monitor.TunnelOldFiles:
 		m := tunnelMsg{Kind: "warn", Title: "The edge runs older files.",
 			More: "The tunnel is up, but the edge's answer on " + probe + " isn't the one for the files Hearthgate last generated."}
