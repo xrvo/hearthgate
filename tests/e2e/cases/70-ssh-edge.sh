@@ -195,7 +195,6 @@ else
 	echo "--- home wireguard"; home logs --tail 10 wireguard 2>&1 || true
 	echo "--- edge wireguard"; edge logs --tail 10 wireguard 2>&1 || true
 fi
-if ce2_fetch_ok app.e2e.test 90; then pass "app.e2e.test answers through the SSH-installed edge"; else fail "app.e2e.test answers through the SSH-installed edge"; fi
 # Install shows how it went (once the install's wait for home ends), with the
 # output box; the wizard may close by itself meanwhile.
 for _ in $(seq 1 45); do
@@ -210,6 +209,11 @@ else fail "Install says the edge runs, shows the output and goes on to Go live";
 rc=closed
 [ "$(ui_code "$SETUP_SSH")" = 200 ] && rc=$(ui_post "$SETUP_SSH" /setup/finish)
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
+# UX14: closing the wizard releases Caddy's certificate hold if Go live hasn't
+# (here home's probe of the stand-in VPS's 443 doesn't answer: it forwards
+# WireGuard only), so the certificate comes once the wizard is closed.
+if ce2_fetch_ok app.e2e.test 90; then pass "app.e2e.test answers through the SSH-installed edge"; else fail "app.e2e.test answers through the SSH-installed edge"; home logs --tail 5 caddy 2>&1 | cut -c1-300 || true; fi
+if ! vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q disable_certificates; then pass "caddy.json holds no certificate back once the wizard is closed"; else fail "caddy.json holds no certificate back once the wizard is closed"; fi
 if ui_wait 60 /review 'Nothing to apply'; then pass "after the SSH install nothing is pending"; else fail "after the SSH install nothing is pending"; fi
 # Installing again: the directory is Hearthgate's now, so nothing asks.
 rc=$(op_post /edge /edge/push)

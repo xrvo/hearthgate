@@ -133,7 +133,7 @@ func commands(cs project.Changes) []string {
 // data folder, the home files under Out, edge.address resolved through
 // lookup.
 func (o *opsState) project() *project.Project {
-	return &project.Project{Dir: o.s.dir, Out: o.s.out, Resolve: o.lookup}
+	return &project.Project{Dir: o.s.dir, Out: o.s.out, Resolve: o.lookup, WizardOpen: o.s.wizardMarked} // UX14: WizardOpen
 }
 
 // compute renders hearthgate.yml (Prepare) and compares the result with
@@ -464,11 +464,12 @@ func runChecksWith(ctx context.Context, cfg *config.Settings, c *remote.Client, 
 	p.Emit(project.Event{Kind: project.EventStep, Step: "dns", Title: "DNS"})
 	project.CheckDNS(ctx, checksLookup, cfg, project.FindingsTo(p, "dns")) // TR2: was net.DefaultResolver.LookupHost
 	p.Emit(project.Event{Kind: project.EventStep, Step: "endpoints", Title: "Public endpoints"})
+	endpoints := withCertCause(cfg, time.Now, project.FindingsTo(p, "endpoints")) // UX14: Caddy's reason
 	if waitCerts {
 		say := func(text string) { p.Emit(project.Event{Kind: project.EventLog, Step: "endpoints", Text: text}) }
-		project.WaitEndpoints(ctx, cfg, certWait, certWaitEvery, say, project.FindingsTo(p, "endpoints"))
+		project.WaitEndpoints(ctx, cfg, certWait, certWaitEvery, say, endpoints)
 	} else {
-		project.CheckEndpoints(ctx, cfg, project.FindingsTo(p, "endpoints"))
+		project.CheckEndpoints(ctx, cfg, endpoints)
 	}
 	if c != nil {
 		p.Emit(project.Event{Kind: project.EventStep, Step: "home-firewall", Title: "Home firewall, probed from the edge"})

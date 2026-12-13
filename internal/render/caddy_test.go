@@ -37,7 +37,7 @@ func caddySettings(t *testing.T, yaml string) *config.Settings {
 
 func caddyRender(t *testing.T, s *config.Settings) (string, map[string]any) {
 	t.Helper()
-	files, err := RenderCaddy(Input{Settings: s})
+	files, err := RenderCaddy(Input{Settings: s, CaddyTLSLog: true}) // as with the caddy-logs volume
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestCaddyFeatures(t *testing.T) {
 		`"host": [`+"\n"+`                    "docs.example.com"`, // lowercased by the settings
 		`"dial": "paperless:8000"`, `"dial": "immich-server:2283"`,
 		`"module": "acme"`, `"email": "you@example.com"`)
-	for _, bad := range []string{"log", "disable_redirects", "http-01", "challenges", "Docs", "\"ca\"", "internal", "{env", "{file"} {
+	for _, bad := range []string{"access", "disable_redirects", "automatic_https", "@id", "http-01", "challenges", "Docs", "\"ca\"", "internal", "{env", "{file"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("caddy.json holds %q", bad)
 		}
@@ -125,6 +125,9 @@ func TestCaddyFeatures(t *testing.T) {
 		allow := pp["allow"].([]any)
 		if len(allow) != 1 || allow[0] != config.DMZHomeIP+"/32" || pp["fallback_policy"] != "REJECT" || pp["timeout"] != float64(5e9) {
 			t.Errorf("%s PROXY wrapper = %v, want allow [%s/32], REJECT, 5 s", name, pp, config.DMZHomeIP)
+		}
+		if _, has := srv["logs"]; has {
+			t.Errorf("%s has an access log", name)
 		}
 		if _, has := srv["routes"]; has != (name == "srv0") {
 			t.Errorf("%s routes present = %v", name, has)
@@ -271,5 +274,79 @@ func TestCaddyFirstStart(t *testing.T) {
 	}
 	if !bytes.HasSuffix([]byte(CaddyFirstStart), []byte("\n")) {
 		t.Error("no trailing newline")
+	}
+}
+
+// UX14: the hold, the kick and the TLS log.
+func TestCaddyHoldKickAndTLSLog(t *testing.T) {
+	s := caddySettings(t, caddySample)
+	render := func(in Input) (string, map[string]any) {
+		t.Helper()
+		in.Settings = s
+		files, err := RenderCaddy(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v map[string]any
+		if err := json.Unmarshal(files[HomeCaddyJSON].Content, &v); err != nil {
+			t.Fatal(err)
+		}
+		return string(files[HomeCaddyJSON].Content), v
+	}
+	srv0 := func(v map[string]any) map[string]any {
+		return v["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)["srv0"].(map[string]any)
+	}
+	policy := func(v map[string]any) map[string]any {
+		return v["apps"].(map[string]any)["tls"].(map[string]any)["automation"].(map[string]any)["policies"].([]any)[0].(map[string]any)
+	}
+
+	// Hold off: no automatic_https, no @id.
+	plain, v := render(Input{})
+	if _, has := srv0(v)["automatic_https"]; has {
+		t.Error("automatic_https without the hold")
+	}
+	if _, has := policy(v)["@id"]; has {
+		t.Error("@id without a kick")
+	}
+	// Hold on: srv0 alone gets disable_certificates, and nothing else changes.
+	held, hv := render(Input{CaddyHold: true})
+	ah, ok := srv0(hv)["automatic_https"].(map[string]any)
+	if !ok || len(ah) != 1 || ah["disable_certificates"] != true {
+		t.Errorf("held srv0 automatic_https = %v", srv0(hv)["automatic_https"])
+	}
+	srv1 := hv["apps"].(map[string]any)["http"].(map[string]any)["servers"].(map[string]any)["srv1"].(map[string]any)
+	if _, has := srv1["automatic_https"]; has {
+		t.Error("srv1 holds too")
+	}
+	if strings.Replace(held, `"automatic_https": {`+"\n"+`            "disable_certificates": true`+"\n"+`          },`+"\n"+`          `, "", 1) != plain {
+		t.Errorf("the hold changes more than srv0's automatic_https:\n%s", held)
+	}
+	// Kick: the policy's @id.
+	_, kv := render(Input{CaddyKick: "hg-kick-1797162699"})
+	if policy(kv)["@id"] != "hg-kick-1797162699" {
+		t.Errorf("@id = %v", policy(kv)["@id"])
+	}
+	for _, bad := range []string{"hg-kick-", "hg-kick-1234567890123", "hg-kick-12a", "kick-1", "hg-kick-1\n", "hg-kick-1\"}", " hg-kick-1", "{env.X}"} {
+		if _, err := RenderCaddy(Input{Settings: s, CaddyKick: bad}); err == nil {
+			t.Errorf("kick %q rendered", bad)
+		}
+	}
+	// The logging block: none without the caddy-logs volume (Caddy would
+	// refuse the whole config without /logs), else the constant of
+	// spikes/ux14/FINDINGS.md § 3.
+	if _, has := v["logging"]; has || strings.Contains(plain, "logging") {
+		t.Error("a logging block without CaddyTLSLog")
+	}
+	_, v = render(Input{CaddyTLSLog: true})
+	lg, _ := json.Marshal(v["logging"])
+	want := `{"logs":{"tls":{"encoder":{"format":"json"},"include":["tls"],"level":"INFO","writer":{"filename":"/logs/tls.log","mode":"0644","output":"file","roll_compression":"none","roll_keep":3,"roll_size_mb":1}}}}`
+	if string(lg) != want {
+		t.Errorf("logging = %s\nwant %s", lg, want)
+	}
+	for _, in := range []Input{{CaddyHold: true, CaddyTLSLog: true}, {CaddyKick: "hg-kick-5", CaddyTLSLog: true}} {
+		_, x := render(in)
+		if lx, _ := json.Marshal(x["logging"]); string(lx) != want {
+			t.Errorf("%+v: logging = %s", in, lx)
+		}
 	}
 }

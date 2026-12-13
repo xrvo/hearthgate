@@ -41,6 +41,8 @@ if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL
 else
 	fail "home's wg0.conf and caddy.json are in their volumes"
 fi
+# UX14: until Go live sees the edge answer and the tunnel up, Caddy asks for no certificate.
+if vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q '"disable_certificates": true'; then pass "Generate's caddy.json holds certificates back"; else fail "Generate's caddy.json holds certificates back"; fi
 
 # The manual path: the user downloads the edge files and unpacks them on the VPS.
 rc=$(ui_download /edge/bundle "$RUN/edge.tar.gz")
@@ -73,6 +75,10 @@ else
 	echo "--- caddy"; home logs --tail 15 caddy 2>&1 || true
 	echo "--- edge nginx"; edge logs --tail 15 nginx 2>&1 || true
 fi
+# UX14: Go live released the hold, and Caddy's TLS log, which Hearthgate reads, says the certificate came.
+if ! vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q disable_certificates; then pass "Go live released the certificate hold"; else fail "Go live released the certificate hold"; fi
+tls_log=$(vol_cat "${HOME_PROJECT}_caddy-logs" tls.log 2>/dev/null || true)
+if grep -q '"msg":"certificate obtained successfully","identifier":"app.e2e.test"' <<<"$tls_log"; then pass "Caddy's TLS log in caddy-logs says app.e2e.test's certificate was obtained"; else fail "Caddy's TLS log in caddy-logs says app.e2e.test's certificate was obtained"; tail -3 <<<"$tls_log" | cut -c1-300; fi
 # A client on the edge's own network reaches nginx with its own address, so
 # the address the app sees must be exactly that one.
 client=$(docker run --rm --network hearthgate-edge --add-host app.e2e.test:10.211.0.3 "$ALPINE" \
@@ -98,6 +104,8 @@ rc=closed
 [ "$(ui_code /setup/install/golive)" = 200 ] && rc=$(ui_post /setup/install/golive /setup/finish)
 [ "$rc" != 303 ] && [ "$(ui_code /setup/install/golive)" != 200 ] && rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
+host_page=$(ui_text "/hostname?name=app.e2e.test")
+if grep -q "app.e2e.test" <<<"$host_page" && ! grep -qE "Try again now|refusing new tries|couldn&#39;t reach|couldn't reach" <<<"$host_page"; then pass "with the certificate obtained, the hostname page names no certificate problem"; else fail "with the certificate obtained, the hostname page names no certificate problem"; grep -oE ".{0,80}(Try again now|refusing|reach).{0,120}" <<<"$host_page" | head -3; fi
 edge_hash=$(ui_field /edge hash)
 rc=$(ui_post /edge /edge/copied --data-urlencode "hash=$edge_hash")
 if [ -n "$edge_hash" ] && [ "$rc" = 303 ]; then pass "the Edge page marks the hand-copied files done"; else fail "the Edge page marks the hand-copied files done ($rc, hash '$edge_hash')"; fi

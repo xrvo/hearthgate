@@ -330,7 +330,7 @@ home. A live region (setup-watch). There is no "I've installed it" button:
 {{define "wizard-watch"}}{{with .Install}}{{if and (eq .Gen "done") (eq .Sub "golive")}}
 <ol class="cps">
 {{- range .Watch.Items}}
-<li class="cp {{.State}}"><span class="sb">{{template "wizard-icon" .State}}</span><span class="ctext"><span class="cl">{{.Label}}</span><span class="cs">{{.Sub}}</span></span></li>
+<li class="cp {{.State}}"><span class="sb">{{template "wizard-icon" .State}}</span><span class="ctext"><span class="cl">{{.Label}}</span><span class="cs">{{.Sub}}</span>{{template "more" .More}}</span></li>
 {{- end}}
 </ol>
 {{- if .Watch.Done}}

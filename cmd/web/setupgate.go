@@ -96,10 +96,36 @@ func (s *server) startWatching() {
 type quietStore struct {
 	*monitor.HistoryStore
 	done func() bool
+	// on, when set, sees each event kept (UX14: the tunnel back up kicks
+	// Caddy's certificates). It must not block.
+	on func(monitor.Event)
+	// sampled, when set, is told of each probe or gateway sample before
+	// setup is done (UX14: the wizard's certificate hold ends once the path
+	// is up, whether or not its page is open). It must not block.
+	sampled func()
 }
 
 func (q quietStore) AddEvent(e monitor.Event) {
 	if q.done() {
 		q.HistoryStore.AddEvent(e)
+		if q.on != nil {
+			q.on(e)
+		}
+	}
+}
+
+func (q quietStore) AddProbe(p monitor.ProbeSample) {
+	q.HistoryStore.AddProbe(p)
+	q.tell()
+}
+
+func (q quietStore) AddGateway(g monitor.GatewaySample) {
+	q.HistoryStore.AddGateway(g)
+	q.tell()
+}
+
+func (q quietStore) tell() {
+	if q.sampled != nil && !q.done() {
+		q.sampled()
 	}
 }

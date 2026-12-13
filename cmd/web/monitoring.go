@@ -26,7 +26,10 @@ func newMonitoredServer(st Startup) (UI, error) {
 		return nil, err
 	}
 	go s.updates.run(s.ctx) // CX4: asks nothing while the check is off
-	s.startAddressWatch()   // CR1
+	if s.setupDone() {
+		go s.releaseCaddyHold("start-up after setup") // UX14: a hold left by a crash
+	}
+	s.startAddressWatch() // CR1
 	return s, nil
 }
 
@@ -52,8 +55,8 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		EdgeHash:   s.lastEdgeHash,
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
-		Store:   quietStore{store, s.setupDone}, // UX3: no events before setup is done
-		Config:  s.monitorConfig,                // UX3: nothing sampled before there is a project to watch
+		Store:   quietStore{HistoryStore: store, done: s.setupDone, on: s.onMonitorEvent, sampled: s.holdSampled}, // UX3: no events before setup is done; UX14
+		Config:  s.monitorConfig,                                                                                  // UX3: nothing sampled before there is a project to watch
 		Probe:   probe,
 		Gateway: gateway,
 		Edge:    edge,

@@ -38,13 +38,65 @@ var (
 	caddyHostnameRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	caddyTargetRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 	caddyEmailRe    = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+	// UX14: Input.CaddyKick, the TLS policy's "@id".
+	caddyKickRe = regexp.MustCompile(`^` + CaddyKickPrefix + `[0-9]{1,12}$`)
+)
+
+// UX14: Caddy's TLS log, the one file Caddy writes that Hearthgate reads. The
+// caddy-logs volume is mounted read-write at CaddyLogDir in Caddy and
+// read-only in Hearthgate (project.CaddyTLSLogPath); Caddy rolls it at 1 MB,
+// keeping 3 (spikes/ux14/FINDINGS.md § 3).
+const (
+	CaddyLogDir     = "/logs"
+	CaddyTLSLogFile = CaddyLogDir + "/tls.log"
+	// CaddyKickPrefix starts Input.CaddyKick: "hg-kick-<unix seconds>".
+	CaddyKickPrefix = "hg-kick-"
 )
 
 // The parts of Caddy's JSON config that Hearthgate writes. Field order is
 // the output order; the only map (servers) is sorted by encoding/json.
 type caddyConfig struct {
-	Admin caddyAdmin `json:"admin"`
-	Apps  caddyApps  `json:"apps"`
+	Admin   caddyAdmin    `json:"admin"`
+	Logging *caddyLogging `json:"logging,omitempty"` // UX14: only with Input.CaddyTLSLog
+	Apps    caddyApps     `json:"apps"`
+}
+
+// caddyLogging is a constant: Caddy's tls loggers as JSON lines to
+// CaddyTLSLogFile, beside the default log on stderr (UX14).
+type caddyLogging struct {
+	Logs map[string]caddyLog `json:"logs"`
+}
+
+type caddyLog struct {
+	Writer  caddyLogWriter  `json:"writer"`
+	Encoder caddyLogEncoder `json:"encoder"`
+	Level   string          `json:"level"`
+	Include []string        `json:"include"`
+}
+
+type caddyLogWriter struct {
+	Output          string `json:"output"`
+	Filename        string `json:"filename"`
+	Mode            string `json:"mode"`
+	RollSizeMB      int    `json:"roll_size_mb"`
+	RollKeep        int    `json:"roll_keep"`
+	RollCompression string `json:"roll_compression"`
+}
+
+type caddyLogEncoder struct {
+	Format string `json:"format"`
+}
+
+// tlsLogging is the logging block caddy.json holds when Caddy has the
+// caddy-logs volume (Input.CaddyTLSLog).
+func tlsLogging() *caddyLogging {
+	return &caddyLogging{Logs: map[string]caddyLog{"tls": {
+		Writer: caddyLogWriter{Output: "file", Filename: CaddyTLSLogFile, Mode: "0644",
+			RollSizeMB: 1, RollKeep: 3, RollCompression: "none"},
+		Encoder: caddyLogEncoder{Format: "json"},
+		Level:   "INFO",
+		Include: []string{"tls"},
+	}}}
 }
 
 type caddyAdmin struct {
@@ -62,6 +114,7 @@ type caddyHTTPApp struct {
 
 type caddyServer struct {
 	Listen            []string       `json:"listen"`
+	AutomaticHTTPS    *caddyAutoHTTP `json:"automatic_https,omitempty"` // UX14: the hold
 	ReadHeaderTimeout time.Duration  `json:"read_header_timeout,omitempty"`
 	IdleTimeout       time.Duration  `json:"idle_timeout,omitempty"`
 	ListenerWrappers  []caddyWrapper `json:"listener_wrappers"`
@@ -70,6 +123,12 @@ type caddyServer struct {
 
 // caddyWrapper is a listener wrapper: proxy_protocol (with the other
 // fields) or tls (Wrapper alone).
+// caddyAutoHTTP holds certificates back (UX14): Caddy serves the routes and
+// asks no authority for a certificate.
+type caddyAutoHTTP struct {
+	DisableCertificates bool `json:"disable_certificates"`
+}
+
 type caddyWrapper struct {
 	Wrapper        string        `json:"wrapper"`
 	Timeout        time.Duration `json:"timeout,omitempty"` // Caddy reads an integer as nanoseconds
@@ -105,8 +164,11 @@ type caddyAutomation struct {
 }
 
 // caddyPolicy has no subjects, so it covers every site, like the
-// Caddyfile's global cert_issuer and local_certs did.
+// Caddyfile's global cert_issuer and local_certs did. ID (UX14) is a kick:
+// a changed "@id" makes Caddy reload, which cancels its certificate retries'
+// backoff and tries again at once.
 type caddyPolicy struct {
+	ID      string        `json:"@id,omitempty"`
 	Issuers []caddyIssuer `json:"issuers"`
 }
 
@@ -124,7 +186,20 @@ func renderCaddy(in Input) (Files, error) {
 	if err := checkCaddyInput(in.Settings); err != nil {
 		return nil, fmt.Errorf("caddy.json: %w", err)
 	}
-	out, err := json.MarshalIndent(caddyFromSettings(in.Settings), "", "  ")
+	if in.CaddyKick != "" && !caddyKickRe.MatchString(in.CaddyKick) {
+		return nil, fmt.Errorf("caddy.json: kick %q is not %s<digits>", in.CaddyKick, CaddyKickPrefix)
+	}
+	c := caddyFromSettings(in.Settings)
+	if in.CaddyHold {
+		srv0 := c.Apps.HTTP.Servers["srv0"]
+		srv0.AutomaticHTTPS = &caddyAutoHTTP{DisableCertificates: true}
+		c.Apps.HTTP.Servers["srv0"] = srv0
+	}
+	c.Apps.TLS.Automation.Policies[0].ID = in.CaddyKick
+	if in.CaddyTLSLog {
+		c.Logging = tlsLogging()
+	}
+	out, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("caddy.json: %w", err)
 	}
@@ -168,7 +243,8 @@ func checkCaddyInput(s *config.Settings) error {
 //   - both listeners take the client's address from a PROXY header and
 //     accept connections from home WireGuard's dmz address only (the one
 //     that forwards the tunnel); anyone else is refused, header or not;
-//   - no admin endpoint and no access log.
+//   - no admin endpoint and no access log; with Input.CaddyTLSLog the tls
+//     loggers go to CaddyTLSLogFile as well (UX14).
 func caddyFromSettings(s *config.Settings) caddyConfig {
 	proxy := caddyWrapper{
 		Wrapper:        "proxy_protocol",

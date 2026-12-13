@@ -95,7 +95,7 @@ func TestNoMonitoringBeforeSetup(t *testing.T) {
 	if d := w.s.dashStatus(nil, ""); d.Title != "Not set up yet" || d.State != monitor.MapUnknown || !d.Setup {
 		t.Errorf("status before setup: %+v", d)
 	}
-	q := quietStore{monitor.NewHistoryStore(monitor.StoreOptions{}), w.s.setupDone}
+	q := quietStore{HistoryStore: monitor.NewHistoryStore(monitor.StoreOptions{}), done: w.s.setupDone}
 	q.AddEvent(monitor.Event{At: now, Kind: monitor.EventTunnelDown})
 	if got := q.Events(time.Time{}, now.Add(time.Hour)); len(got) != 0 {
 		t.Errorf("events kept before setup: %+v", got)
@@ -120,7 +120,7 @@ func TestNoMonitoringBeforeSetup(t *testing.T) {
 			t.Errorf("closing the wizard didn't kick %s: %v", src, kicks)
 		}
 	}
-	q = quietStore{monitor.NewHistoryStore(monitor.StoreOptions{}), w.s.setupDone}
+	q = quietStore{HistoryStore: monitor.NewHistoryStore(monitor.StoreOptions{}), done: w.s.setupDone}
 	q.AddEvent(monitor.Event{At: now, Kind: monitor.EventTunnelDown})
 	if got := q.Events(time.Time{}, now.Add(time.Hour)); len(got) != 1 {
 		t.Errorf("events after setup: %+v", got)

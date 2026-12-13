@@ -2,6 +2,27 @@
   "admin": {
     "disabled": true
   },
+  "logging": {
+    "logs": {
+      "tls": {
+        "writer": {
+          "output": "file",
+          "filename": "/logs/tls.log",
+          "mode": "0644",
+          "roll_size_mb": 1,
+          "roll_keep": 3,
+          "roll_compression": "none"
+        },
+        "encoder": {
+          "format": "json"
+        },
+        "level": "INFO",
+        "include": [
+          "tls"
+        ]
+      }
+    }
+  },
   "apps": {
     "http": {
       "servers": {

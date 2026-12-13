@@ -86,6 +86,8 @@ var supportData = []supportFile{
 	{fileEdgeCopied, "What Hearthgate last knew the edge to have, as hashes"},
 	{fileEdgeOnEdge, "The edge files at their last mark, keys as SHA-256"},
 	{fileWizardRun, "Whether the setup wizard has run"},
+	{project.CaddyHoldFile, "Whether caddy.json holds certificates back until the wizard sees the path (UX14)"},
+	{project.CaddyKickFile, "When Caddy was last asked to try for its certificates again (UX14)"},
 	{lastWriteName, "The hash of the config editor's last write"},
 	{fileTLSCert, "The UI's certificate (public)"},
 }

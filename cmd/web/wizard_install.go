@@ -249,7 +249,7 @@ type wizWatch struct {
 }
 
 // wizItem is one line of the checklist. State is ok, warn, run, wait or fail.
-type wizItem struct{ ID, Label, Sub, State string }
+type wizItem struct{ ID, Label, Sub, State, More string } // More: UX14, the authority's own words
 
 // wizardInstallPage builds the install step for the page and for its live
 // regions: sub-step sub, or Generate's status page with "". how is the path
@@ -636,6 +636,11 @@ type watchInput struct {
 	// EdgeSince and TunnelSince: when the edge was first seen answering and
 	// the tunnel first seen up; zero while they aren't.
 	EdgeSince, TunnelSince time.Time
+
+	// UX14: Held while caddy.json asks for no certificate yet; Cert is what
+	// Caddy's TLS log says about Host.
+	Held bool
+	Cert project.CertLog
 }
 
 // edgeAnswers reports whether the probe reached the edge's public port: it
@@ -710,21 +715,46 @@ func watchItems(in watchInput) []wizItem {
 	if host == "" {
 		host = "the hostname"
 	}
-	cert := wizItem{ID: "cert", Label: "Certificate for " + host, State: "run", Sub: "the first visit: Caddy is getting one"}
+	cert := wizItem{ID: "cert", Label: "Certificate for " + host, State: "run", Sub: askingText(cfg.TLS.CA, host)}
+	if in.Held {
+		cert.Sub = "Caddy asks for it once the edge answers and the tunnel is up"
+	}
+	// UX14: Caddy's own reason, from a try made since the tunnel came up.
+	cause, raw, hasCause := "", "", false
+	if !in.TunnelSince.IsZero() && !in.Cert.ErrAt.Before(in.TunnelSince) {
+		cause, raw, hasCause = project.CertCause(in.Cert, host, cfg.TLS.CA, in.Now)
+	}
 	switch {
 	case in.HasPro && certAnswers(in.Probe):
 		cert.State = "ok"
 		cert.Sub = certText(cfg.TLS.CA, in.Probe.CertExpiry, in.Now)
 	case in.HasPro && cfg.TLS.CA != config.CAInternal && (in.Probe.DNS == monitor.DNSElsewhere || in.Probe.DNS == monitor.DNSMissing):
 		cert.State, cert.Sub = "warn", "not yet: Let’s Encrypt needs DNS pointing at "+cfg.Edge.Address
+	case hasCause && in.Cert.RateLimited(in.Now):
+		cert.State, cert.Sub, cert.More = "fail", cause, raw
 	case !in.TunnelSince.IsZero() && in.Now.Sub(in.TunnelSince) >= wizCertGrace:
 		cert.State, cert.Sub = "fail", "no certificate "+span(in.Now.Sub(in.TunnelSince))+" after the tunnel came up"
-		if f := in.Probe.Finding; in.HasPro && f != nil && f.Hop == project.HopCertificate {
+		if f := in.Probe.Finding; hasCause {
+			cert.Sub, cert.More = cause, raw
+		} else if in.HasPro && f != nil && f.Hop == project.HopCertificate {
 			cert.Sub = f.Message
 		}
+	case hasCause:
+		cert.Sub, cert.More = cause, raw
 	}
 	add(cert)
 	return items
+}
+
+// askingText is the certificate row while Caddy asks for it (UX14).
+func askingText(ca, host string) string {
+	switch ca {
+	case config.CAInternal:
+		return "Caddy is making " + host + "’s certificate"
+	case config.CALetsEncryptStaging:
+		return "Asking Let’s Encrypt (practice) for " + host + "’s certificate"
+	}
+	return "Asking Let’s Encrypt for " + host + "’s certificate"
 }
 
 func certText(ca string, expiry, now time.Time) string {
@@ -772,6 +802,12 @@ func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
 	if tunOK {
 		s.ops.settleTunnelWait(in.GW) // CX6: an install that only timed out waiting for home ended well
 	}
+	// UX14: the path exists, so Caddy's first try can succeed.
+	if edgeOK && tunOK {
+		s.releaseCaddyHold("the edge answers and the tunnel is up")
+	}
+	in.Held = s.dir != "" && s.ops.project().CaddyHeld()
+	in.Cert = certLogs(cfg)[in.Host]
 
 	wz.mu.Lock()
 	if !edgeOK {
@@ -929,6 +965,7 @@ func (wz *wizard) complete() {
 	wz.mu.Lock()
 	wz.completed = true
 	wz.mu.Unlock()
+	wz.s.releaseCaddyHold("the setup is done") // UX14: already released at Go live, unless it failed then
 	if err := wz.s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		wz.s.log.Printf("setup: %v", err)
 	}

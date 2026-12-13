@@ -1,0 +1,311 @@
+// UX14: Caddy's first certificate waits for the path, a kick makes Caddy
+// try again now, and Caddy's TLS log says why a certificate fails.
+//
+// The hold (project/caddyhold.go): Generate sets it, so the caddy.json it
+// writes asks for no certificate; the wizard's Go live releases it once the
+// edge answers and the tunnel is up (wizard_install.go watch), and "Skip for
+// now", the wizard closing itself, a restore and a start-up after setup
+// release it too.
+//
+// The kick: once when the tunnel comes back up after being down and some
+// published hostname's certificate fails (at most once per autoKickGap), or
+// "Try again now" on the hostname page (at most once per manualKickGap).
+// Never while a hostname is rate limited by Let's Encrypt and before its
+// "retry after" time: that only earns another refusal.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
+)
+
+func init() {
+	addRoute("POST", "/hostname/cert/retry", (*server).hostnameCertRetry)
+	caddyTLSLog.Store(&project.TLSLog{Path: project.CaddyTLSLogPath})
+}
+
+var (
+	// caddyTLSLog is Caddy's TLS log, read only (the caddy-logs volume).
+	// Tests point it at a file of their own.
+	caddyTLSLog atomic.Pointer[project.TLSLog]
+
+	autoKickGap   = 10 * time.Minute
+	manualKickGap = time.Minute
+)
+
+// certLogs is what Caddy's TLS log says about cfg's hostnames; nothing when
+// it can't be read.
+func certLogs(cfg *config.Settings) project.CertLogs {
+	if cfg == nil {
+		return project.CertLogs{}
+	}
+	logs, _ := caddyTLSLog.Load().Logs(publishedNames(cfg))
+	return logs
+}
+
+func publishedNames(cfg *config.Settings) []string {
+	out := make([]string, 0, len(cfg.Publish))
+	for _, p := range cfg.Publish {
+		out = append(out, p.Hostname)
+	}
+	return out
+}
+
+// certCause is Caddy's reason host has no certificate, in a sentence, and
+// the problem as the authority put it; ok is false when the log has none.
+func (s *server) certCause(cfg *config.Settings, host string) (text, raw string, ok bool) {
+	if cfg == nil {
+		return "", "", false
+	}
+	return project.CertCause(certLogs(cfg)[host], host, cfg.TLS.CA, s.now())
+}
+
+// withCertCause adds Caddy's reason to a failing endpoint finding: the
+// sentence first, the authority's own words after it (UX13's checks).
+func withCertCause(cfg *config.Settings, now func() time.Time, next func(project.Finding)) func(project.Finding) {
+	return func(f project.Finding) {
+		if f.Status == project.StatusFail && f.Hostname != "" && (f.Hop == project.HopCertificate || f.Hop == project.HopGateway) {
+			if text, raw, ok := project.CertCause(certLogs(cfg)[f.Hostname], f.Hostname, cfg.TLS.CA, now()); ok {
+				f.Hints = append([]string{text, raw}, f.Hints...)
+			}
+		}
+		next(f)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The hold
+
+// releaseCaddyHold writes caddy.json without the hold, if it is held; why
+// is for the log.
+func (s *server) releaseCaddyHold(why string) {
+	if s.dir == "" {
+		return
+	}
+	p := s.ops.project()
+	if !p.CaddyHeld() {
+		// A stale mark (the wizard closed) holds nothing; drop it.
+		if err := p.DropCaddyHold(); err != nil {
+			s.log.Printf("certificates: %v", err)
+		}
+		return
+	}
+	cfg, err := readConfig(s.dir)
+	if err != nil {
+		s.log.Printf("certificates: the hold stays: hearthgate.yml: %v", err)
+		return
+	}
+	written, err := p.ReleaseCaddy(s.ctx, cfg)
+	switch {
+	case err != nil:
+		s.log.Printf("certificates: the hold couldn't be released: %v", err)
+	case written:
+		s.log.Printf("certificates: Caddy may ask for certificates now (%s)", why)
+	}
+}
+
+// holdSampled is the sampler's word of a new sample before setup is done:
+// once the first hostname's edge answers and the tunnel is up, the hold
+// ends, as on Go live, even with no one looking at the wizard.
+func (s *server) holdSampled() {
+	k := s.kicks()
+	k.mu.Lock()
+	busy := k.releasing
+	k.releasing = true
+	k.mu.Unlock()
+	if busy {
+		return
+	}
+	go func() {
+		defer func() {
+			k.mu.Lock()
+			k.releasing = false
+			k.mu.Unlock()
+		}()
+		if s.store == nil || s.setupDone() || !s.ops.project().CaddyHeld() {
+			return
+		}
+		cfg, err := readConfig(s.dir)
+		if err != nil || len(cfg.Publish) == 0 {
+			return
+		}
+		now, set := s.now(), s.monitorSettings()
+		p, okP := s.store.LatestProbe(cfg.Publish[0].Hostname)
+		g, okG := s.store.LatestGateway()
+		if okP && okG && !monitor.Stale(p.At, now, set.Cadence(monitor.SourceProbe)) && !monitor.Stale(g.At, now, set.Cadence(monitor.SourceGateway)) &&
+			edgeAnswers(p) && tunnelUp(g) {
+			s.releaseCaddyHold("the edge answers and the tunnel is up")
+		}
+	}()
+}
+
+// ---------------------------------------------------------------------------
+// The kick
+
+type kickState struct {
+	mu        sync.Mutex
+	lastAuto  time.Time
+	releasing bool // holdSampled's check runs
+}
+
+var kickStates sync.Map // *server → *kickState
+
+func (s *server) kicks() *kickState {
+	v, _ := kickStates.LoadOrStore(s, &kickState{})
+	return v.(*kickState)
+}
+
+// errKick is why a kick didn't happen, in words for the page.
+type errKick struct{ text string }
+
+func (e errKick) Error() string { return e.text }
+
+// kickRefusal says why a kick can't happen now, or ""; limited says the
+// reason is Let's Encrypt's rate limit.
+func (s *server) kickRefusal(cfg *config.Settings, auto bool) (why string, limited bool) {
+	now := s.now()
+	if !s.setupDone() {
+		return "The setup isn’t finished: Caddy asks for certificates once the wizard sees the path.", false
+	}
+	if host, until, ok := certLogs(cfg).RateLimited(publishedNames(cfg), now); ok {
+		return "Let’s Encrypt is refusing new tries for " + host + " until " + project.ClockText(until, now) +
+			", so Hearthgate won’t ask Caddy to try before then.", true
+	}
+	if auto {
+		k := s.kicks()
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if !k.lastAuto.IsZero() && now.Sub(k.lastAuto) < autoKickGap {
+			return "Caddy was asked less than 10 minutes ago.", false
+		}
+		k.lastAuto = now
+		return "", false
+	}
+	if last := s.ops.project().LastCaddyKick(); !last.IsZero() && now.Sub(last) < manualKickGap {
+		return "Caddy was asked to try again at " + project.ClockText(last, now) + ". Give it a minute.", false
+	}
+	return "", false
+}
+
+// kickCaddy asks Caddy to try for its certificates again now. written is
+// false when caddy.json has changes waiting for Apply (Caddy tries again
+// when Apply writes them).
+func (s *server) kickCaddy(ctx context.Context, cfg *config.Settings, auto bool) (written bool, err error) {
+	if why, _ := s.kickRefusal(cfg, auto); why != "" {
+		return false, errKick{why}
+	}
+	if !s.opLock.TryLock() {
+		return false, errKick{"Another operation is running. Try again once it has finished."}
+	}
+	defer s.opLock.Unlock()
+	written, err = s.ops.project().KickCaddy(ctx, cfg, s.now())
+	if err == nil {
+		s.log.Printf("certificates: asked Caddy to try again (written: %v)", written)
+	}
+	return written, err
+}
+
+// certFailing reports whether host's certificate fails: Caddy's last word
+// for it is a failure, or the latest probe saw a certificate that isn't
+// valid.
+func (s *server) certFailing(logs project.CertLogs, host string) bool {
+	if logs[host].Failing() {
+		return true
+	}
+	p, ok := s.reader().LatestProbe(host)
+	return ok && p.Finding != nil && p.Finding.Hop == project.HopCertificate && p.Finding.Status == project.StatusFail
+}
+
+// onMonitorEvent is the sampler's events once setup is done: the tunnel
+// back up after being down kicks Caddy when a certificate fails.
+func (s *server) onMonitorEvent(e monitor.Event) {
+	if e.Kind != monitor.EventTunnelUp {
+		return
+	}
+	go s.kickAfterTunnel()
+}
+
+func (s *server) kickAfterTunnel() {
+	cfg, err := readConfig(s.dir)
+	if err != nil {
+		return
+	}
+	logs := certLogs(cfg)
+	failing := false
+	for _, h := range publishedNames(cfg) {
+		failing = failing || s.certFailing(logs, h)
+	}
+	if !failing {
+		return
+	}
+	if _, err := s.kickCaddy(s.ctx, cfg, true); err != nil {
+		s.log.Printf("certificates: no retry after the tunnel came back: %v", err)
+	}
+}
+
+// hostRetry is the hostname page's "Try again now" for a failing
+// certificate.
+type hostRetry struct {
+	Show bool
+	Can  bool
+	Text string // the cause, or why the button waits
+	More string // the authority's own words
+}
+
+func (s *server) hostRetry(cfg *config.Settings, host string) hostRetry {
+	logs := certLogs(cfg)
+	if cfg == nil || !s.certFailing(logs, host) {
+		return hostRetry{}
+	}
+	r := hostRetry{Show: true, Can: true, Text: "The last check found no valid certificate."}
+	if text, raw, ok := project.CertCause(logs[host], host, cfg.TLS.CA, s.now()); ok {
+		r.Text, r.More = text, raw
+	}
+	if why, limited := s.kickRefusal(cfg, false); why != "" {
+		r.Can = false
+		if !limited || !logs[host].RateLimited(s.now()) { // the cause says it already
+			r.Text += " " + why
+		}
+	}
+	return r
+}
+
+// hostnameCertRetry is "Try again now".
+func (s *server) hostnameCertRetry(w http.ResponseWriter, r *http.Request) {
+	name := r.PostFormValue("hostname")
+	cfg, _ := s.dashConfig()
+	if cfg == nil || hostEntry(cfg, name) < 0 {
+		s.message(w, r, http.StatusNotFound, "No such hostname", "That hostname isn’t published, so there is no certificate to ask for.")
+		return
+	}
+	name = cfg.Publish[hostEntry(cfg, name)].Hostname
+	written, err := s.kickCaddy(r.Context(), cfg, false)
+	var refused errKick
+	switch {
+	case errors.As(err, &refused):
+		s.message(w, r, http.StatusConflict, "Not now", refused.text)
+		return
+	case err != nil:
+		s.log.Printf("certificates: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "Caddy wasn’t asked", sentence("caddy.json couldn't be written: "+err.Error()))
+		return
+	}
+	if s.control != nil {
+		s.control.Kick(monitor.SourceProbe)
+	}
+	msg := "retry"
+	if !written {
+		msg = "retry-pending"
+	}
+	http.Redirect(w, r, "/hostname?name="+url.QueryEscape(name)+"&msg="+msg, http.StatusSeeOther)
+}

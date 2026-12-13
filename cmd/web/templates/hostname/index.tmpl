@@ -2,7 +2,8 @@
 view (host-status, host-body). The forms are outside the regions, so a push
 never replaces a form being used. "Stop publishing it" posts to
 POST /hostnames/remove with the config hash;
-the probe method posts to /hostname/method. */}}
+the probe method posts to /hostname/method, "Try again now" (UX14) to
+/hostname/cert/retry. */}}
 {{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash hostpage">
@@ -34,6 +35,19 @@ the probe method posts to /hostname/method. */}}
 <span class="small muted">{{if .Method.HandshakeOnly}}TLS handshake only{{else}}HTTPS request{{end}}</span>
 {{- end}}
 </div>
+{{- with .Retry}}{{if .Show}}
+<div class="srow">
+<div><strong>Certificate</strong><p class="hint">{{.Text}}</p>{{template "more" .More}}</div>
+{{- if .Can}}
+<form method="post" action="/hostname/cert/retry">
+{{template "csrf" $.Data}}<input type="hidden" name="hostname" value="{{$.Data.Name}}">
+<button class="btn2" type="submit">Try again now</button>
+</form>
+{{- else}}
+<button class="btn2" type="button" disabled>Try again now</button>
+{{- end}}
+</div>
+{{- end}}{{end}}
 <div class="srow">
 <div><strong>Stop publishing it</strong><p class="hint">Saved to hearthgate.yml, then reviewed and applied like any change. Its history is kept.</p>
 {{- if not .Remove.Can}}<p class="hint">{{.Remove.Why}}</p>{{end}}</div>

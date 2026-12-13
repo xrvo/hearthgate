@@ -49,6 +49,8 @@ func allTestInput(t *testing.T) Input {
 		State:    &state.State{Version: 1, HomePrivate: key(1), EdgePrivate: key(2), Preshared: key(3)},
 		EdgeIP:   netip.MustParseAddr("203.0.113.7"),
 		Images:   testImages,
+		// UX14: as with the compose file's caddy-logs volume
+		CaddyTLSLog: true,
 	}
 }
 
