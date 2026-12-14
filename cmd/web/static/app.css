@@ -294,7 +294,7 @@ main { max-width: 76rem; margin: 0 auto; padding: 20px 16px 48px; display: flex;
 .term .st-ok, .term .add { color: var(--term-good); }
 .file { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .fileh { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; background: var(--sunk); }
-.fileb { padding: 10px 12px; }
+.fileb { padding: 10px 12px; overflow-x: auto; margin: 0; }
 .review-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; }
 
 /* ------------------------------------------------------ progress strip */
@@ -753,7 +753,7 @@ details.more > summary { font-size: 13px; }
 .subrail .sn .si { width: 12px; height: 12px; }
 .subrail li.done { color: var(--ink2); }
 .subrail li.done .sn { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.subrail li.done + li::before, .subrail li.cur + li::before { background: var(--accent); }
+.subrail li.done + li::before { background: var(--accent); }
 .subrail li.cur { color: var(--ink); font-weight: 650; }
 .subrail li.cur .sn { background: var(--accent-wash); border: 2px solid var(--accent); color: var(--accent-ink); }
 .wsubhead { display: flex; flex-direction: column; gap: 4px; }
@@ -780,5 +780,10 @@ details.more > summary { font-size: 13px; }
 .term.live { height: calc(12 * 1.6em + 24px); max-height: none; overflow-y: auto; }
 .term.live .ln { display: block; padding: 0 6px; margin: 0 -6px; border-radius: 4px; }
 .term.live .ln.cur { background: rgba(255, 255, 255, 0.09); box-shadow: inset 2px 0 0 var(--accent); color: var(--term-ink); }
-/* The Edge page's SSH test result is a live region that keeps its parent's layout. */
-.edge-sshres { display: contents; }
+/* ---- SC5 ---- */
+.filek { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.edge-sshres { display: flex; flex-direction: column; gap: 12px; }
+.edge-sshres:empty { display: none; }
+@media (max-width: 600px) {
+  .note .tbl { display: block; overflow-x: auto; }
+}

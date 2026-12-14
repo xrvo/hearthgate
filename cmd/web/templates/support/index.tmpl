@@ -24,5 +24,5 @@ the bundle, as support.go gathered it, before the download. */}}
 </dl>
 </section>
 
-<div class="actions"><a class="btn" href="/settings/support/bundle" download>Download the support bundle</a> <a class="btn2" href="/settings">Back to Settings</a></div>
+<div class="actions"><a class="btn" href="/settings/support/bundle" download>Download the support bundle</a> {{if $.NotSetUp}}<a class="btn2" href="/setup">Back to Set up</a>{{else}}<a class="btn2" href="/settings">Back to Settings</a>{{end}}</div>
 </div>{{end}}{{end}}

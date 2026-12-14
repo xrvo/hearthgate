@@ -138,7 +138,11 @@ func (s *server) supportPage(w http.ResponseWriter, r *http.Request) {
 	}
 	secrets := append(append([]supportFile(nil), supportSecrets...), supportFile{"sessions", "who is signed in: kept in memory, never read"})
 	d := &supportView{Entries: entries, Secrets: secrets, Total: supportSize(n)}
-	s.render(w, r, http.StatusOK, "support/index", page{Title: "Support bundle", Nav: "settings", Data: d})
+	nav := "settings"
+	if !s.setupDone() {
+		nav = "support"
+	}
+	s.render(w, r, http.StatusOK, "support/index", page{Title: "Support bundle", Nav: nav, Data: d})
 }
 
 func (s *server) supportDownload(w http.ResponseWriter, r *http.Request) {

@@ -100,7 +100,11 @@ func (s *server) renderBackup(w http.ResponseWriter, r *http.Request, status int
 	if _, err := s.backupContents(); err != nil {
 		d.Missing = sentence(err.Error())
 	}
-	s.render(w, r, status, "settings/backup", page{Title: "Backup", Nav: "settings", Data: d})
+	nav := "settings"
+	if !s.setupDone() {
+		nav = "backup"
+	}
+	s.render(w, r, status, "settings/backup", page{Title: "Backup", Nav: nav, Data: d})
 }
 
 // backupContents reads the files a backup holds under the editor, deploy-key

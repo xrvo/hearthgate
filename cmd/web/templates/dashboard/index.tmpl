@@ -38,7 +38,7 @@ every minute. */}}
 </div>
 {{- with .ConfigErr}}<p class="note warn" role="status">{{.}}</p>{{end}}
 {{- if .StaleFiles}}
-<div class="note warn" role="status">
+<div class="note warn wcol" role="status">
 <p><strong>{{.StaleFiles}} edge {{if eq .StaleFiles 1}}file{{else}}files{{end}} changed.</strong> Copy {{if eq .StaleFiles 1}}it{{else}}them{{end}} to the VPS from the Edge page. <a class="btn2" href="/edge">Show the edge files</a></p>
 {{- template "more" "Until you do, the edge runs the files it has, and the Edge page shows the commands that restart it with the new ones."}}
 </div>
@@ -78,8 +78,8 @@ every minute. */}}
 <span class="small status {{.State.Class}}">{{template "map-icon" .State}}{{.Short}}</span>
 </span>
 {{- if .HasData}}
-<span class="mini">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></span>
-<span class="mini">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></span>
+<div class="mini">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></div>
+<div class="mini">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></div>
 {{- else}}
 <span class="small muted nodata">No history yet. It fills in with the next probes.</span>
 {{- end}}

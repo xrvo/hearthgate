@@ -46,7 +46,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 </div>
 {{- end}}
 {{- if .Outdated}}
-<div class="note info">
+<div class="note info wcol">
 <strong>The edge runs older images than home</strong>
 <p>Updating restarts the edge, so the published hostnames go offline for a few seconds.</p>
 <table class="tbl"><thead><tr><th>Container</th><th>On the edge</th><th>Home names</th></tr></thead><tbody>
@@ -87,7 +87,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <form method="post" action="/edge/check">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Run all checks</button></form>
 </div>
 {{- if .ConfirmStop}}
-<div class="note bad" role="alert">
+<div class="note bad wcol" role="alert">
 <strong>Stop the edge on {{$.Data.SSH}}?</strong>
 <p>Every published hostname goes offline{{with $.Data.Hosts}}: <strong>{{range $i, $h := .}}{{if $i}}, {{end}}{{$h}}{{end}}</strong>{{end}}. The tunnel closes until you start the edge again, and it stays stopped after the VPS reboots. Nothing is deleted: files, keys and containers stay.</p>
 <form method="post" action="/edge/down" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="confirm" value="stop"><button class="btnd" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Stop the edge</button><a class="btn2" href="/edge">Cancel</a></form>
@@ -178,7 +178,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{- if .Open}}<a class="btnq" href="/edge">Hide</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}">View</a>{{end}}
 </div>
 {{- if .Open}}
-{{- if .Secret}}<div>{{if .ShowKeys}}<a class="btnq" href="/edge?file={{.Path}}">Hide the keys</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}&amp;keys=1">Show the keys</a>{{end}}</div>{{end}}
+{{- if .Secret}}<div class="filek">{{if .ShowKeys}}<a class="btnq" href="/edge?file={{.Path}}">Hide the keys</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}&amp;keys=1">Show the keys</a>{{end}}</div>{{end}}
 <pre class="fileb">{{.Content}}</pre>
 {{- end}}
 </div>
@@ -220,7 +220,7 @@ runs and ends (UX12). Data: edgeView with Setup. */}}
 {{- if not .Done}}
 <p class="note info" role="status">Testing the connection to {{.Target}} …</p>
 {{- else if .NewFPs}}
-<div class="note info">
+<div class="note info wcol">
 <strong>A different host key from {{.Target}}</strong>
 <p>The VPS presented this host key, not the one Hearthgate pinned. Hearthgate hasn’t signed in. Compare it with the one your provider’s console shows, or run <span class="kbd">{{.KeygenCmd}}</span> on the VPS.</p>
 {{- range .NewFPs}}

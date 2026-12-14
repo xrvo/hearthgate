@@ -33,5 +33,5 @@ never put back into the page. */}}
 </section>
 {{- end}}
 
-<p class="ink2 small"><a href="/setup/restore">Restore from a backup</a> · <a href="/settings">Back to Settings</a></p>
+<p class="ink2 small"><a href="/setup/restore">Restore from a backup</a> · {{if $.NotSetUp}}<a href="/setup">Back to Set up</a>{{else}}<a href="/settings">Back to Settings</a>{{end}}</p>
 </div>{{end}}{{end}}

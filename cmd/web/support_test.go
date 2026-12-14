@@ -432,3 +432,32 @@ func TestSupportRedactionHardening(t *testing.T) {
 		t.Errorf("corrupt state.json fallback missed key: %q", scrubbed)
 	}
 }
+
+// SC5: before setup is done, Support bundle highlights its own setup-nav item
+// and links back to /setup; after setup it uses Settings.
+func TestSupportNavAndBackLink(t *testing.T) {
+	h := newHarness(t)
+	tok := h.claim()
+	pre := h.get("/settings/support", tok)
+	wantStatus(t, pre, 200)
+	body := pre.Body.String()
+	wantAll(t, "pre-setup support", body,
+		`<a href="/settings/support" aria-current="page">Support bundle</a>`,
+		`<a class="btn2" href="/setup">Back to Set up</a>`,
+	)
+	if strings.Contains(body, `Back to Settings`) {
+		t.Error("pre-setup support still links Back to Settings")
+	}
+
+	markSetUp(t, h.s)
+	post := h.get("/settings/support", tok)
+	wantStatus(t, post, 200)
+	body = post.Body.String()
+	wantAll(t, "post-setup support", body,
+		`<a href="/settings" aria-current="page">Settings</a>`,
+		`<a class="btn2" href="/settings">Back to Settings</a>`,
+	)
+	if strings.Contains(body, `Back to Set up`) {
+		t.Error("post-setup support still links Back to Set up")
+	}
+}

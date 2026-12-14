@@ -164,3 +164,71 @@ func TestAppJSFollowsDataGo(t *testing.T) {
 		}
 	}
 }
+
+// TestAppJSSC5 (SC5): swap skips identical HTML and preserves open <details>,
+// startStream guards against stopStream/onerror races, live log templates carry
+// data-scroll-end, and the SC5 CSS/template layout fixes hold.
+func TestAppJSSC5(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, want := range []string{
+		`if (el._hgHtml === html) return false`,
+		`el._hgHtml = html`,
+		`"details[open] > summary"`,
+		`"details > summary"`,
+		`s.parentElement.open = true`,
+		`if (!swap(el, m.html)) return`,
+		`stopStream();`,
+		`const cur = (es = new EventSource(url))`,
+		`if (cur !== es || cur.readyState !== EventSource.CLOSED) return`,
+		`if (cur !== es) return`,
+		`if (cur === es) retry()`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+	for _, tc := range []struct{ file, want string }{
+		{"templates/partials/edge-monitoring.tmpl", `<pre class="term follow" data-scroll-end>`},
+		{"templates/partials/progress.tmpl", `<pre class="term" data-scroll-end>`},
+		{"templates/dashboard/index.tmpl", `<div class="note warn wcol" role="status">`},
+		{"templates/dashboard/index.tmpl", `<div class="mini">{{.Strip}}`},
+		{"templates/dashboard/index.tmpl", `<div class="mini">{{.RTT}}`},
+		{"templates/edge/index.tmpl", `<div class="note info wcol">`},
+		{"templates/edge/index.tmpl", `<div class="note bad wcol" role="alert">`},
+		{"templates/edge/index.tmpl", `<div class="filek">`},
+	} {
+		b, err := embedded.ReadFile(tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), tc.want) {
+			t.Errorf("%s lacks %s", tc.file, tc.want)
+		}
+	}
+	dash, err := embedded.ReadFile("templates/dashboard/index.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(dash), `<span class="mini">`) {
+		t.Error("dashboard/index.tmpl still wraps charts in <span class=\"mini\">")
+	}
+	cssBytes, err := embedded.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(cssBytes)
+	for _, want := range []string{
+		`.fileb { padding: 10px 12px; overflow-x: auto; margin: 0; }`,
+		`.filek {`,
+		`.edge-sshres { display: flex; flex-direction: column; gap: 12px; }`,
+		`.edge-sshres:empty { display: none; }`,
+		`.note .tbl { display: block; overflow-x: auto; }`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css lacks %s", want)
+		}
+	}
+	if strings.Contains(css, `.subrail li.cur + li::before`) {
+		t.Error("app.css still colours the connector after .subrail li.cur")
+	}
+}

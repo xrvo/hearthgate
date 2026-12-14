@@ -17,9 +17,19 @@ const toHTML = (() => {
 
 // swap is the only HTML sink: parses server-rendered HTML via hg-swap.
 function swap(el, html) {
+  if (el._hgHtml === html) return false;
+  el._hgHtml = html;
+  const open = new Set();
+  el.querySelectorAll("details[open] > summary").forEach((s) => open.add(s.textContent.trim()));
   const t = document.createElement("template");
   t.innerHTML = toHTML(html);
+  if (open.size) {
+    t.content.querySelectorAll("details > summary").forEach((s) => {
+      if (open.has(s.textContent.trim())) s.parentElement.open = true;
+    });
+  }
   el.replaceChildren(t.content);
+  return true;
 }
 
 // ---- Live stream --------------------------------------------------------
@@ -50,7 +60,7 @@ function onMessage(ev) {
   if (!m || typeof m.region !== "string" || typeof m.html !== "string") return;
   const el = document.getElementById(m.region);
   if (!el || !el.hasAttribute("data-live")) return;
-  swap(el, m.html);
+  if (!swap(el, m.html)) return;
   scrollEnd(el);
   followGo(el);
   if (m.region === "ops-strip") syncBusy();
@@ -86,21 +96,21 @@ function retry() {
 
 // Reopen a CLOSED stream after probing auth (401/redirect -> /login).
 function startStream() {
+  stopStream();
   const q = main.getAttribute("data-live-query");
   const url = "/live?view=" + encodeURIComponent(main.getAttribute("data-live-view")) + (q ? "&" + q : "");
-  es = new EventSource(url);
-  es.onopen = () => {
-    delay = 5000;
-  };
-  es.onmessage = onMessage;
-  es.onerror = () => {
-    if (es.readyState !== EventSource.CLOSED) return;
+  const cur = (es = new EventSource(url));
+  cur.onopen = () => { if (cur === es) delay = 5000; };
+  cur.onmessage = (ev) => { if (cur === es) onMessage(ev); };
+  cur.onerror = () => {
+    if (cur !== es || cur.readyState !== EventSource.CLOSED) return;
     fetch("/static/app.js", { method: "HEAD", credentials: "same-origin", redirect: "manual" })
       .then((r) => {
+        if (cur !== es) return;
         if (r.status === 401 || r.type === "opaqueredirect") location.assign("/login");
         else retry();
       })
-      .catch(retry);
+      .catch(() => { if (cur === es) retry(); });
   };
 }
 

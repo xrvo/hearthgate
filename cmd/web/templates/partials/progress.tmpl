@@ -58,7 +58,7 @@ Lines. Lines from the edge are hostile text: escaped here, never parsed. */}}
 {{- if .Dropped}}
 <p class="small muted">{{.Dropped}} earlier lines are not kept.</p>
 {{- end}}
-<pre class="term">
+<pre class="term" data-scroll-end>
 {{- range .Lines}}
 <span class="ln{{if .Edge}} edge{{end}}{{if .Status}} st-{{.Status}}{{end}}">{{if .Edge}}edge | {{end}}{{.Text}}</span>{{"\n"}}
 {{- end}}
