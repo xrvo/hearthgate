@@ -66,7 +66,11 @@ func edgeLiveView() view.View[*server] {
 			}}
 	}
 	return view.View[*server]{Name: edgeLiveName, Regions: []view.Region[*server]{
-		region("edge-home", monitor.ChangeProbe|monitor.ChangeGateway|monitor.ChangeEdge|view.TopicPending, "edge-home",
+		{ID: "edge-tunnel", On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicProgress,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				return s.partial("tunnel-status", s.tunnelView(in.CSRF))
+			}},
+		region("edge-home", monitor.ChangeProbe|monitor.ChangeGateway|monitor.ChangeEdge|view.TopicPending|view.TopicProgress, "edge-home",
 			func(m *edgeMon) any { return m.Home }),
 		region("edge-vps", monitor.ChangeEdge, "edge-vps",
 			func(m *edgeMon) any {
@@ -237,6 +241,7 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 	h.Tiles = append(h.Tiles, port)
 
 	// CM2: the tunnel and the agents, from Hearthgate's probes on mgmt.
+	updating := s.edgeUpdating()
 	gw, haveGW := rd.LatestGateway()
 	gwFresh := haveGW && !monitor.Stale(gw.At, now, monitor.GatewayStatusInterval)
 	tun := monTile{Label: "Tunnel", Dot: "d-off", Src: "Probed from home every 10 s"}
@@ -250,7 +255,11 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 		case monitor.TunnelUp:
 			tun.Value, tun.Dot, tun.Sub = "Connected", "d-ok", "the edge runs the files Hearthgate generated"
 		case monitor.TunnelOldFiles:
-			tun.Value, tun.Dot, tun.Sub = "Connected", "d-warn", "the edge runs older files"
+			if updating {
+				tun.Value, tun.Dot, tun.Sub = "Updating", "d-off", "applying the new edge files"
+			} else {
+				tun.Value, tun.Dot, tun.Sub = "Connected", "d-warn", "the edge runs older files"
+			}
 		case monitor.TunnelDown, monitor.TunnelNoInterface:
 			tun.Value, tun.Dot, tun.Sub = "Down", "d-bad", monitor.TunnelWhy(gw.Status)+" · endpoint "+cfg.Endpoint()
 		default:
@@ -277,18 +286,25 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 		for _, p := range gw.Agents {
 			status[p.Port] = p.Status
 		}
-		n := 0
+		n, pendingEdge := 0, 0
 		var names []string
 		for _, a := range cfg.Agents {
-			if status[a.Port] == monitor.AgentUp {
+			switch status[a.Port] {
+			case monitor.AgentUp:
 				n++
+			case monitor.AgentNotOnEdge:
+				pendingEdge++
 			}
 			names = append(names, fmt.Sprintf("%s on :%d", a.Name, a.Port))
 		}
 		ag.Value = fmt.Sprintf("%d of %d answering", n, len(cfg.Agents))
 		ag.Dot = "d-ok"
 		if n < len(cfg.Agents) {
-			ag.Dot = "d-bad"
+			if updating && n+pendingEdge == len(cfg.Agents) {
+				ag.Value, ag.Dot = "Updating", "d-off"
+			} else {
+				ag.Dot = "d-bad"
+			}
 		}
 		ag.Sub = strings.Join(names, " · ")
 	}

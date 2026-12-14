@@ -13,6 +13,7 @@ import (
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/monitor/fake"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/remote/remotetest"
@@ -362,5 +363,20 @@ func TestEdgeStatusPostReportsProblems(t *testing.T) {
 	}
 	if st == nil || fails != r.Fails {
 		t.Errorf("the page keeps %+v, want %d failures", st, r.Fails)
+	}
+}
+
+func TestKickAfterApplyGateway(t *testing.T) {
+	ctl := &fake.Control{}
+	s := &server{control: ctl}
+	s.kickAfterApply(false)
+	if got := ctl.Kicks(); !slices.Equal(got, []monitor.Source{monitor.SourceProbe}) {
+		t.Fatalf("kickAfterApply(false) = %v, want [probe]", got)
+	}
+	ctl2 := &fake.Control{}
+	s2 := &server{control: ctl2}
+	s2.kickAfterApply(true)
+	if got := ctl2.Kicks(); !slices.Equal(got, []monitor.Source{monitor.SourceProbe, monitor.SourceGateway, monitor.SourceEdge}) {
+		t.Fatalf("kickAfterApply(true) = %v, want [probe gateway edge]", got)
 	}
 }

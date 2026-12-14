@@ -29,14 +29,14 @@ func TestApplyKicksTheSamplers(t *testing.T) {
 		kicked(t, ctl, monitor.SourceProbe)
 	})
 
-	t.Run("an edge sent through the seam kicks the probe and the edge poll", func(t *testing.T) {
+	t.Run("an edge sent through the seam kicks the probe, gateway and edge poll", func(t *testing.T) {
 		o := newOpsHarness(t)
 		ctl := &fake.Control{}
 		o.s.control = ctl
 		o.useSend()
 		o.pending.set(sshDoc + opsTestAgent)
 		o.apply()
-		kicked(t, ctl, monitor.SourceProbe, monitor.SourceEdge)
+		kicked(t, ctl, monitor.SourceProbe, monitor.SourceGateway, monitor.SourceEdge)
 	})
 
 	t.Run("edge files handed to the user don't poll the edge", func(t *testing.T) {

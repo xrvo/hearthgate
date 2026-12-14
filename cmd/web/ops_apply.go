@@ -208,17 +208,102 @@ func (o *opsState) lookup(ctx context.Context, name string) ([]string, error) {
 	if ok && time.Since(r.at) < keep {
 		return r.addrs, r.err
 	}
-	look := o.s.wizard().lookup
-	if look == nil {
-		look = net.DefaultResolver.LookupHost
-	}
-	addrs, err := look(ctx, name)
+	addrs, err := o.lookupUncached(ctx, name)
 	if ctx.Err() == nil { // a cancelled request says nothing about the name
 		c.mu.Lock()
 		c.m[name] = resolvedName{addrs: addrs, err: err, at: time.Now()}
 		c.mu.Unlock()
 	}
 	return addrs, err
+}
+
+// lookupUncached resolves name without the tray cache, respecting the wizard's
+// stub resolver in tests and falling back to the system resolver.
+func (o *opsState) lookupUncached(ctx context.Context, name string) ([]string, error) {
+	look := o.s.wizard().lookup
+	if look == nil {
+		look = net.DefaultResolver.LookupHost
+	}
+	return look(ctx, name)
+}
+
+// ---------------------------------------------------------------------------
+// Edge updating window
+
+// edgeUpdateWindow caps how long after an SSH Apply ends the UI treats
+// TunnelOldFiles / AgentNotOnEdge as "updating" before a fresh gateway probe
+// lands (UX17).
+const edgeUpdateWindow = 60 * time.Second
+
+type edgeUpdateState struct {
+	mu      sync.Mutex
+	running bool      // an Apply sending edge files over SSH is running
+	ended   time.Time // when the last successful SSH-sending Apply ended
+}
+
+var edgeUpdates sync.Map // *opsState → *edgeUpdateState
+
+func (o *opsState) edgeUpdate() *edgeUpdateState {
+	v, _ := edgeUpdates.LoadOrStore(o, &edgeUpdateState{})
+	return v.(*edgeUpdateState)
+}
+
+func (o *opsState) beginEdgeUpdate() {
+	st := o.edgeUpdate()
+	st.mu.Lock()
+	st.running = true
+	st.ended = time.Time{}
+	st.mu.Unlock()
+}
+
+func (o *opsState) endEdgeUpdate(sent bool) {
+	v, ok := edgeUpdates.Load(o)
+	if !ok {
+		return
+	}
+	st := v.(*edgeUpdateState)
+	st.mu.Lock()
+	st.running = false
+	if sent {
+		st.ended = o.now()
+	} else {
+		st.ended = time.Time{}
+	}
+	st.mu.Unlock()
+}
+
+// edgeUpdating reports whether an Apply that sends edge files over SSH is
+// running, or succeeded recently and no gateway sample has been taken since.
+func (o *opsState) edgeUpdating() bool {
+	v, ok := edgeUpdates.Load(o)
+	if !ok {
+		return false
+	}
+	st := v.(*edgeUpdateState)
+	st.mu.Lock()
+	running, ended := st.running, st.ended
+	st.mu.Unlock()
+	if running {
+		return true
+	}
+	if ended.IsZero() {
+		return false
+	}
+	now := o.now()
+	if now.Before(ended) || !now.Before(ended.Add(edgeUpdateWindow)) {
+		return false
+	}
+	if g, ok := o.s.reader().LatestGateway(); ok && g.At.After(ended) {
+		return false
+	}
+	return true
+}
+
+func (s *server) edgeUpdating() bool {
+	if s.ops == nil {
+		return false
+	}
+	return s.ops.edgeUpdating()
 }
 
 // ---------------------------------------------------------------------------
@@ -520,6 +605,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	if send == nil && cfg.Edge.SSH != nil { // CH2
 		send = sendEdgeOverSSH
 	}
+	willSend := len(edge) > 0 && send != nil
 
 	var steps []opStep
 	if drop {
@@ -552,10 +638,20 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 		Kind: "apply", Title: "Applying " + what, Done: "Applied " + what, Steps: steps,
 		Run: func(ctx context.Context, p project.Progress) (res opResult, err error) {
 			sent := false
-			// L6: a finished Apply asks for fresh samples, so the dashboard
+			finishedOK := false
+			if willSend {
+				o.beginEdgeUpdate()
+				o.notify(view.TopicProgress)
+			} else if len(edge) > 0 {
+				o.endEdgeUpdate(false)
+			}
+			// L6/UX17: a finished Apply asks for fresh samples, so the dashboard
 			// doesn't show the state from before it until the next tick.
 			defer func() {
-				if err == nil {
+				if willSend {
+					o.endEdgeUpdate(finishedOK && sent)
+				}
+				if finishedOK {
 					o.s.kickAfterApply(sent)
 				}
 			}()
@@ -627,6 +723,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			if res.Text == "" && homeWG {
 				res.Text = homeWireGuardText
 			}
+			finishedOK = true
 			return res, nil
 		},
 	}
@@ -695,15 +792,16 @@ func (o *opsState) handOverEdge(pd *pending, edge project.Changes, p project.Pro
 	res.More = "The Edge page has each file and all of them as one .tar.gz; once they are on the VPS and the commands below have run there, mark it done on that page."
 }
 
-// kickAfterApply asks the sampler for a fresh probe, and for an edge poll
-// when Apply sent the edge its files (which needs SSH). The sampler spaces
-// kicks by KickMinGap itself.
+// kickAfterApply asks the sampler for a fresh probe, and for a gateway probe
+// and edge poll when Apply sent the edge its files (which needs SSH). The
+// sampler spaces kicks by KickMinGap itself.
 func (s *server) kickAfterApply(sent bool) {
 	if s.control == nil {
 		return
 	}
 	s.control.Kick(monitor.SourceProbe)
 	if sent {
+		s.control.Kick(monitor.SourceGateway)
 		s.kickEdgePoll()
 	}
 }

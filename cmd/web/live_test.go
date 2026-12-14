@@ -549,13 +549,13 @@ func TestLiveParamsAreTheViewsOwn(t *testing.T) {
 		}
 	}
 	dash := []string{"dash-status", "map", "dash-body"}
-	base := regions("/live?view="+dashViewName+"&range=7d", 5)
-	same("undeclared param", base, regions("/live?view="+dashViewName+"&range=7d&evil=1", 5), dash...)
+	base := regions("/live?view="+dashViewName+"&range=7d", 6)
+	same("undeclared param", base, regions("/live?view="+dashViewName+"&range=7d&evil=1", 6), dash...)
 	if !strings.Contains(base["dash-body"], "7 days") {
 		t.Errorf("range=7d not applied: %q", base["dash-body"])
 	}
-	def := regions("/live?view="+dashViewName, 5)
-	bogus := regions("/live?view="+dashViewName+"&range=bogus", 5)
+	def := regions("/live?view="+dashViewName, 6)
+	bogus := regions("/live?view="+dashViewName+"&range=bogus", 6)
 	same("bad range", def, bogus, dash...)
 	if !strings.Contains(bogus["dash-body"], "24 hours") {
 		t.Errorf("bad range isn't the default: %q", bogus["dash-body"])
