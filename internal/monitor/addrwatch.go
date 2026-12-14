@@ -52,7 +52,8 @@ type AddressWatchOptions struct {
 	// Latest is the newest probe round (Reader.LatestGateway).
 	Latest func() (GatewaySample, bool)
 	// Applied is the IP home's wg0.conf was last written with
-	// (vps-ip.json), the "from" when the tunnel hasn't been up since start.
+	// (vps-ip.json), preferred as "from" so DNS moving before the tunnel
+	// drops cannot poison the baseline and block a rewrite.
 	Applied func() (netip.Addr, bool)
 	// Rewrite puts to into home's wg0.conf. It is called only while the
 	// latest probe round timed out.
@@ -184,9 +185,13 @@ func (w *AddressWatch) down(ctx context.Context, name string, known netip.Addr, 
 		resetDebounce()
 		return
 	}
-	to, from := r.IP, known
-	if !from.IsValid() && w.o.Applied != nil {
+	to := r.IP
+	var from netip.Addr
+	if w.o.Applied != nil {
 		from, _ = w.o.Applied()
+	}
+	if !from.IsValid() {
+		from = known
 	}
 	if !from.IsValid() || to == from {
 		resetDebounce()

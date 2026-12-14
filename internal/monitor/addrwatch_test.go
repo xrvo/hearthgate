@@ -88,14 +88,14 @@ func TestAddressWatchRemembersWhileUpAndRewritesWhenDown(t *testing.T) {
 		t.Fatalf("Known with old files = %v", got)
 	}
 	// Down, and the name resolves elsewhere: requires 2 consecutive matching
-	// TunnelDown rounds before rewriting from the remembered address.
+	// TunnelDown rounds before rewriting from the applied address.
 	h.addr = "198.51.100.100"
 	h.round(TunnelDown)
 	if len(h.rewrites) != 0 {
 		t.Fatalf("rewrote on a single TunnelDown: %v", h.rewrites)
 	}
 	h.round(TunnelDown)
-	if len(h.rewrites) != 1 || h.rewrites[0][0].String() != "192.0.2.9" || h.rewrites[0][1].String() != "198.51.100.100" {
+	if len(h.rewrites) != 1 || h.rewrites[0][0].String() != "203.0.113.5" || h.rewrites[0][1].String() != "198.51.100.100" {
 		t.Fatalf("rewrites = %v", h.rewrites)
 	}
 	// Moving again immediately is held back by the watch-wide AddressRetry
@@ -327,5 +327,38 @@ func TestAddressWatchBackwardClockReResolves(t *testing.T) {
 	h.round(TunnelUp)
 	if got := h.w.knownAddr(); got.String() != "198.51.100.77" {
 		t.Fatalf("known after backward clock jump = %v, want 198.51.100.77", got)
+	}
+}
+
+// TestAddressWatchRewritesWhenDNSMovedBeforeTunnelDropped checks that if DNS
+// updates from A to B while the latest sample is still TunnelUp (updating
+// w.known to B after AddressKeep), dropping the tunnel still rewrites wg0.conf
+// from the applied IP (A) to B instead of wedging on known == B.
+func TestAddressWatchRewritesWhenDNSMovedBeforeTunnelDropped(t *testing.T) {
+	h := newAddrHarness(t)
+	addrA := netip.MustParseAddr("203.0.113.5")
+	addrB := netip.MustParseAddr("198.51.100.61")
+
+	h.round(TunnelUp)
+	// DNS updates to B before the tunnel probe notices the drop, after AddressKeep.
+	h.addr = addrB.String()
+	h.now = h.now.Add(AddressKeep)
+	h.round(TunnelUp)
+	if got := h.w.knownAddr(); got != addrB {
+		t.Fatalf("known = %v, want %v", got, addrB)
+	}
+	if len(h.rewrites) != 0 {
+		t.Fatalf("rewrote while tunnel was up: %v", h.rewrites)
+	}
+
+	// Now the tunnel drops: Applied() is still A, so two TunnelDown rounds must
+	// rewrite A -> B.
+	h.round(TunnelDown)
+	h.round(TunnelDown)
+	if len(h.rewrites) != 1 || h.rewrites[0] != [2]netip.Addr{addrA, addrB} {
+		t.Fatalf("rewrites = %v, want [%v -> %v]", h.rewrites, addrA, addrB)
+	}
+	if h.applied != addrB {
+		t.Fatalf("applied = %v, want %v", h.applied, addrB)
 	}
 }
