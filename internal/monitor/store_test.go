@@ -79,7 +79,7 @@ func fillProbes(s *monitor.HistoryStore, host string) {
 		s.AddProbe(monitor.ProbeSample{
 			Hostname: host,
 			At:       t0.Add(time.Duration(i-120) * time.Minute),
-			Up:       i%4 != 0,
+			Up:       i%4 != 3,
 			Connect:  10 * time.Millisecond,
 		})
 	}
@@ -96,7 +96,7 @@ func TestStoreRollup(t *testing.T) {
 	got := s.Range(avail, t0.Add(-2*time.Hour), t0, time.Minute)
 	wantV := make([]float64, 120)
 	for i := range wantV {
-		if i%4 != 0 {
+		if i%4 != 3 {
 			wantV[i] = 1
 		}
 	}
@@ -151,15 +151,15 @@ func TestStoreRingWrap(t *testing.T) {
 	s, _ := newStore(t, "", clk)
 	host := "app.example.com"
 	avail := monitor.Series{Metric: monitor.MetricAvailability, Hostname: host}
-	s.AddProbe(monitor.ProbeSample{Hostname: host, At: t0.Add(-time.Minute), Up: false})
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: t0.Add(-time.Minute), Up: true})
 	s.AddEvent(monitor.Event{At: t0.Add(-time.Minute), Kind: monitor.EventHostnameDown, Hostname: host})
 
 	// Two days later the same minute of the day holds only the new sample.
 	clk.Advance(monitor.DetailRetention)
-	s.AddProbe(monitor.ProbeSample{Hostname: host, At: clk.Now().Add(-time.Minute), Up: true})
-	checkPoints(t, "new minute", s.Range(avail, clk.Now().Add(-time.Minute), clk.Now(), time.Minute), []float64{1}, []int{1})
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: clk.Now().Add(-time.Minute), Up: false})
+	checkPoints(t, "new minute", s.Range(avail, clk.Now().Add(-time.Minute), clk.Now(), time.Minute), []float64{0}, []int{1})
 	checkPoints(t, "old minute", s.Range(avail, t0.Add(-time.Minute), t0, time.Minute), []float64{0}, []int{0})
-	checkPoints(t, "old hour", s.Range(avail, t0.Add(-time.Hour), t0, time.Hour), []float64{0}, []int{1})
+	checkPoints(t, "old hour", s.Range(avail, t0.Add(-time.Hour), t0, time.Hour), []float64{1}, []int{1})
 
 	// 30 days: the hour and the event are still there for 90 days of
 	// history, and gone as soon as the history is cut to 30.
@@ -168,7 +168,7 @@ func TestStoreRingWrap(t *testing.T) {
 	if len(s.Events(t0.Add(-time.Hour), clk.Now())) != 1 {
 		t.Fatal("event dropped before the history length")
 	}
-	checkPoints(t, "hour at 30 days", s.Range(avail, t0.Add(-time.Hour), t0, time.Hour), []float64{0}, []int{1})
+	checkPoints(t, "hour at 30 days", s.Range(avail, t0.Add(-time.Hour), t0, time.Hour), []float64{1}, []int{1})
 	s.SetHistoryDays(30)
 	checkPoints(t, "hour cut to 30 days", s.Range(avail, t0.Add(-time.Hour), t0, time.Hour), []float64{0}, []int{0})
 	if ev := s.Events(t0.Add(-time.Hour), clk.Now()); len(ev) != 0 {
@@ -838,4 +838,100 @@ func TestStoreConfinesSymlinks(t *testing.T) {
 	if got, err := os.ReadFile(outsideSnap); err != nil || !bytes.Equal(got, outsideBytes) {
 		t.Fatalf("outside snapshot overwritten through symlink: err=%v equal=%v", err, bytes.Equal(got, outsideBytes))
 	}
+}
+
+// TestStoreAvailabilityStartsAtFirstSuccess verifies UX20: failed probes
+// before a hostname's first success leave no availability data (while
+// LatestProbe, latency and certificate expiry still record them), failures
+// after the first success count, and the flag survives a snapshot reload
+// (including when only hourly slots remain) and clears on Reset.
+func TestStoreAvailabilityStartsAtFirstSuccess(t *testing.T) {
+	dir := t.TempDir()
+	clk := fake.NewClock(t0.Add(10 * time.Minute))
+	s, l := newStore(t, dir, clk)
+	host := "app.example.com"
+	other := "other.example.com"
+	avail := monitor.Series{Metric: monitor.MetricAvailability, Hostname: host}
+	conn := monitor.Series{Metric: monitor.MetricConnect, Hostname: host}
+	tlsSr := monitor.Series{Metric: monitor.MetricTLS, Hostname: host}
+	cert := monitor.Series{Metric: monitor.MetricCertExpiry, Hostname: host}
+	otherAvail := monitor.Series{Metric: monitor.MetricAvailability, Hostname: other}
+	exp := t0.Add(60 * 24 * time.Hour)
+
+	// Setup-time failures: one bare (no connect/TLS/cert) and one that
+	// reached the edge (connect, TLS and cert present, HTTP failed).
+	s.AddProbe(monitor.ProbeSample{
+		Hostname: host, At: t0, Up: false,
+		Finding: &project.Finding{Hop: project.HopTunnel, Message: "tunnel down"},
+	})
+	s.AddProbe(monitor.ProbeSample{
+		Hostname: host, At: t0.Add(time.Minute), Up: false,
+		Connect: 20 * time.Millisecond, TLS: 50 * time.Millisecond, CertExpiry: exp,
+		Finding: &project.Finding{Hop: project.HopApp, Message: "502"},
+	})
+	s.AddProbe(monitor.ProbeSample{Hostname: other, At: t0, Up: false})
+
+	// No availability points yet, but LatestProbe and latency/cert are kept.
+	checkPoints(t, "avail before first up (hour)", s.Range(avail, t0, t0.Add(time.Hour), time.Hour), []float64{0}, []int{0})
+	checkPoints(t, "avail before first up (min)", s.Range(avail, t0, t0.Add(2*time.Minute), time.Minute), []float64{0, 0}, []int{0, 0})
+	checkPoints(t, "connect before first up", s.Range(conn, t0, t0.Add(time.Hour), time.Hour), []float64{0.02}, []int{1})
+	checkPoints(t, "tls before first up", s.Range(tlsSr, t0, t0.Add(time.Hour), time.Hour), []float64{0.05}, []int{1})
+	checkPoints(t, "cert before first up", s.Range(cert, t0, t0.Add(time.Hour), time.Hour), []float64{float64(exp.Unix())}, []int{1})
+	lp, ok := s.LatestProbe(host)
+	if !ok || lp.Up || lp.Finding == nil || lp.Finding.Message != "502" {
+		t.Fatalf("LatestProbe before first up = %+v, ok=%v", lp, ok)
+	}
+
+	// Reload before first success: snapshot is valid (even with N==0 and
+	// ConnN/TLSN/CertN>0) and still ignores failures for availability.
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save before first up: %v", err)
+	}
+	s, l = newStore(t, dir, clk)
+	if err := s.LoadError(); err != nil {
+		t.Fatalf("reload before first up failed: %v (log: %s)", err, l)
+	}
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: t0.Add(2 * time.Minute), Up: false, Connect: 40 * time.Millisecond})
+	checkPoints(t, "avail after reload still before first up", s.Range(avail, t0, t0.Add(time.Hour), time.Hour), []float64{0}, []int{0})
+	checkPoints(t, "connect after reload", s.Range(conn, t0, t0.Add(time.Hour), time.Hour), []float64{0.03}, []int{2})
+
+	// First success counts as 100%; other hostname is unaffected.
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: t0.Add(3 * time.Minute), Up: true, Connect: 30 * time.Millisecond})
+	s.AddProbe(monitor.ProbeSample{Hostname: other, At: t0.Add(3 * time.Minute), Up: false})
+	checkPoints(t, "avail on first up", s.Range(avail, t0, t0.Add(time.Hour), time.Hour), []float64{1}, []int{1})
+	checkPoints(t, "other host still uncounted", s.Range(otherAvail, t0, t0.Add(time.Hour), time.Hour), []float64{0}, []int{0})
+
+	// Failure after first success counts.
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: t0.Add(4 * time.Minute), Up: false})
+	checkPoints(t, "avail after failure", s.Range(avail, t0, t0.Add(time.Hour), time.Hour), []float64{0.5}, []int{2})
+
+	// Reload with minute slots still present: failures keep counting.
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save after first up: %v", err)
+	}
+	s, l = newStore(t, dir, clk)
+	if err := s.LoadError(); err != nil {
+		t.Fatalf("reload after first up failed: %v (log: %s)", err, l)
+	}
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: t0.Add(5 * time.Minute), Up: false})
+	checkPoints(t, "avail failure after reload", s.Range(avail, t0, t0.Add(time.Hour), time.Hour), []float64{1.0 / 3.0}, []int{3})
+
+	// Reload after minute slots expire (only hourly slots remain): failures
+	// still count.
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save before detail expiry: %v", err)
+	}
+	clk.Advance(monitor.DetailRetention + 2*time.Hour)
+	s, l = newStore(t, dir, clk)
+	if err := s.LoadError(); err != nil {
+		t.Fatalf("reload after detail expiry failed: %v (log: %s)", err, l)
+	}
+	now := clk.Now()
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: now, Up: false})
+	checkPoints(t, "avail failure after detail expiry reload", s.Range(avail, now.Truncate(time.Minute), now.Truncate(time.Minute).Add(time.Minute), time.Minute), []float64{0}, []int{1})
+
+	// Reset clears the per-hostname flag so pre-success failures are ignored again.
+	s.Reset()
+	s.AddProbe(monitor.ProbeSample{Hostname: host, At: now, Up: false})
+	checkPoints(t, "avail after Reset", s.Range(avail, now.Truncate(time.Minute), now.Truncate(time.Minute).Add(time.Minute), time.Minute), []float64{0}, []int{0})
 }
