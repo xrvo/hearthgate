@@ -1,17 +1,11 @@
-// Hearthgate web UI script. Every page works without it; it only makes the
-// page update by itself. It does eight things: swap live regions, keep ages
-// ticking, grey stale values, show chart readouts, fill typed fields into the
-// commands that use them, let buttons wait while an operation runs, keep a
-// live output's newest line in view, and toggle the theme. It
-// runs under the CSP with Trusted Types (one policy, hg-swap), builds no HTML
-// from data, and every action stays a form post. Served only to a session,
-// from 'self'.
+// Hearthgate web UI script. Every page works without it; it swaps live
+// regions, ticks ages, shows chart readouts, follows form inputs, syncs busy
+// buttons, scrolls live output, follows data-go once, toggles the theme, and
+// syncs the CA form. Runs under CSP + Trusted Types (hg-swap).
 "use strict";
 
 // ---- Region swaps -------------------------------------------------------
 
-// Trusted Types: one policy, created once. Where the API is missing, the CSP
-// directives are ignored too, so a plain string works. No default policy.
 const toHTML = (() => {
   const tt = window.trustedTypes;
   if (tt && tt.createPolicy) {
@@ -21,9 +15,7 @@ const toHTML = (() => {
   return (s) => s;
 })();
 
-// swap replaces an element's children with server-rendered HTML. It is the
-// only place app.js turns a string into markup: the parse happens in an inert
-// template, and nothing is built from data in the browser.
+// swap is the only HTML sink: parses server-rendered HTML via hg-swap.
 function swap(el, html) {
   const t = document.createElement("template");
   t.innerHTML = toHTML(html);
@@ -36,9 +28,18 @@ const main = document.querySelector("main[data-live-view]");
 let es = null;
 let timer = 0;
 let delay = 5000;
+let went = false;
 
-// One message per region: {"region": id, "html": the region's content}, the
-// default event type. Only elements marked data-live are swapped, found by id.
+function followGo(root) {
+  if (went) return;
+  const a = root.querySelector("[data-go]");
+  const u = a && a.getAttribute("data-go");
+  if (u && u[0] === "/" && u[1] !== "/" && u[1] !== "\\") {
+    went = true;
+    location.assign(u);
+  }
+}
+
 function onMessage(ev) {
   let m;
   try {
@@ -51,16 +52,12 @@ function onMessage(ev) {
   if (!el || !el.hasAttribute("data-live")) return;
   swap(el, m.html);
   scrollEnd(el);
+  followGo(el);
   if (m.region === "ops-strip") syncBusy();
 }
 
 // ---- Waiting buttons and live output ----------------------------------
 
-// The progress strip (in every page's stream) carries data-running while an
-// operation runs. A button with data-busy is disabled while one does (the
-// server renders it so; the strip's swaps keep it so), and one with
-// data-needs while its input is empty: no button stays grey after its
-// operation ended.
 function busy() {
   const strip = document.getElementById("ops-strip");
   return !!(strip && strip.querySelector("[data-running]"));
@@ -76,23 +73,18 @@ function syncBusy() {
   document.querySelectorAll("button[data-busy]").forEach((b) => waits(b, busy()));
 }
 
-// A live output box (data-scroll-end) shows its newest line: scrolled to the
-// bottom on load and after each swap.
 function scrollEnd(root) {
   root.querySelectorAll("[data-scroll-end]").forEach((b) => (b.scrollTop = b.scrollHeight));
 }
 scrollEnd(document);
+followGo(document);
 
-// retry reopens a closed stream after the current delay, which doubles up to 60 s.
 function retry() {
   timer = setTimeout(startStream, delay);
   delay = Math.min(delay * 2, 60000);
 }
 
-// startStream starts the stream. EventSource retries by itself while CONNECTING;
-// only a CLOSED stream (a 401 or a redirect ends it, and the status is never
-// exposed) needs the probe: the sign-in page on 401 or a redirect, else
-// reopen after 5 s, doubling to 60 s.
+// Reopen a CLOSED stream after probing auth (401/redirect -> /login).
 function startStream() {
   const q = main.getAttribute("data-live-query");
   const url = "/live?view=" + encodeURIComponent(main.getAttribute("data-live-view")) + (q ? "&" + q : "");
@@ -196,14 +188,8 @@ document.addEventListener("pointerout", (e) => {
 
 // ---- Fields followed as typed ------------------------------------------
 
-// An element with data-follow="<input id>" follows that input as it is typed:
-// a hidden input takes its value; any other element shows it, with textContent
-// only. The text is data-empty while the input is empty; with data-port it is
-// the format with # replaced by the port, nothing for 22 (ssh's default), and
-// data-empty while the value isn't a port. A button with data-needs="<input
-// id>" is disabled while that input is empty (and, with data-busy, while an
-// operation runs). The server renders the same
-// from the values it was sent, so the page works without this.
+// Mirror input values into [data-follow] targets (textContent or hidden value)
+// and sync button[data-needs].
 function followed(el, raw) {
   const v = raw.trim();
   const empty = el.getAttribute("data-empty") || "";

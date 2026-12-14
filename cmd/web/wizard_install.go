@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -148,11 +149,12 @@ func (in *wizInstall) installDone() bool {
 }
 
 // current is the sub-step to go on with on the page's path: Go live once
-// the checklist is done; by hand, Download; over SSH, Connect until a test
-// passed (or SSH access is on), then Install until the install succeeded.
+// the checklist is done (with fresh samples); by hand, Download; over SSH,
+// Connect until a test passed (or SSH access is on), then Install until the
+// install succeeded.
 func (in *wizInstall) current() string {
 	switch {
-	case in.Watch.Done:
+	case in.Watch.Done && in.Watch.Fresh:
 		return subGoLive
 	case in.How == "manual":
 		return subDownload
@@ -171,7 +173,7 @@ func (in *wizInstall) allowed(sub string) bool {
 	case subInstall:
 		return in.SSHReady
 	case subGoLive:
-		return in.How == "manual" || in.installDone() || in.Watch.Done
+		return in.How == "manual" || in.installDone() || (in.Watch.Done && in.Watch.Fresh)
 	}
 	return true
 }
@@ -184,7 +186,7 @@ func (in *wizInstall) rail() {
 		return
 	}
 	for i, st := range subs {
-		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur || (st.Key == subGoLive && in.Watch.Done)}
+		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur || (st.Key == subGoLive && in.Watch.Done && in.Watch.Fresh)}
 		switch {
 		case i < cur:
 			v.Class = "done"
@@ -197,6 +199,8 @@ func (in *wizInstall) rail() {
 	in.Of = fmt.Sprintf("%d of %d · %s", cur+1, len(subs), subs[cur].Label)
 	if cur > 0 {
 		in.Back = subPath(subs[cur-1].Key)
+	} else {
+		in.Back = stepPath(stepCertificates)
 	}
 }
 
@@ -260,7 +264,8 @@ func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool) (*wizP
 	if err != nil {
 		return nil, err
 	}
-	if ph != phaseInstall && ph != phaseGenerate && !s.wizard().isCompleted() {
+	completed := s.wizard().isCompleted()
+	if ph != phaseInstall && ph != phaseGenerate && !completed {
 		return nil, errWizardClosed
 	}
 	f, err := s.configEdit().load()
@@ -279,16 +284,20 @@ func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool) (*wizP
 		Dir: dir, DirShown: edgeDirShown(dir), SSHPort: sshPort, Busy: s.ops.running(),
 		SSHOn: sshOn, Target: cfg.SSHTarget(), Cmds: manualCommands(dir, nil), Files: edgeFiles, // an install needs only up -d
 	}
-	pg := &wizPage{CSRF: csrf, Step: "install", Steps: wizStepViews(stepInstall, false), File: f, Install: in}
+	pg := &wizPage{CSRF: csrf, Step: "install", Steps: wizStepViews(stepInstall, ph != phaseNone), File: f, Install: in}
+	genOp := s.ops.lastGenerate()
+	genDone := (ph == phaseInstall || (ph == phaseNone && completed)) && !genOp.Running && !genOp.Failed
 	switch {
-	case ph == phaseInstall:
-		in.Gen = "done"
-	case s.ops.lastGenerate().Running:
+	case genOp.Running:
 		in.Gen = "running"
+	case genOp.Failed:
+		in.Gen, in.GenText = "failed", genOp.Text
+	case genDone:
+		in.Gen = "done"
 	default:
-		in.Gen, in.GenText = "failed", s.ops.lastGenerate().Text
+		in.Gen, in.GenText = "failed", genOp.Text
 	}
-	if ph == phaseInstall {
+	if genDone {
 		in.Watch = s.wizard().watch(cfg, how == "ssh")
 		q := url.Values{"setup": {"1"}}
 		if user == "" && s.edge().getTest() == nil {
@@ -386,10 +395,12 @@ func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, sta
 // showWizardInstall writes the install step's page pg.
 func (s *server) showWizardInstall(w http.ResponseWriter, r *http.Request, status int, pg *wizPage, note *wizNote, errs fieldErrors) {
 	pg.Note, pg.Errs = note, errs
-	if pg.Install.Gen == "done" && !pg.Install.Watch.Done {
-		s.wizard().ensureWatch() // it only watches while someone looks
-	} else if pg.Install.Gen == "done" {
-		s.wizard().complete()
+	if pg.Install.Gen == "done" {
+		if pg.Install.Watch.Done && pg.Install.Watch.Fresh {
+			s.wizard().complete()
+		} else {
+			s.wizard().ensureWatch() // it only watches while someone looks
+		}
 	}
 	pg.Install.DirErrs = errs.For("edge.ssh.dir")
 	pg.Install.PortErrs = errs.For("edge.ssh.port")
@@ -433,6 +444,9 @@ func wizardLiveView() view.View[*server] {
 				if err != nil {
 					return "", nil // closed: nothing to show
 				}
+				if sub == subGoLive && pg.Install.Gen == "done" && pg.Install.Watch.Done && pg.Install.Watch.Fresh {
+					s.wizard().complete()
+				}
 				return s.wizardPartial(tmpl, pg)
 			}}
 	}
@@ -450,6 +464,7 @@ func wizardLiveView() view.View[*server] {
 // generateNote is how the last Generate operation stands.
 type generateNote struct {
 	Running bool
+	Failed  bool
 	Text    string
 }
 
@@ -460,7 +475,8 @@ func (o *opsState) lastGenerate() generateNote {
 	if o.cur == nil || o.cur.Kind != "generate" {
 		return generateNote{}
 	}
-	return generateNote{Running: o.cur.Ended.IsZero(), Text: o.cur.Result.Text}
+	running := o.cur.Ended.IsZero()
+	return generateNote{Running: running, Failed: !running && !o.cur.OK, Text: o.cur.Result.Text}
 }
 
 // ---------------------------------------------------------------------------
@@ -504,7 +520,19 @@ func (s *server) setupSSHTest(w http.ResponseWriter, r *http.Request) {
 	dir, port := s.wizard().installOptions(cfg)
 	cand, err := s.candidate(user, r.PostFormValue("ssh-host"), port, dir)
 	if err != nil || cand.Edge.SSH == nil {
-		http.Redirect(w, r, wizardSubRedirect(subConnect, "msg", "bad-user", "user", user), http.StatusSeeOther)
+		msg := "bad-user"
+		if err != nil {
+			es := err.Error()
+			switch {
+			case strings.Contains(es, "edge.ssh.host"):
+				msg = "bad-host"
+			case strings.Contains(es, "edge.ssh.port"):
+				msg = "bad-port"
+			case !strings.Contains(es, "edge.ssh.user") && !strings.Contains(es, "SSH user"):
+				msg = "bad-ssh"
+			}
+		}
+		http.Redirect(w, r, wizardSubRedirect(subConnect, "msg", msg, "user", user), http.StatusSeeOther)
 		return
 	}
 	if _, err := s.ensureDeployKey(); err != nil {
@@ -824,6 +852,9 @@ func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
 	wz.installState(s.ops) // remembered for the Install sub-step
 	genEnd := wz.genEnd
 	wz.mu.Unlock()
+	if genEnd.IsZero() {
+		genEnd = s.edgeAppliedAt()
+	}
 
 	items := watchItems(in)
 	out := wizWatch{Items: items}
@@ -963,13 +994,34 @@ func (wz *wizard) settle() {
 func (wz *wizard) complete() {
 	wz.settle()
 	wz.mu.Lock()
+	already := wz.completed
 	wz.completed = true
 	wz.mu.Unlock()
+	if already && !wz.s.wizardMarked() {
+		return
+	}
 	wz.s.releaseCaddyHold("the setup is done") // UX14: already released at Go live, unless it failed then
 	if err := wz.s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		wz.s.log.Printf("setup: %v", err)
 	}
 	wz.s.startWatching() // UX3
+}
+
+// edgeAppliedAt returns edge-applied.json's timestamp when wz.genEnd is zero
+// (for example, after a container restart mid-install).
+func (s *server) edgeAppliedAt() time.Time {
+	if s.state == nil {
+		return time.Time{}
+	}
+	data, err := readRegularLimit(s.state, fileEdgeApplied, maxEdgeApplied)
+	if err != nil {
+		return time.Time{}
+	}
+	var rec edgeAppliedRecord
+	if json.Unmarshal(data, &rec) != nil {
+		return time.Time{}
+	}
+	return rec.At
 }
 
 func (wz *wizard) isCompleted() bool {
