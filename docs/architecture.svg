@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 2 992 436" role="img" aria-labelledby="title desc">
   <title id="title">Hearthgate architecture</title>
-  <desc id="desc">Visitors connect to the low-trust VPS on ports 443 and 80. Edge nginx passes the TCP stream, still encrypted, with a PROXY header, to edge WireGuard, which forwards it through the tunnel that home dialled. Home WireGuard forwards it to Caddy, which terminates TLS and routes to your apps on hearthgate-dmz. In the other direction, monitoring hubs on hearthgate-mgmt reach agents on the VPS at gateway:45800 to 45898. Below, Hearthgate runs at home on hearthgate-lan and hearthgate-mgmt, serving the web UI over HTTPS on port 8484 to the LAN. It writes the WireGuard and Caddy configs into volumes they mount read-only, probes the tunnel, the agents and your hostnames from home and, if SSH is on, installs and updates the edge.</desc>
+  <desc id="desc">Visitors connect to the low-trust VPS on ports 443 and 80. Edge nginx passes the TCP stream, still encrypted, with a PROXY header, to edge WireGuard, which forwards it through the tunnel that home dialled. Home WireGuard forwards it to Caddy, which terminates TLS and routes to your apps on hearthgate-dmz. In the other direction, monitoring hubs on hearthgate-mgmt reach agents on the VPS at gateway:45800 to 45898. Below, Hearthgate runs at home on hearthgate-lan and hearthgate-mgmt, serving the web UI over HTTPS on port 8484 to the LAN. It writes the WireGuard and Caddy configs into volumes they mount read-only, reads Caddy's TLS log from caddy-logs read-only, probes the tunnel, the agents and your hostnames from home and, if SSH is on, installs and updates the edge.</desc>
   <!-- Same layout as the wide drawing in hearthgate-site's src/components/Diagram.astro, restyled for a GitHub README:
        GitHub's neutral colours and system font, the site's ember accent, with text sized to stay readable when the image is scaled to README width. -->
   <style>
@@ -111,7 +111,10 @@
   <text class="note" x="299" y="300" text-anchor="end">SSH, if on</text>
   <line class="cool" x1="675" y1="314" x2="675" y2="278"/>
   <polygon class="cool-head" points="675,270 670.5,279 679.5,279"/>
-  <text class="note" x="681" y="300">read-only volumes</text>
+  <line class="cool" x1="687" y1="270" x2="687" y2="306"/>
+  <polygon class="cool-head" points="687,314 682.5,305 691.5,305"/>
+  <text class="note" x="697" y="287">read-only volumes</text>
+  <text class="note" x="697" y="304">configs ↑ · caddy-logs ↓</text>
   <line class="cool" x1="790" y1="358" x2="826" y2="358"/>
   <polygon class="cool-head" points="834,358 825,353.5 825,362.5"/>
   <text class="note" x="842" y="354">probes your</text>

@@ -45,30 +45,61 @@ services:
         umask 077
         PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         IN=/config/wg_confs RUN=/run/hearthgate-watch POLL=2 MAX_BYTES=65536
-        log() { echo "[hearthgate-watch] $$*"; }
+        log() { printf '[hearthgate-watch] %s\n' "$$*"; }
         is_up() { ip link show wg0 >/dev/null 2>&1; }
-        # Capped, and only a regular file that is not a link: a FIFO must not stall the loop.
-        read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && timeout 5 head -c "$$MAX_BYTES" "$$1" 2>/dev/null; }
+        # Only a regular file that is not a link: a FIFO must not stall the loop.
+        # Fail closed (log and skip) if a file exceeds MAX_BYTES rather than truncating it.
+        too_big() {
+          [ -f "$$1" ] && [ ! -L "$$1" ] || return 1
+          n=$$(timeout 5 head -c "$$((MAX_BYTES + 1))" "$$1" 2>/dev/null | wc -c)
+          [ -n "$$n" ] && [ "$$((n + 0))" -gt "$$MAX_BYTES" ]
+        }
+        read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && ! too_big "$$1" && timeout 5 head -c "$$MAX_BYTES" "$$1" 2>/dev/null; }
+        # wg reads the config from a pipe: AppArmor's wg profile (Ubuntu) may deny it files.
+        # Remove the temp copy right after strip so wg0.conf's keys do not linger in /run.
+        strip_conf() {
+          if printf '%s\n' "$$conf" >"$$RUN/wg0.conf"; then
+            wg-quick strip "$$RUN/wg0.conf"
+            rc=$$?
+          else
+            rc=1
+          fi
+          rm -f "$$RUN/wg0.conf"
+          return "$$rc"
+        }
         # h: a checksum of every file. ih: of what only a fresh start applies: wg0.conf's
         # wg-quick lines (Address, MTU, PostUp, ...) and the other files (PostUp's rules).
         scan() {
-          conf=$$(read_in "$$IN/wg0.conf") rest=""
+          oversize="" rest=""
+          if too_big "$$IN/wg0.conf"; then
+            oversize="$$IN/wg0.conf" conf="" ih="" h=""
+            return
+          fi
+          conf=$$(read_in "$$IN/wg0.conf")
           for f in "$$IN"/*; do
-            [ "$$f" = "$$IN/wg0.conf" ] || rest="$$rest $$f $$(read_in "$$f" | sha256sum)"
+            [ "$$f" = "$$IN/wg0.conf" ] && continue
+            if too_big "$$f"; then
+              oversize="$$f" conf="" ih="" h=""
+              return
+            fi
+            rest="$$rest $$f $$(read_in "$$f" | sha256sum)"
           done
-          ih=$$({ printf '%s\n' "$$conf" | grep -iE '^[[:space:]]*(Address|MTU|DNS|Table|PreUp|PreDown|PostUp|PostDown|SaveConfig)[[:space:]]*='; echo "$$rest"; } | sha256sum)
+          ih=$$({ printf '%s\n' "$$conf" | grep -iE '^[[:space:]]*(Address|MTU|DNS|Table|PreUp|PreDown|PostUp|PostDown|SaveConfig)[[:space:]]*='; printf '%s\n' "$$rest"; } | sha256sum)
           h=$$(printf '%s\n%s\n' "$$conf" "$$ih" | sha256sum)
         }
         mkdir -p "$$RUN"
         scan
         touch "$$RUN/scanned"
-        seen=$$h attempted="" applied="" applied_ih=""
+        seen=$$h attempted="" applied="" applied_ih="" logged_oversize=""
         # A file changed after the container started (Docker mounts /tmp empty just before) and
         # before that first scan may be newer than what the image brought wg0 up from: apply it
         # as a change. After the restart this brings, no file is newer than the new start; a
         # file dated after the scan (a clock in the future) is left alone, or each start would
         # restart the container again.
-        if [ -n "$$(find "$$IN" -maxdepth 1 -type f ! -name ".*" -newer /tmp ! -newer "$$RUN/scanned" 2>/dev/null)" ]; then
+        if [ -n "$$oversize" ]; then
+          logged_oversize=$$oversize
+          log "skipping $$oversize: exceeds $$MAX_BYTES bytes"
+        elif [ -n "$$(find "$$IN" -maxdepth 1 -type f ! -name ".*" -newer /tmp ! -newer "$$RUN/scanned" 2>/dev/null)" ]; then
           log "started: wg0.conf changed while the container started; applying it"
         elif is_up; then
           attempted=$$h applied=$$h applied_ih=$$ih
@@ -81,12 +112,20 @@ services:
         fi
         while sleep "$$POLL"; do
           scan
+          if [ -n "$$oversize" ]; then
+            if [ "$$oversize" != "$$logged_oversize" ]; then
+              logged_oversize=$$oversize
+              log "skipping $$oversize: exceeds $$MAX_BYTES bytes"
+            fi
+            seen=""
+            continue
+          fi
+          logged_oversize=""
           if [ -n "$$conf" ] && [ "$$h" = "$$seen" ] &&
             { [ "$$h" != "$$attempted" ] || { [ "$$h" = "$$applied" ] && ! is_up; }; }; then
             attempted=$$h
-            # wg reads the config from a pipe: AppArmor's wg profile (Ubuntu) may deny it files.
-            if is_up && [ "$$ih" = "$$applied_ih" ] && printf '%s\n' "$$conf" >"$$RUN/wg0.conf" &&
-              wgconf=$$(wg-quick strip "$$RUN/wg0.conf") && printf '%s\n' "$$wgconf" | wg syncconf wg0 /dev/stdin; then
+            if is_up && [ "$$ih" = "$$applied_ih" ] && wgconf=$$(strip_conf) &&
+              printf '%s\n' "$$wgconf" | wg syncconf wg0 /dev/stdin; then
               applied=$$h
               log "wg0.conf changed: applied its keys and peer to wg0 in place"
             elif [ "$$h" = "$$applied" ]; then

@@ -71,7 +71,7 @@ sudo useradd -m -s /bin/sh -G docker hearthgate
 
 Give the wizard (or the Edge page) that user and the VPS's address, and add the public key it shows to the user's `authorized_keys`. **Verify SSH** (**Test connection** on the Edge page) pins the host key the VPS presents the first time and shows its fingerprint; if that key later changes, every SSH action stops until you compare the new one (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the VPS) and trust it. Hearthgate then installs the edge, and from then on updates it, starts and stops it, and shows its logs and checks. A user in the `docker` group is root on the VPS in all but name, and so is this key.
 
-**By hand.** Choose **I'll copy the files over myself** in the wizard, download `hearthgate-edge.tar.gz`, copy it to the VPS and run:
+**By hand.** Choose **Copy the files by hand instead** in the wizard, download `hearthgate-edge.tar.gz`, copy it to the VPS and run:
 
 ```sh
 mkdir -p ~/hearthgate && chmod 700 ~/hearthgate && tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate
@@ -209,7 +209,7 @@ Not in Caddy's place. You can put it behind Caddy as a published target.
 Run your auth proxy at home on `hearthgate-dmz` and publish that instead of the app.
 
 **Can I try it before pointing DNS at the VPS?**
-Choose self-signed certificates (`internal`), or Let's Encrypt's staging service to rehearse issuance without using up rate limits. Note that Let's Encrypt certificates publish your hostnames in public Certificate Transparency logs.
+Choose **Self-signed** (Caddy's internal CA, `internal`), or **Let's Encrypt (practice)** (Let's Encrypt's staging service) to rehearse issuance without using up rate limits. Note that Let's Encrypt certificates publish your hostnames in public Certificate Transparency logs.
 
 **Can I use Cloudflare's proxy (the orange cloud) in front?**
 No. A proxying CDN ends TLS itself, which is what Hearthgate avoids, and the certificate challenge would not reach home. Set the records to DNS only.
