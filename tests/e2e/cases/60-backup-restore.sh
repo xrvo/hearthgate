@@ -13,7 +13,13 @@ echo "== Backup through the UI, restore onto a fresh install"
 # Use sha256 (lib.sh) per file, as macOS may lack sha256sum.
 edge_sums() { (cd "$EDGE_DIR" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$(sha256 <"$f")  $f"; done); }
 # edge_started: when each edge container started, and its restart count.
-edge_started() { edge ps -q | xargs docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.RestartCount}}' | sort; }
+edge_started() {
+	local ids
+	ids=$(edge ps -q 2>/dev/null || true)
+	[ -n "$ids" ] || return 0
+	# shellcheck disable=SC2086
+	docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.RestartCount}}' $ids 2>/dev/null | sort || true
+}
 # edge_handshake: the edge's latest handshake time with home (0 if none).
 edge_handshake() { edge exec -T wireguard wg show wg0 latest-handshakes 2>/dev/null | awk '{print $2}' | head -1 || true; }
 

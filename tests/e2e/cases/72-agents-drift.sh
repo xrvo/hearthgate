@@ -64,7 +64,7 @@ else
 	# The edge poll sees the edit: "Ask the edge" runs over SSH and asks for a poll after it.
 	rc=$(op_post /edge /edge/status)
 	if [ "$rc" = 303 ] && ui_wait 120 /edge 'changed on the VPS'; then pass "the Edge page shows the drift"; else fail "the Edge page shows the drift ($rc)"; fi
-	says "it names nginx/nginx.conf" "nginx/nginx.conf" "$(ui_text /edge | grep -o 'changed on the VPS.\{0,100\}')"
+	says "it names nginx/nginx.conf" "nginx/nginx.conf" "$(ui_text /edge | grep -o 'changed on the VPS.\{0,100\}' || true)"
 	rc=$(op_post /edge /edge/push --data-urlencode update=1)
 	if [ "$rc" = 303 ]; then pass "Update the edge to match starts"; else fail "Update the edge to match starts ($rc)"; fi
 	ok=0

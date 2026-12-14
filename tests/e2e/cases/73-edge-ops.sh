@@ -94,7 +94,7 @@ else
 		pass "Logs: wireguard shows the edge WireGuard's latest log lines from the VPS"
 	else
 		fail "Logs: wireguard shows the edge WireGuard's latest log lines ($out)"
-		grep -o 'Logs.\{0,300\}' <<<"$shown" | head -1 || true
+		rest=${shown#*Logs}; echo "${rest:0:300}"
 	fi
 	out=$(ui_post_loc /edge /edge/logs --data-urlencode service=sshd)
 	if [[ "$out" == "303 "*msg=no-service* ]]; then pass "Logs refuses a service the edge doesn't run"; else fail "Logs refuses a service the edge doesn't run ($out)"; fi
@@ -105,8 +105,8 @@ else
 	out=$(op_run /edge /edge/restart)
 	# shellcheck disable=SC2086
 	after=$(started $ids)
-	moved=$(comm -13 <(echo "$before") <(echo "$after") | wc -l)
-	if [ "$out" = "303 ok" ] && [ "$moved" = 2 ] && [ "$(edge_running)" = "nginx wireguard " ]; then
+	moved=$(( $(comm -13 <(echo "$before") <(echo "$after") | wc -l) ))
+	if [ "$out" = "303 ok" ] && [ "$moved" -eq 2 ] && [ "$(edge_running)" = "nginx wireguard " ]; then
 		pass "Restart restarts both edge containers on the VPS"
 	else
 		fail "Restart restarts both edge containers on the VPS ($out; $before -> $after)"
@@ -115,7 +115,7 @@ else
 
 	loc=$(ui_post_loc /edge /edge/down | cut -d' ' -f2)
 	if [[ "$loc" == *confirm=stop* ]] && [ "$(edge_running)" = "nginx wireguard " ]; then pass "Stop the edge without its confirmation only asks for it: the edge still runs"; else fail "Stop the edge without its confirmation only asks for it ($loc, running: $(edge_running))"; fi
-	says "the confirmation names the hostname that goes offline" "app.e2e.test" "$(ui_text '/edge?confirm=stop' | grep -o 'Every published hostname goes offline.\{0,60\}')"
+	says "the confirmation names the hostname that goes offline" "app.e2e.test" "$(ui_text '/edge?confirm=stop' | grep -o 'Every published hostname goes offline.\{0,60\}' || true)"
 	out=$(op_run '/edge?confirm=stop' /edge/down --data-urlencode confirm=stop)
 	if [ "$out" = "303 ok" ] && [ "$(edge_running)" = "" ] && [ -n "$(edge ps -aq 2>/dev/null)" ]; then pass "Stop the edge stops both containers on the VPS, deleting none"; else fail "Stop the edge stops both containers on the VPS ($out, running: $(edge_running))"; fi
 	if served_wait 30 app.e2e.test ""; then pass "with the edge stopped app.e2e.test no longer answers"; else fail "with the edge stopped app.e2e.test no longer answers"; fi
@@ -179,9 +179,9 @@ else
 	}
 	out=$(ssh_test_edge)
 	shown=$(page /edge?setup=1)
-	if [ "$out" = "303 ok" ] && grep -q 'A different host key from hearthgate@' <<<"$shown"; then pass "Test connection stops at a different host key, unsigned in"; else fail "Test connection stops at a different host key ($out)"; echo "$shown" | grep -o 'Remote control.\{0,400\}' | head -1; fi
+	if [ "$out" = "303 ok" ] && grep -q 'A different host key from hearthgate@' <<<"$shown"; then pass "Test connection stops at a different host key, unsigned in"; else fail "Test connection stops at a different host key ($out)"; rest=${shown#*Remote control}; echo "${rest:0:400}"; fi
 	says "it shows the new fingerprint ssh-keygen -lf prints on the VPS" "${fp_new:-no fingerprint}" "$shown"
-	says "it names the key it would replace" "${fp_old:-no fingerprint}" "$(grep -o 'It would replace.\{0,200\}' <<<"$shown")"
+	says "it names the key it would replace" "${fp_old:-no fingerprint}" "$(grep -o 'It would replace.\{0,200\}' <<<"$shown" || true)"
 	html=$(ui_get /edge?setup=1)
 	rc=$(ui_post /edge?setup=1 /edge/ssh/trust --data-urlencode "test=$(ui_field "<${html#*action=\"/edge/ssh/trust\"}" test)")
 	new_pub=$(docker exec "$VPS" cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null || true)
@@ -254,7 +254,7 @@ else
 
 	echo "-- Settings: monitoring, sessions, the update check, the support bundle"
 	mon=$(ui_get /settings/monitoring)
-	checked() { grep -o "name=\"$1\" value=\"[^\"]*\" checked" <<<"$2" | sed 's/.*value="\([^"]*\)".*/\1/'; }
+	checked() { { grep -o "name=\"$1\" value=\"[^\"]*\" checked" <<<"$2" | sed 's/.*value="\([^"]*\)".*/\1/'; } || true; }
 	p0=$(checked probe "$mon") e0=$(checked edge "$mon") h0=$(checked history "$mon")
 	# Choices other than the ones saved.
 	p1=5m e1=15m h1=90
@@ -330,6 +330,6 @@ else
 	while IFS= read -r s; do
 		[ -n "$s" ] && grep -rqF -- "$s" "$unpacked" && leaked="$leaked ${s:0:6}…"
 	done <<<"$secrets"
-	if [ "$n" -ge 6 ] && [ -z "$leaked" ] && ! grep -rq 'PRIVATE KEY' "$unpacked"; then pass "the bundle holds none of the install's $n secrets and no PEM private key"; else fail "the bundle holds no secret (searched for $n; found:${leaked:- none}; PEM: $(grep -rl 'PRIVATE KEY' "$unpacked" | head -1))"; fi
+	if [ "$n" -ge 6 ] && [ -z "$leaked" ] && ! grep -rq 'PRIVATE KEY' "$unpacked"; then pass "the bundle holds none of the install's $n secrets and no PEM private key"; else fail "the bundle holds no secret (searched for $n; found:${leaked:- none}; PEM: $(grep -rl 'PRIVATE KEY' "$unpacked" | head -1 || true))"; fi
 	rm -rf "$unpacked" "$bundle"
 fi

@@ -113,8 +113,8 @@ fi
 
 echo "== The suite, inside the sandbox"
 set +e
-docker exec -u e2e -w "$ROOT" -e KEEP=1 -e CASES="${CASES:-*}" -e E2E_DAEMON_RESTART=1 \
-	-e E2E_DAEMON_RESTART_CMD="sudo /usr/local/bin/hg-restart-dockerd" "$NAME" bash tests/e2e/run.sh
+docker exec -u e2e -w "$ROOT" -e KEEP=1 -e CASES="${CASES:-*}" -e E2E_STRICT="${E2E_STRICT:-}" \
+	-e E2E_DAEMON_RESTART=1 -e E2E_DAEMON_RESTART_CMD="sudo /usr/local/bin/hg-restart-dockerd" "$NAME" bash tests/e2e/run.sh
 suite=$?
 set -e
 

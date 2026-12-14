@@ -137,6 +137,7 @@ ui_ready() {
 # $UI_PW with it, then sign in. Waits up to 60 s for the code, then up to 60 s
 # for the UI to answer (ui_ready): every claim follows a fresh `home up -d`.
 ui_claim() {
+	[ -n "${1:-}" ] || return 1
 	local logs code csrf rc _
 	for _ in $(seq 1 30); do
 		logs=$(docker logs "$1" 2>&1 || true)
