@@ -75,6 +75,9 @@ Data: panelView. */}}
 <form method="post" action="/ops/close"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btnq" type="submit">Dismiss</button></form>
 <a class="tlink" href="/ops?id={{.ID}}">Show the whole output</a>
 </div>
+{{- if $.NothingPending}}
+<p class="small ink2">Nothing to apply: the home and edge files match hearthgate.yml.</p>
+{{- end}}
 {{- end}}
 {{- else if eq .Mode "err"}}
 <p>{{.Err}}</p>

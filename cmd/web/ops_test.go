@@ -1251,3 +1251,45 @@ func TestWizardOpsNeverToastButAppearInRecent(t *testing.T) {
 		t.Errorf("/ops?id=<wizard> missing output:\n%s", opsBody)
 	}
 }
+
+// UX21: when Apply succeeds in writing home and edge files and only a post-Apply
+// check fails (Result.Failed), /changes notes that nothing is pending, and any
+// subsequent edit switches both the top-bar control and panel back to pending.
+func TestChangesPanelAfterApplyCheckFailure(t *testing.T) {
+	o := newOpsHarness(t)
+	o.useSend()
+	o.s.ops.apply.checks = func(_ context.Context, _ *config.Settings, _ *remote.Client, p project.Progress) {
+		p.Emit(project.Event{Kind: project.EventStep, Step: "endpoints", Title: "Check endpoints"})
+		p.Emit(project.Event{Kind: project.EventFinding, Step: "endpoints", Finding: &project.Finding{
+			Status:   project.StatusFail,
+			Hostname: "app.example.com",
+			Message:  "connection refused",
+		}})
+	}
+	o.pending.set(opsTestConfig + opsTestAgent)
+	o.apply()
+	if r := o.run(); r.OK || !r.Result.Failed {
+		t.Fatalf("run = OK:%v Failed:%v, want OK:false Failed:true", r.OK, r.Result.Failed)
+	}
+
+	// Nothing left pending: /changes shows the check failure AND says Nothing to apply.
+	if c := o.s.ops.control(); c.State != "fail" || c.Label != "Apply checks failed" {
+		t.Errorf("control with no pending edits = %+v, want fail/Apply checks failed", c)
+	}
+	body := o.get("/changes", o.token).Body.String()
+	for _, want := range []string{"check failed", "Nothing to apply: the home and edge files match hearthgate.yml."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/changes lacks %q:\n%s", want, body)
+		}
+	}
+
+	// A new edit takes precedence over the stale check warning in control & panel.
+	o.pending.set(opsTestConfig)
+	if c := o.s.ops.control(); c.State != "pending" {
+		t.Errorf("control after new edit = %+v, want pending", c)
+	}
+	body = o.get("/changes", o.token).Body.String()
+	if !strings.Contains(body, `action="/apply"`) || !strings.Contains(body, `Apply `) {
+		t.Errorf("/changes after new edit did not show pending Apply:\n%s", body)
+	}
+}

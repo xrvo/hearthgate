@@ -638,6 +638,18 @@ func (o *opsState) control() controlView {
 		return controlView{State: "run", Running: true, Label: label, Sub: stepProgress(run.Steps)}
 	}
 	if run != nil && !run.OK && !run.closed && !run.Wizard {
+		// When Apply succeeded and only post-Apply checks failed, new edits
+		// take precedence over the check warning so the user can apply them.
+		if !(run.Kind == "apply" && run.Result.Failed) {
+			return controlView{State: "fail", Label: opStoppedLabel(run)}
+		}
+		if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
+			n, word := len(pd.edits), "change"
+			if n == 0 {
+				n, word = len(pd.changes), "file"
+			}
+			return controlView{State: "pending", Label: plural(n, word) + " to apply"}
+		}
 		return controlView{State: "fail", Label: opStoppedLabel(run)}
 	}
 	if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
@@ -833,19 +845,20 @@ type copyData struct {
 
 // panelView is the slide-over Changes panel and standalone /changes page.
 type panelView struct {
-	Mode       string // "", "run", "fail", "pending", "copy", "err", "empty"
-	Tab        string // "changes" (default) or "recent"
-	Title      string
-	Standalone bool
-	CSRF       string
-	Back       string
-	Moved      bool
-	Err        string
-	Op         *opsView
-	Pending    *reviewData
-	Copy       *copyData
-	RetryHash  string // non-empty in fail mode when a rolled-back Apply can be retried
-	Recent     []recentItem
+	Mode           string // "", "run", "fail", "pending", "copy", "err", "empty"
+	Tab            string // "changes" (default) or "recent"
+	Title          string
+	Standalone     bool
+	CSRF           string
+	Back           string
+	Moved          bool
+	Err            string
+	Op             *opsView
+	Pending        *reviewData
+	Copy           *copyData
+	RetryHash      string // non-empty in fail mode when a rolled-back Apply can be retried
+	NothingPending bool   // true in fail mode when Apply applied everything and only checks failed
+	Recent         []recentItem
 }
 
 // panel builds the Changes panel data for the drawer (standalone=false) or
@@ -865,13 +878,30 @@ func (o *opsState) panel(csrf, back string, moved, standalone bool, tab string) 
 		return v
 	}
 	if op.Show && !op.OK && !op.Wizard {
+		// When Apply committed all changes and only post-Apply checks failed:
+		// new pending edits take precedence over the check warning, and with no
+		// pending changes the panel still notes that nothing is waiting to apply.
+		if op.Kind == "apply" && op.Result.Failed {
+			if pd, err := o.compute(); err == nil {
+				if len(pd.changes) > 0 {
+					rev := o.buildReviewData(pd, csrf, back, moved)
+					n, word := len(pd.edits), "change"
+					if n == 0 {
+						n, word = len(pd.changes), "file"
+					}
+					v.Mode, v.Title, v.Pending = "pending", plural(n, word)+" to apply", &rev
+					return v
+				}
+				v.NothingPending = true
+			}
+		}
 		v.Mode, v.Op = "fail", &op
 		if op.Kind == "apply" && !op.Result.Failed {
 			v.Title = "Apply stopped"
 		} else {
 			v.Title = op.Title
 		}
-		if op.Kind == "apply" {
+		if op.Kind == "apply" && !op.Result.Failed {
 			if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
 				v.RetryHash = pd.hash
 			}
