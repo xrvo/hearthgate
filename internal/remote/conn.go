@@ -21,10 +21,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/xrvo/hearthgate/internal/config"
 )
 
 // Connection timing: ConnectTimeout covers dial and SSH handshake,
@@ -43,8 +46,22 @@ var timing = struct {
 	misses                   int
 }{ConnectTimeout, IdleTimeout, KeepaliveInterval, KeepaliveMisses}
 
+// checkSSHEndpoint refuses disallowed resolved IPs (loopback, link-local,
+// internal subnets, etc.) before dialing the edge over SSH (SC1).
+func checkSSHEndpoint(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid endpoint address %q", address)
+	}
+	ip := ap.Addr().Unmap()
+	if !config.ValidEndpointIP(ip) {
+		return fmt.Errorf("endpoint address %s is not allowed", ip)
+	}
+	return nil
+}
+
 // DialContext opens the TCP connection to the edge. Tests replace it.
-var DialContext = (&net.Dialer{}).DialContext
+var DialContext = (&net.Dialer{Control: checkSSHEndpoint}).DialContext
 
 // maxKnownHosts and maxKeyFile cap what is read from those files.
 const (

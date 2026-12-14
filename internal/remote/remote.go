@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -118,6 +119,11 @@ func (c *Client) RunStream(ctx context.Context, script string, stdin io.Reader, 
 // session channel open in time (SR1).
 var errSessionTimeout = errors.New("no SSH session answer in time")
 
+// closeGrace is how long run waits for sess.Run to unblock after closing a
+// cancelled or over-limit session before dropping the shared connection (SC1).
+// Tests shorten it.
+var closeGrace = time.Second
+
 // openSession opens an SSH session on cl, bounded by ctx and timing.connect.
 // If the VPS stalls the channel open, cl is dropped so NewSession unblocks
 // instead of deadlocking callers holding OpLock (SR1).
@@ -217,7 +223,9 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	if maxOut <= 0 {
 		maxOut = DefaultMaxOutput
 	}
-	end := func() { sess.Close() }
+	overCh := make(chan struct{})
+	var overOnce sync.Once
+	end := func() { overOnce.Do(func() { close(overCh) }) }
 	capOut := &capWriter{w: stdout, max: maxOut, over: end}
 	capErr := &capWriter{w: stderr, max: maxOut, over: end}
 	stdout, stderr = capOut, capErr
@@ -228,13 +236,46 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(script) }()
+	// SC1: a stalled/hostile VPS can keep answering keepalives while ignoring
+	// exec/SIGKILL/CHANNEL_CLOSE, leaving sess.Run blocked after sess.Close.
+	// Wait up to closeGrace, then drop the shared connection so both unblock.
+	waitDone := func() error {
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			_ = sess.Signal(ssh.SIGKILL)
+			_ = sess.Close()
+		}()
+		timer := time.NewTimer(closeGrace)
+		defer timer.Stop()
+		var err error
+		select {
+		case err = <-done:
+			select {
+			case <-closed:
+				return err
+			case <-timer.C:
+			}
+		case <-timer.C:
+			conns.entry(c.poolKey()).drop(cl)
+			err = <-done
+			<-closed
+			return err
+		}
+		conns.entry(c.poolKey()).drop(cl)
+		<-closed
+		return err
+	}
 	var runErr error
 	select {
 	case runErr = <-done:
+	case <-overCh:
+		runErr = waitDone()
+		if runErr == nil {
+			runErr = ErrTooMuchOutput
+		}
 	case <-ctx.Done():
-		sess.Signal(ssh.SIGKILL)
-		sess.Close()
-		<-done
+		waitDone()
 		runErr = ctx.Err()
 	}
 	shown.Flush()

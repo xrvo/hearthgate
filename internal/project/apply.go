@@ -297,11 +297,19 @@ func (p *Project) ApplyPlan(plan *Plan, edgeHas map[string][]byte, saveKeys bool
 }
 
 func (p *Project) applyPlanLocked(plan *Plan, edgeHas map[string][]byte, saveKeys bool, progress Progress) (Changes, error) {
-	if !saveKeys && p.HasState() {
-		if cur, err := p.LoadState(); err != nil {
+	if !saveKeys {
+		// SC1: check state.json directly so permission/I/O errors or
+		// non-regular entries are propagated instead of skipping ErrKeysChanged.
+		if data, err := p.readData(stateName); err == nil {
+			cur, err := state.Parse(data, p.StatePath())
+			if err != nil {
+				return nil, err
+			}
+			if *cur != *plan.State {
+				return nil, ErrKeysChanged
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
-		} else if *cur != *plan.State {
-			return nil, ErrKeysChanged
 		}
 	}
 	changes, err := p.Compare(plan.Files, edgeHas)

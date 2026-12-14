@@ -85,21 +85,26 @@ func (p *Project) writeData(name string, data []byte, mode fs.FileMode) error {
 	return WriteAtomic(root, name, data, mode)
 }
 
-// HasConfig reports whether there is a hearthgate.yml to read.
-func (p *Project) HasConfig() bool {
-	_, err := p.readData(ConfigName)
-	return err == nil
+// statData returns Lstat info for name inside Dir without following symlinks
+// on Dir or name. A missing Dir or name returns fs.ErrNotExist.
+func (p *Project) statData(name string) (fs.FileInfo, error) {
+	root, err := p.openData(false)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Lstat(name)
 }
+
+// HasConfig reports whether there is a hearthgate.yml to read.
+func (p *Project) HasConfig() bool { return p.dataIsFile(ConfigName) }
 
 // StatePath returns the path of the saved keys, Dir/state.json, as messages
 // name it.
 func (p *Project) StatePath() string { return filepath.Join(p.Dir, stateName) }
 
 // HasState reports whether the keys are saved.
-func (p *Project) HasState() bool {
-	_, err := p.readData(stateName)
-	return err == nil
-}
+func (p *Project) HasState() bool { return p.dataIsFile(stateName) }
 
 // LoadState reads and checks the saved keys, confined to Dir.
 func (p *Project) LoadState() (*state.State, error) {

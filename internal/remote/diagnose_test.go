@@ -2,6 +2,9 @@ package remote
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +14,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
-
-	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
 
 func TestClassify(t *testing.T) {
@@ -173,7 +176,7 @@ func TestExplainAuth(t *testing.T) {
 	c.auth = l.auth
 	wantAll(t, c.explain(problemAuth, ""), `refused the sign-in as "ubuntu"`, "had no key it could offer", "the key folder the hearthgate volume is empty", "SSH setup on the Edge page")
 
-	remotetest.WriteClientKey(t, dir)
+	writeTestClientKey(t, dir)
 	l = c.readLogin()
 	c.auth = l.auth
 	if len(l.signers) != 1 {
@@ -211,7 +214,16 @@ func TestExplainOtherProblems(t *testing.T) {
 		wantAll(t, c.explain(p, ""), wants...)
 	}
 	wantAll(t, c.explain(problemPortInUse, "Bind for 0.0.0.0:443 failed: port is already allocated"), "port 443 is already in use", "grep ':443 '")
+	wantAll(t, c.explain(problemPortInUse, "listen tcp4 0.0.0.0:51820: bind: address already in use"), "port 51820 is already in use", "grep ':51820 '")
 	wantAll(t, c.explain(problemPortInUse, "address already in use"), "a port it needs is already in use")
+	// SC1: rePortInUse caps port digits at 5 so a compromised edge cannot inject huge digit strings.
+	huge := "Bind for 0.0.0.0:" + strings.Repeat("9", 64) + " failed: port is already allocated"
+	if got := c.explain(problemPortInUse, huge); !strings.Contains(got, "a port it needs is already in use") || strings.Contains(got, "999999") {
+		t.Errorf("oversized port in use not rejected:\n%s", got)
+	}
+	if got := c.explain(problemPortInUse, "Bind for 0.0.0.0:123456 failed: port is already allocated"); !strings.Contains(got, "a port it needs is already in use") {
+		t.Errorf("6-digit port in use not rejected:\n%s", got)
+	}
 	if msg := c.explain(problemUnknown, ""); msg != "" {
 		t.Errorf("explain(unknown) = %q", msg)
 	}
@@ -243,4 +255,55 @@ func TestExplainErrWrapsSentinels(t *testing.T) {
 	if c.explainErr(problemUnknown, "") != nil {
 		t.Error("unknown problem explained")
 	}
+}
+
+func writeTestClientKey(t *testing.T, dir string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "id_ed25519"), pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Test hooks compiled only for package remote tests so remote_test.go (in
+// package remote_test) can import remotetest without a cycle.
+
+const MaxKnownHostsForTest = maxKnownHosts
+
+func SetTimingForTest(connect, idle, keepalive time.Duration, misses int) func() {
+	old := timing
+	timing.connect, timing.idle, timing.keepalive, timing.misses = connect, idle, keepalive, misses
+	return func() { timing = old }
+}
+
+func SetCloseGraceForTest(d time.Duration) func() {
+	old := closeGrace
+	closeGrace = d
+	return func() { closeGrace = old }
+}
+
+func DialDefaultOrderForTest(ctx context.Context, c *Client, host string, port int) (*ssh.Client, error) {
+	l := c.readLogin()
+	pinned := PinnedKeys(l.known, host, port)
+	return c.dial(ctx, l, pinnedCallback(pinned), nil)
+}
+
+func ConnectedForTest(c *Client) *ssh.Client { return c.connected() }
+
+func AcquireAndIdleExpireForTest(ctx context.Context, c *Client) (*ssh.Client, func(), error) {
+	s := conns.entry(c.poolKey())
+	l := c.readLogin()
+	cl, release, err := c.acquire(ctx, l)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.idleExpire(cl, s.idleGen)
+	return cl, release, nil
 }

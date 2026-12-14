@@ -1,4 +1,4 @@
-package remote
+package remote_test
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
 
@@ -47,9 +49,24 @@ func itoa(n int) string {
 	return string(b)
 }
 
+// allowLoopbackPort permits dialing 127.0.0.1:port for one test that binds its
+// own loopback listener instead of using remotetest.New.
+func allowLoopbackPort(t *testing.T, port int) {
+	t.Helper()
+	want := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	prev := remote.DialContext
+	remote.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == want {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		return prev(ctx, network, addr)
+	}
+	t.Cleanup(func() { remote.DialContext = prev })
+}
+
 // setup is a server, a key it accepts and a client that trusts the
 // server's ED25519 key.
-func setup(t *testing.T, h remotetest.Handler, opt remotetest.Options) (*remotetest.Server, *Client) {
+func setup(t *testing.T, h remotetest.Handler, opt remotetest.Options) (*remotetest.Server, *remote.Client) {
 	t.Helper()
 	dir := t.TempDir()
 	pub := remotetest.WriteClientKey(t, dir)
@@ -57,7 +74,7 @@ func setup(t *testing.T, h remotetest.Handler, opt remotetest.Options) (*remotet
 		opt.Authorized = pub
 	}
 	srv := remotetest.New(t, h, opt)
-	c := &Client{
+	c := &remote.Client{
 		Target: srv.Target("me"), Port: srv.Port, Dir: "hearthgate",
 		KnownHosts: filepath.Join(dir, "known_hosts"), KeyDir: dir,
 	}
@@ -69,9 +86,7 @@ func setup(t *testing.T, h remotetest.Handler, opt remotetest.Options) (*remotet
 // setTiming shortens the connection's timing for one test.
 func setTiming(t *testing.T, connect, idle, keepalive time.Duration, misses int) {
 	t.Helper()
-	old := timing
-	timing.connect, timing.idle, timing.keepalive, timing.misses = connect, idle, keepalive, misses
-	t.Cleanup(func() { timing = old })
+	t.Cleanup(remote.SetTimingForTest(connect, idle, keepalive, misses))
 }
 
 // Commands share one login: in turn, in parallel, and while one streams.
@@ -122,9 +137,7 @@ func TestPinnedED25519WithRSAOffered(t *testing.T) {
 		t.Fatalf("pinned ED25519, RSA offered too: %v", err)
 	}
 
-	l := c.readLogin()
-	pinned := PinnedKeys(l.known, srv.Host, srv.Port)
-	cl, err := c.dial(context.Background(), l, pinnedCallback(pinned), nil)
+	cl, err := remote.DialDefaultOrderForTest(context.Background(), c, srv.Host, srv.Port)
 	var keyErr *knownhosts.KeyError
 	if cl != nil {
 		cl.Close()
@@ -164,16 +177,16 @@ func TestCaptureHostKey(t *testing.T) {
 		t.Error("first contact wrote known_hosts")
 	}
 	// Strict clients refuse the host until the key is pinned.
-	if _, err := c.Run(context.Background(), "true", nil); !errors.Is(err, ErrHostKeyUnknown) {
+	if _, err := c.Run(context.Background(), "true", nil); !errors.Is(err, remote.ErrHostKeyUnknown) {
 		t.Errorf("unpinned host: %v", err)
 	}
-	if err := os.WriteFile(c.KnownHosts, []byte(HostKeyLine(srv.Host, srv.Port, hk.Key)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(c.KnownHosts, []byte(remote.HostKeyLine(srv.Host, srv.Port, hk.Key)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Run(context.Background(), "true", nil); err != nil {
 		t.Errorf("after pinning: %v", err)
 	}
-	if got := HostKeyLine("vps.example", 22, hk.Key); !strings.HasPrefix(got, "vps.example ssh-ed25519 ") {
+	if got := remote.HostKeyLine("vps.example", 22, hk.Key); !strings.HasPrefix(got, "vps.example ssh-ed25519 ") {
 		t.Errorf("port 22 line %q", got)
 	}
 }
@@ -209,7 +222,7 @@ func TestChangedHostKeyRefused(t *testing.T) {
 	other := remotetest.WriteClientKey(t, t.TempDir()) // any other ed25519 key
 	srv.WriteKnownHosts(t, c.KnownHosts, other)
 	_, err := c.Run(context.Background(), "true", nil)
-	if !errors.Is(err, ErrHostKeyChanged) || !strings.Contains(err.Error(), "Nothing was sent") {
+	if !errors.Is(err, remote.ErrHostKeyChanged) || !strings.Contains(err.Error(), "Nothing was sent") {
 		t.Errorf("changed key: %v", err)
 	}
 	if srv.Logins() != 0 {
@@ -225,26 +238,26 @@ func TestPinnedKeysEdgeCases(t *testing.T) {
 	k2 := srv.RSAKey
 	data := strings.Join([]string{
 		"not a valid known_hosts line at all",
-		HostKeyLine(srv.Host, srv.Port, k1),
+		remote.HostKeyLine(srv.Host, srv.Port, k1),
 		"still-broken",
-		HostKeyLine(srv.Host, srv.Port, k2),
-		"@revoked " + HostKeyLine(srv.Host, srv.Port, k1),
+		remote.HostKeyLine(srv.Host, srv.Port, k2),
+		"@revoked " + remote.HostKeyLine(srv.Host, srv.Port, k1),
 		"[vps.example]:22 " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k1))),
 		"[2001:DB8::1]:2222 " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k2))),
 	}, "\n") + "\n"
 
-	got := PinnedKeys([]byte(data), srv.Host, srv.Port)
+	got := remote.PinnedKeys([]byte(data), srv.Host, srv.Port)
 	if len(got) != 1 || !bytes.Equal(got[0].Marshal(), k2.Marshal()) {
 		t.Fatalf("got %d keys (%v), want only non-revoked RSA key", len(got), got)
 	}
-	if p22 := PinnedKeys([]byte(data), "vps.example", 22); len(p22) != 1 || !bytes.Equal(p22[0].Marshal(), k1.Marshal()) {
+	if p22 := remote.PinnedKeys([]byte(data), "vps.example", 22); len(p22) != 1 || !bytes.Equal(p22[0].Marshal(), k1.Marshal()) {
 		t.Errorf("[vps.example]:22 not normalized: %v", p22)
 	}
-	if v6 := PinnedKeys([]byte(data), "2001:db8::1", 2222); len(v6) != 1 || !bytes.Equal(v6[0].Marshal(), k2.Marshal()) {
+	if v6 := remote.PinnedKeys([]byte(data), "2001:db8::1", 2222); len(v6) != 1 || !bytes.Equal(v6[0].Marshal(), k2.Marshal()) {
 		t.Errorf("IPv6 canonicalization failed: %v", v6)
 	}
 	// Oversized known_hosts fails closed instead of silently truncating.
-	big := bytes.Repeat([]byte("#x\n"), maxKnownHosts/3+10)
+	big := bytes.Repeat([]byte("#x\n"), remote.MaxKnownHostsForTest/3+10)
 	if err := os.WriteFile(c.KnownHosts, big, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +300,7 @@ func TestCaptureHostKeyFallbackAlgorithm(t *testing.T) {
 func TestDefaultMaxOutputCapsFlood(t *testing.T) {
 	_, c := setup(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
 		chunk := bytes.Repeat([]byte("A"), 64<<10)
-		for range (DefaultMaxOutput / (64 << 10)) + 4 {
+		for range (remote.DefaultMaxOutput / (64 << 10)) + 4 {
 			if _, err := stdout.Write(chunk); err != nil {
 				return 1
 			}
@@ -297,10 +310,10 @@ func TestDefaultMaxOutputCapsFlood(t *testing.T) {
 	if c.MaxOutput != 0 {
 		t.Fatalf("MaxOutput = %d, want 0", c.MaxOutput)
 	}
-	if _, err := c.Run(context.Background(), "flood", nil); !errors.Is(err, ErrTooMuchOutput) {
+	if _, err := c.Run(context.Background(), "flood", nil); !errors.Is(err, remote.ErrTooMuchOutput) {
 		t.Errorf("Run flood with default MaxOutput: %v", err)
 	}
-	if err := c.RunStream(context.Background(), "flood", nil, func(string) {}); !errors.Is(err, ErrTooMuchOutput) {
+	if err := c.RunStream(context.Background(), "flood", nil, func(string) {}); !errors.Is(err, remote.ErrTooMuchOutput) {
 		t.Errorf("RunStream flood with default MaxOutput: %v", err)
 	}
 }
@@ -308,12 +321,14 @@ func TestDefaultMaxOutputCapsFlood(t *testing.T) {
 // SR1: cl.NewSession() honors ctx.Done() and timing.connect even when a
 // compromised VPS answers keepalives but never replies to channel open.
 func TestNewSessionHonorsContextAndTimeout(t *testing.T) {
-	setTiming(t, 250*time.Millisecond, IdleTimeout, 50*time.Millisecond, 10)
+	setTiming(t, 250*time.Millisecond, remote.IdleTimeout, 50*time.Millisecond, 10)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	allowLoopbackPort(t, port)
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -352,12 +367,11 @@ func TestNewSessionHonorsContextAndTimeout(t *testing.T) {
 
 	dir := t.TempDir()
 	remotetest.WriteClientKey(t, dir)
-	port := ln.Addr().(*net.TCPAddr).Port
 	kh := filepath.Join(dir, "known_hosts")
-	if err := os.WriteFile(kh, []byte(HostKeyLine("127.0.0.1", port, hostSigner.PublicKey())+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(kh, []byte(remote.HostKeyLine("127.0.0.1", port, hostSigner.PublicKey())+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := &Client{Target: "me@127.0.0.1", Port: port, Dir: "hearthgate", KnownHosts: kh, KeyDir: dir}
+	c := &remote.Client{Target: "me@127.0.0.1", Port: port, Dir: "hearthgate", KnownHosts: kh, KeyDir: dir}
 	t.Cleanup(c.Disconnect)
 
 	// Caller ctx expires first -> returns context.DeadlineExceeded promptly.
@@ -379,8 +393,121 @@ func TestNewSessionHonorsContextAndTimeout(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("stalled NewSession without ctx deadline took %v", d)
 	}
-	if c.connected() != nil {
+	if remote.ConnectedForTest(c) != nil {
 		t.Error("wedged connection was not dropped")
+	}
+}
+
+// SC1: on ctx.Done(), if a stalled/hostile VPS never replies to SIGKILL or
+// CHANNEL_CLOSE, (*Client).run drops the shared connection after closeGrace
+// instead of deadlocking forever on <-done.
+func TestRunUnblocksStalledExecOnCancel(t *testing.T) {
+	t.Cleanup(remote.SetCloseGraceForTest(50 * time.Millisecond))
+	setTiming(t, remote.ConnectTimeout, remote.IdleTimeout, 5*time.Second, 10)
+	started := make(chan struct{})
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	srv, c := setup(t, func(cmd string, _ io.Reader, _, _ io.Writer) int {
+		close(started)
+		<-stop
+		return 0
+	}, remotetest.Options{})
+	p := newFreezer(t, srv.Port)
+	line := srv.KnownHostsLine(nil)
+	c.Port = p.port
+	if err := os.WriteFile(c.KnownHosts, []byte(strings.Replace(line, itoa(srv.Port), itoa(p.port), 1)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Disconnect)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-started
+		// Drop client->server traffic so SIGKILL and CHANNEL_CLOSE never get answered.
+		p.freezeUp.Store(true)
+		cancel()
+	}()
+	start := time.Now()
+	if _, err := c.Run(ctx, "hang", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stalled exec: got %v, want Canceled", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("stalled exec took %v", d)
+	}
+	if remote.ConnectedForTest(c) != nil {
+		t.Error("wedged connection was not dropped after closeGrace")
+	}
+}
+
+// SC1: on capWriter breach, if a stalled/hostile VPS ignores SIGKILL and
+// CHANNEL_CLOSE, (*Client).run drops the shared connection after closeGrace
+// and returns ErrTooMuchOutput instead of deadlocking forever.
+func TestRunUnblocksStalledChannelOnCapBreach(t *testing.T) {
+	t.Cleanup(remote.SetCloseGraceForTest(50 * time.Millisecond))
+	setTiming(t, remote.ConnectTimeout, remote.IdleTimeout, 5*time.Second, 10)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	var p *freezer
+	srv, c := setup(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
+		// Stop forwarding client->server so CHANNEL_CLOSE is never answered,
+		// while still flooding server->client past MaxOutput.
+		p.freezeUp.Store(true)
+		_, _ = stdout.Write(bytes.Repeat([]byte("X"), 64<<10))
+		<-stop
+		return 0
+	}, remotetest.Options{})
+	p = newFreezer(t, srv.Port)
+	line := srv.KnownHostsLine(nil)
+	c.Port = p.port
+	if err := os.WriteFile(c.KnownHosts, []byte(strings.Replace(line, itoa(srv.Port), itoa(p.port), 1)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Disconnect)
+	c.MaxOutput = 4096
+
+	start := time.Now()
+	if _, err := c.Run(context.Background(), "flood", nil); !errors.Is(err, remote.ErrTooMuchOutput) {
+		t.Fatalf("cap breach on stalled channel: got %v, want ErrTooMuchOutput", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("cap breach on stalled channel took %v", d)
+	}
+	if remote.ConnectedForTest(c) != nil {
+		t.Error("wedged connection was not dropped on cap breach")
+	}
+}
+
+// SC1: the default SSH dialer enforces config.ValidEndpointIP before TCP
+// connect, refusing loopback, link-local, and Hearthgate's internal subnets.
+func TestDialRefusesDisallowedEndpointIP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Bool
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			accepted.Store(true)
+			c.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	dir := t.TempDir()
+	remotetest.WriteClientKey(t, dir)
+	kh := filepath.Join(dir, "known_hosts")
+
+	for _, host := range []string{"127.0.0.1", "::1", "169.254.169.254", "10.210.0.1", "0.0.0.1"} {
+		c := &remote.Client{Target: "me@" + host, Port: port, Dir: "hearthgate", KnownHosts: kh, KeyDir: dir}
+		t.Cleanup(c.Disconnect)
+		_, err := c.CaptureHostKey(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Errorf("CaptureHostKey(%s:%d) = %v, want 'not allowed'", host, port, err)
+		}
+	}
+	if accepted.Load() {
+		t.Error("default SSH dialer connected to loopback listener despite ValidEndpointIP check")
 	}
 }
 
@@ -434,20 +561,16 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 // SR1: idle timer firing concurrently with acquire never closes an active
 // command's connection.
 func TestIdleExpireDoesNotKillActiveCommand(t *testing.T) {
-	setTiming(t, ConnectTimeout, 5*time.Millisecond, KeepaliveInterval, KeepaliveMisses)
+	setTiming(t, remote.ConnectTimeout, 5*time.Millisecond, remote.KeepaliveInterval, remote.KeepaliveMisses)
 	_, c := setup(t, echoHandler, remotetest.Options{})
 	if _, err := c.Run(context.Background(), "prime", nil); err != nil {
 		t.Fatal(err)
 	}
-	s := conns.entry(c.poolKey())
-	l := c.readLogin()
-	cl, release, err := c.acquire(context.Background(), l)
+	cl, release, err := remote.AcquireAndIdleExpireForTest(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a stale idleExpire callback arriving while cl is busy.
-	s.idleExpire(cl, s.idleGen)
-	if c.connected() != cl {
+	if remote.ConnectedForTest(c) != cl {
 		t.Fatal("idleExpire closed an active connection")
 	}
 	release()
@@ -462,7 +585,7 @@ func TestIdleExpireDoesNotKillActiveCommand(t *testing.T) {
 // SR1: caller context.DeadlineExceeded during dial is preserved, not
 // swallowed into an unwrapped generic timeout error.
 func TestConnErrorPreservesCallerDeadline(t *testing.T) {
-	setTiming(t, 5*time.Second, IdleTimeout, KeepaliveInterval, KeepaliveMisses)
+	setTiming(t, 5*time.Second, remote.IdleTimeout, remote.KeepaliveInterval, remote.KeepaliveMisses)
 	_, c := setup(t, echoHandler, remotetest.Options{Silent: true})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -479,7 +602,7 @@ func TestConnErrorPreservesCallerDeadline(t *testing.T) {
 // CS4's second pitfall: a server that accepts TCP and never answers fails
 // within the handshake deadline, and the hint says what that means.
 func TestSilentServerFailsWithinDeadline(t *testing.T) {
-	setTiming(t, 300*time.Millisecond, IdleTimeout, KeepaliveInterval, KeepaliveMisses)
+	setTiming(t, 300*time.Millisecond, remote.IdleTimeout, remote.KeepaliveInterval, remote.KeepaliveMisses)
 	_, c := setup(t, echoHandler, remotetest.Options{Silent: true})
 	start := time.Now()
 	_, err := c.Run(context.Background(), "true", nil)
@@ -503,7 +626,8 @@ func TestRefusedAndAuth(t *testing.T) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	c := &Client{Target: "me@127.0.0.1", Port: port, KnownHosts: filepath.Join(t.TempDir(), "known_hosts")}
+	allowLoopbackPort(t, port)
+	c := &remote.Client{Target: "me@127.0.0.1", Port: port, KnownHosts: filepath.Join(t.TempDir(), "known_hosts")}
 	if _, err := c.Run(context.Background(), "true", nil); err == nil || !strings.Contains(err.Error(), "nothing accepts SSH connections") {
 		t.Errorf("closed port: %v", err)
 	}
@@ -511,7 +635,7 @@ func TestRefusedAndAuth(t *testing.T) {
 	other := remotetest.WriteClientKey(t, t.TempDir())
 	_, c = setup(t, echoHandler, remotetest.Options{Authorized: other})
 	_, err = c.Run(context.Background(), "true", nil)
-	if !errors.Is(err, ErrAuthRefused) || !strings.Contains(err.Error(), "id_ed25519") {
+	if !errors.Is(err, remote.ErrAuthRefused) || !strings.Contains(err.Error(), "id_ed25519") {
 		t.Errorf("unauthorised key: %v", err)
 	}
 }
@@ -528,9 +652,9 @@ func TestLoginChangeReconnects(t *testing.T) {
 		}
 	}
 	run()
-	first := c.connected()
+	first := remote.ConnectedForTest(c)
 	run()
-	if c.connected() != first || srv.Logins() != 1 {
+	if remote.ConnectedForTest(c) != first || srv.Logins() != 1 {
 		t.Fatalf("unchanged login reconnected (%d logins)", srv.Logins())
 	}
 	// known_hosts rewritten (the Trust step appends).
@@ -557,18 +681,18 @@ func TestLoginChangeReconnects(t *testing.T) {
 }
 
 func TestIdleConnectionCloses(t *testing.T) {
-	setTiming(t, ConnectTimeout, 100*time.Millisecond, KeepaliveInterval, KeepaliveMisses)
+	setTiming(t, remote.ConnectTimeout, 100*time.Millisecond, remote.KeepaliveInterval, remote.KeepaliveMisses)
 	_, c := setup(t, echoHandler, remotetest.Options{})
 	if _, err := c.Run(context.Background(), "true", nil); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return c.connected() == nil }, "the idle connection to close")
+	waitFor(t, func() bool { return remote.ConnectedForTest(c) == nil }, "the idle connection to close")
 }
 
 // A connection whose keepalives go unanswered is closed, and the next
 // command logs in again. A frozen proxy stands in for a VPS that stopped.
 func TestDeadKeepaliveDrops(t *testing.T) {
-	setTiming(t, ConnectTimeout, IdleTimeout, 50*time.Millisecond, 2)
+	setTiming(t, remote.ConnectTimeout, remote.IdleTimeout, 50*time.Millisecond, 2)
 	srv, c := setup(t, echoHandler, remotetest.Options{})
 	p := newFreezer(t, srv.Port)
 	line := srv.KnownHostsLine(nil)
@@ -579,11 +703,11 @@ func TestDeadKeepaliveDrops(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if c.connected() == nil {
+	if remote.ConnectedForTest(c) == nil {
 		t.Fatal("a healthy connection was dropped")
 	}
 	p.frozen.Store(true)
-	waitFor(t, func() bool { return c.connected() == nil }, "the dead connection to be dropped")
+	waitFor(t, func() bool { return remote.ConnectedForTest(c) == nil }, "the dead connection to be dropped")
 	p.frozen.Store(false)
 	if _, err := c.Run(context.Background(), "true", nil); err != nil {
 		t.Errorf("after the drop: %v", err)
@@ -605,7 +729,7 @@ func TestClosedConnectionReplaced(t *testing.T) {
 		t.Errorf("after the VPS closed the connection: %v", err)
 	}
 	c.Disconnect()
-	if c.connected() != nil {
+	if remote.ConnectedForTest(c) != nil {
 		t.Error("Disconnect left the connection")
 	}
 }
@@ -644,7 +768,7 @@ func TestOutputCappedAndCancel(t *testing.T) {
 	}, remotetest.Options{})
 	c.MaxOutput = 1 << 20
 	start := time.Now()
-	if _, err := c.Run(context.Background(), "flood", nil); !errors.Is(err, ErrTooMuchOutput) {
+	if _, err := c.Run(context.Background(), "flood", nil); !errors.Is(err, remote.ErrTooMuchOutput) {
 		t.Errorf("flood: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -656,7 +780,7 @@ func TestOutputCappedAndCancel(t *testing.T) {
 		t.Errorf("took %v", d)
 	}
 	// The connection still serves the next command.
-	if _, err := c.Run(context.Background(), "flood-small", nil); !errors.Is(err, ErrTooMuchOutput) {
+	if _, err := c.Run(context.Background(), "flood-small", nil); !errors.Is(err, remote.ErrTooMuchOutput) {
 		t.Errorf("after: %v", err)
 	}
 }
@@ -673,10 +797,11 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 }
 
 // freezer is a TCP proxy to a local port that stops passing bytes, both
-// ways, while frozen is set.
+// ways while frozen is set, or client->server only while freezeUp is set.
 type freezer struct {
-	port   int
-	frozen atomic.Bool
+	port     int
+	frozen   atomic.Bool
+	freezeUp atomic.Bool
 }
 
 func newFreezer(t *testing.T, to int) *freezer {
@@ -686,6 +811,7 @@ func newFreezer(t *testing.T, to int) *freezer {
 		t.Fatal(err)
 	}
 	f := &freezer{port: ln.Addr().(*net.TCPAddr).Port}
+	allowLoopbackPort(t, f.port)
 	var mu sync.Mutex
 	var open []net.Conn
 	t.Cleanup(func() {
@@ -696,11 +822,11 @@ func newFreezer(t *testing.T, to int) *freezer {
 		}
 		mu.Unlock()
 	})
-	pipe := func(dst, src net.Conn) {
+	pipe := func(dst, src net.Conn, up bool) {
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := src.Read(buf)
-			for f.frozen.Load() {
+			for f.frozen.Load() || (up && f.freezeUp.Load()) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			if n > 0 {
@@ -728,8 +854,8 @@ func newFreezer(t *testing.T, to int) *freezer {
 			mu.Lock()
 			open = append(open, a, b)
 			mu.Unlock()
-			go pipe(a, b)
-			go pipe(b, a)
+			go pipe(a, b, false)
+			go pipe(b, a, true)
 		}
 	}()
 	return f

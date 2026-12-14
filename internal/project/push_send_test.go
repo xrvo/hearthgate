@@ -260,19 +260,25 @@ cd "/srv/hg-edge"
 rm -rf .incoming
 mkdir -m 0700 .incoming
 tar -x -f - -C .incoming
+[ ! -L wireguard ]
+[ ! -e wireguard ] || [ -d wireguard ]
+[ ! -L nginx ]
+[ ! -e nginx ] || [ -d nginx ]
 mkdir -p wireguard nginx
 chmod 0755 wireguard nginx
+[ ! -d wireguard/wg0.conf ]
 chmod 0644 .incoming/wireguard/wg0.conf
 mv -f .incoming/wireguard/wg0.conf wireguard/wg0.conf
 rm -f .nginx.conf.old
-if [ -f nginx/nginx.conf ]; then cp -p nginx/nginx.conf .nginx.conf.old; fi
+if [ -f nginx/nginx.conf ] && [ ! -L nginx/nginx.conf ]; then cp -p nginx/nginx.conf .nginx.conf.old; fi
+[ ! -d nginx/nginx.conf ]
 chmod 0644 .incoming/nginx/nginx.conf
 mv -f .incoming/nginx/nginx.conf nginx/nginx.conf
 rm -rf .incoming
-echo hearthgate:testnonce:copied
 rm -f .hearthgate-owner
 printf '%s\n' 'SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' > .hearthgate-owner
 chmod 0644 .hearthgate-owner
+echo hearthgate:testnonce:copied
 echo hearthgate:testnonce:action 3.0
 docker compose restart wireguard
 echo hearthgate:testnonce:action 4.0
@@ -559,18 +565,88 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 	if err := os.Mkdir(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(other, filepath.Join(home, "edge-link")); err == nil {
-		script, err := edgeSendScript("edge-link", sent, EdgeSendActions(sent, false), testOwner.ID, "testnonce")
+	runIn := func(dirName string, sentFiles []string, actions []render.Action) (string, error) {
+		script, err := edgeSendScript(dirName, sentFiles, actions, testOwner.ID, "testnonce")
 		if err != nil {
 			t.Fatal(err)
 		}
-		archive, _ := EdgeArchive(files, sent, testTime)
+		archive, err := EdgeArchive(files, sentFiles, testTime)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.Command("sh", "-c", script)
 		cmd.Dir = home
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 		cmd.Stdin = bytes.NewReader(archive)
-		if out, err := cmd.CombinedOutput(); err == nil {
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if err := os.Symlink(other, filepath.Join(home, "edge-link")); err == nil {
+		if out, err := runIn("edge-link", sent, EdgeSendActions(sent, false)); err == nil {
 			t.Errorf("symlinked edge dir succeeded:\n%s", out)
 		}
+	}
+
+	// SC1: symlinked subdir, regular file at subdir, and directory at target file are refused.
+	if err := os.Mkdir(filepath.Join(home, "edge-sublink"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(home, "edge-sublink", "nginx")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn("edge-sublink", sent, EdgeSendActions(sent, false)); err == nil {
+		t.Errorf("symlinked subdir succeeded:\n%s", out)
+	}
+
+	if err := os.Mkdir(filepath.Join(home, "edge-subfile"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "edge-subfile", "nginx"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn("edge-subfile", sent, EdgeSendActions(sent, false)); err == nil {
+		t.Errorf("regular file at subdir succeeded:\n%s", out)
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, "edge-filedir", "nginx", "nginx.conf"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn("edge-filedir", sent, EdgeSendActions(sent, false)); err == nil {
+		t.Errorf("directory at target file succeeded:\n%s", out)
+	}
+
+	// SC1: a symlink at nginx/nginx.conf is not copied to .nginx.conf.old on rollback.
+	secret := filepath.Join(home, "secret-outside")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "edge-conflink", "nginx"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(home, "edge-conflink", "nginx", "nginx.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "refuse"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runIn("edge-conflink", sent, EdgeSendActions(sent, false))
+	os.Remove(filepath.Join(home, "refuse"))
+	if err == nil {
+		t.Errorf("expected nginx -t failure on edge-conflink")
+	}
+	if strings.Contains(out, restoredMark) {
+		t.Errorf("symlinked nginx.conf was copied and restored:\n%s", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home, "edge-conflink", "nginx", "nginx.conf")); string(b) == "secret\n" {
+		t.Errorf("symlinked nginx.conf kept secret content")
+	}
+
+	// SC1: a failure writing .hearthgate-owner aborts before printing copiedMark.
+	copiedMark, _, _ := edgeMarkers("testnonce")
+	if err := os.MkdirAll(filepath.Join(home, "edge-ownerdir", EdgeOwnerFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn("edge-ownerdir", []string{"compose.yml"}, EdgeSendActions([]string{"compose.yml"}, true)); err == nil || strings.Contains(out, copiedMark) {
+		t.Errorf("owner write failure: err=%v out=%q (must fail before copiedMark)", err, out)
 	}
 }

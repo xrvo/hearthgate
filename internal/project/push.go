@@ -414,16 +414,19 @@ func edgeSendScript(dir string, sent []string, actions []render.Action, owner, n
 		}
 	}
 	if len(dirs) > 0 {
+		for _, d := range dirs {
+			fmt.Fprintf(&b, "[ ! -L %[1]s ]\n[ ! -e %[1]s ] || [ -d %[1]s ]\n", d)
+		}
 		fmt.Fprintf(&b, "mkdir -p %s\nchmod %#o %s\n", strings.Join(dirs, " "), render.EdgeSubdirMode, strings.Join(dirs, " "))
 	}
 	keep := slices.Contains(sent, edgeNginxPath) && slices.Contains(actions, render.ActionEdgeNginxReload)
 	for _, p := range sent {
 		if keep && p == edgeNginxPath {
-			fmt.Fprintf(&b, "rm -f %[1]s\nif [ -f %[2]s ]; then cp -p %[2]s %[1]s; fi\n", edgeNginxKept, p)
+			fmt.Fprintf(&b, "rm -f %[1]s\nif [ -f %[2]s ] && [ ! -L %[2]s ]; then cp -p %[2]s %[1]s; fi\n", edgeNginxKept, p)
 		}
-		fmt.Fprintf(&b, "chmod %#o %s/%s\nmv -f %s/%s %s\n", render.EdgeFileMode, in, p, in, p, p)
+		fmt.Fprintf(&b, "[ ! -d %[3]s ]\nchmod %#[1]o %[2]s/%[3]s\nmv -f %[2]s/%[3]s %[3]s\n", render.EdgeFileMode, in, p)
 	}
-	fmt.Fprintf(&b, "rm -rf %s\necho %s\n%s", in, copiedMark, ownerLines)
+	fmt.Fprintf(&b, "rm -rf %s\n%secho %s\n", in, ownerLines, copiedMark)
 	for _, a := range actions {
 		for i, cmd := range a.Commands() {
 			if keep && a == render.ActionEdgeNginxReload && i == 0 {

@@ -113,7 +113,7 @@ const (
 
 var (
 	reNoDocker  = regexp.MustCompile(`docker: (command )?not found`)
-	rePortInUse = regexp.MustCompile(`(?:Bind for|listen (?:tcp|udp)\d?) \S*:(\d+)(?: failed: port is already allocated|: bind: address already in use)`)
+	rePortInUse = regexp.MustCompile(`(?:Bind for|listen (?:tcp|udp)\d?) \S*:(\d{1,5})(?: failed: port is already allocated|: bind: address already in use)`)
 )
 
 // classifyConn recognises why a connection failed, from the error's type
