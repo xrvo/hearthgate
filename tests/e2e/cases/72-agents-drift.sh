@@ -38,9 +38,9 @@ else
 	if [ "$rc" = 303 ]; then pass "the Agents page adds whoami -> e2e-agent:80"; else fail "the Agents page adds whoami -> e2e-agent:80 ($rc)"; fi
 	cfg_yml=$(vol_cat "${HOME_PROJECT}_hearthgate" hearthgate.yml 2>/dev/null || true)
 	if grep -qE '^[[:space:]]*port:[[:space:]]*45800$' <<<"$cfg_yml" && ! grep -qE '^[[:space:]]*listen:' <<<"$cfg_yml"; then pass "hearthgate.yml stores the agent with port, not listen"; else fail "hearthgate.yml stores the agent with port, not listen"; echo "$cfg_yml" | tail -15; fi
-	review=$(ui_get /review)
-	if grep -q 'nginx.conf' <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "Review changes edge nginx.conf and no wg0.conf"; else fail "Review changes edge nginx.conf and no wg0.conf"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5 || true; fi
-	rc=$(ui_post /review /apply --data-urlencode "hash=$(ui_field "$review" hash)")
+	review=$(ui_get /changes)
+	if grep -q 'nginx.conf' <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "Changes updates edge nginx.conf and no wg0.conf"; else fail "Changes updates edge nginx.conf and no wg0.conf"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5 || true; fi
+	rc=$(ui_post /changes /apply --data-urlencode "hash=$(ui_field "$review" hash)")
 	if [ "$rc" = 303 ]; then pass "Apply starts"; else fail "Apply starts ($rc)"; fi
 	if agent_wait 120 'Answering'; then pass "the agent shows up: Answering"; else fail "the agent shows up: Answering ($(agent_row))"; fi
 	if grep -q 'Hostname:' <<<"$(hub_get)"; then pass "a hub on hearthgate-mgmt reaches the agent at gateway:45800"; else fail "a hub on hearthgate-mgmt reaches the agent at gateway:45800"; fi

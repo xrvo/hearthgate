@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -34,7 +35,8 @@ import (
 )
 
 func init() {
-	addRoute("GET", "/review", (*server).reviewPage)
+	addRoute("GET", "/changes", (*server).changesPage)
+	addRoute("GET", "/review", (*server).reviewRedirect)
 	addRoute("POST", "/apply", (*server).applyChanges)
 }
 
@@ -307,30 +309,7 @@ func (s *server) edgeUpdating() bool {
 }
 
 // ---------------------------------------------------------------------------
-// The tray
-
-type trayView struct {
-	Count int
-	Text  string // "3 changes not applied"
-}
-
-// tray counts what is pending: the saved edits when listed, else the
-// files to write. It is empty when nothing is pending or nothing can be
-// worked out (Review says why).
-func (o *opsState) tray() trayView {
-	pd, err := o.compute()
-	if err != nil {
-		return trayView{}
-	}
-	n, word := len(pd.edits), "change"
-	if n == 0 {
-		n, word = len(pd.changes), "file"
-	}
-	if n == 0 {
-		return trayView{}
-	}
-	return trayView{Count: n, Text: plural(n, word) + " not applied"}
-}
+// Pending changes (the Changes panel and standalone /changes page)
 
 func plural(n int, word string) string {
 	if n == 1 {
@@ -339,13 +318,13 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
-// ---------------------------------------------------------------------------
-// Review
-
 type reviewData struct {
-	Err        string
-	Edits      []PendingEdit
-	Home, Edge []fileChange
+	Err         string
+	Edits       []PendingEdit
+	Home, Edge  []fileChange
+	HomeSummary string
+	EdgeSummary string
+	ApplyLabel  string // "3 changes", "1 file"
 	// EdgeNext is what the changes need run on the VPS (in EdgeDir); home's
 	// files apply by themselves. Tunnel warns that one of them can restart
 	// a WireGuard container, which drops the tunnel for a few seconds.
@@ -357,6 +336,7 @@ type reviewData struct {
 	Moved    bool // Apply refused: the changes moved since the page was shown
 	Hash     string
 	CSRF     string
+	Back     string
 }
 
 // Nothing reports that there is nothing for Apply to write.
@@ -383,53 +363,121 @@ func need(c project.Change) string {
 	return strings.Join(cmds, ", then ")
 }
 
-func (s *server) reviewPage(w http.ResponseWriter, r *http.Request) {
-	d := reviewData{CSRF: mustSession(r).csrf, Busy: s.ops.running(), Moved: r.URL.Query().Get("moved") == "1"}
-	pd, err := s.ops.compute()
-	if err != nil {
-		d.Err = reviewError(err)
-	} else {
-		d.Edits, d.SSH, d.Hash = pd.edits, pd.cfg.Edge.SSH != nil, pd.hash
-		d.EdgeDir = edgeDirShown(pd.cfg.SSHDir())
-		home, edge := pd.home(), pd.edge()
-		d.EdgeNext = commands(edge)
-		d.Tunnel = needs(home, render.ActionHomeWireGuard) || needs(edge, render.ActionEdgeRestartWireGuard) ||
-			needs(edge, render.ActionEdgeUp)
-		for _, c := range pd.changes {
-			fc := fileChange{Need: need(c)}
-			for _, l := range c.Lines {
-				cls := "same"
-				switch {
-				case strings.HasPrefix(l, "+"):
-					cls, fc.Added = "add", fc.Added+1
-				case strings.HasPrefix(l, "-"):
-					cls, fc.Removed = "del", fc.Removed+1
-				}
-				fc.Lines = append(fc.Lines, diffLine{Class: cls, Text: capLine(l)})
+func homeSummaryText(home project.Changes) string {
+	if len(home) == 0 {
+		return "No change at home."
+	}
+	wg := needs(home, render.ActionHomeWireGuard)
+	caddy := needs(home, render.ActionNone)
+	switch {
+	case wg && caddy:
+		return "Caddy reloads by itself and home’s WireGuard picks up its files."
+	case wg:
+		return "Home’s WireGuard picks up its files by itself."
+	default:
+		return "Caddy reloads by itself."
+	}
+}
+
+func edgeSummaryText(edge project.Changes, ssh bool) string {
+	if len(edge) == 0 {
+		return "No change on the edge."
+	}
+	if !ssh {
+		return "SSH access is off: after applying, copy " + plural(len(edge), "file") + " to the VPS from the Edge page."
+	}
+	what := "updates the edge"
+	up := needs(edge, render.ActionEdgeUp)
+	wg := needs(edge, render.ActionEdgeRestartWireGuard)
+	ng := needs(edge, render.ActionEdgeNginxReload)
+	switch {
+	case up:
+		what = "updates the edge containers"
+	case wg && ng:
+		what = "restarts WireGuard and reloads nginx"
+	case wg:
+		what = "restarts WireGuard"
+	case ng:
+		what = "reloads nginx"
+	}
+	return "Apply sends " + plural(len(edge), "file") + " over SSH and " + what + "."
+}
+
+func (o *opsState) buildReviewData(pd *pending, csrf, back string, moved bool) reviewData {
+	d := reviewData{
+		CSRF:    csrf,
+		Back:    back,
+		Busy:    o.running(),
+		Moved:   moved,
+		Edits:   pd.edits,
+		SSH:     pd.cfg.Edge.SSH != nil,
+		Hash:    pd.hash,
+		EdgeDir: edgeDirShown(pd.cfg.SSHDir()),
+	}
+	home, edge := pd.home(), pd.edge()
+	d.HomeSummary = homeSummaryText(home)
+	d.EdgeSummary = edgeSummaryText(edge, d.SSH)
+	d.EdgeNext = commands(edge)
+	d.Tunnel = needs(home, render.ActionHomeWireGuard) || needs(edge, render.ActionEdgeRestartWireGuard) ||
+		needs(edge, render.ActionEdgeUp)
+	n, word := len(pd.edits), "change"
+	if n == 0 {
+		n, word = len(pd.changes), "file"
+	}
+	d.ApplyLabel = plural(n, word)
+	for _, c := range pd.changes {
+		fc := fileChange{Need: need(c)}
+		for _, l := range c.Lines {
+			cls := "same"
+			switch {
+			case strings.HasPrefix(l, "+"):
+				cls, fc.Added = "add", fc.Added+1
+			case strings.HasPrefix(l, "-"):
+				cls, fc.Removed = "del", fc.Removed+1
 			}
-			if rest, ok := strings.CutPrefix(c.Path, render.EdgePrefix); ok {
-				fc.Path = rest
-				d.Edge = append(d.Edge, fc)
-			} else {
-				fc.Path = strings.TrimPrefix(c.Path, render.HomePrefix)
-				d.Home = append(d.Home, fc)
-			}
+			fc.Lines = append(fc.Lines, diffLine{Class: cls, Text: capLine(l)})
+		}
+		if rest, ok := strings.CutPrefix(c.Path, render.EdgePrefix); ok {
+			fc.Path = rest
+			d.Edge = append(d.Edge, fc)
+		} else {
+			fc.Path = strings.TrimPrefix(c.Path, render.HomePrefix)
+			d.Home = append(d.Home, fc)
 		}
 	}
-	s.render(w, r, http.StatusOK, "review", page{Title: "Review changes", Data: d})
+	return d
+}
+
+// changesPage is GET /changes: the standalone no-JS Changes view, using the
+// same panel partial as the slide-over drawer.
+func (s *server) changesPage(w http.ResponseWriter, r *http.Request) {
+	sess := mustSession(r)
+	moved := r.URL.Query().Get("moved") == "1"
+	d := s.ops.panel(sess.csrf, "/changes", moved, true)
+	s.render(w, r, http.StatusOK, "changes", page{
+		Title: "Changes", Data: d,
+		Live: s.liveOn(changesViewName, nil),
+	})
+}
+
+// reviewRedirect redirects legacy GET /review links to /changes.
+func (s *server) reviewRedirect(w http.ResponseWriter, r *http.Request) {
+	to := "/changes"
+	if r.URL.Query().Get("moved") == "1" {
+		to = "/changes?moved=1"
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 func reviewError(err error) string {
-	switch {
-	}
 	return sentence("the saved hearthgate.yml can't be applied: " + err.Error())
 }
 
 // ---------------------------------------------------------------------------
 // Apply
 
-// applyChanges starts Apply for the changes Review showed (the form's hash),
-// then goes to the dashboard, where the strip and the map follow it.
+// applyChanges starts Apply for the changes shown (the form's hash),
+// then returns to the page with the Changes panel open (or /changes without JS).
 func (s *server) applyChanges(w http.ResponseWriter, r *http.Request) {
 	pd, err := s.ops.compute()
 	if err != nil {
@@ -437,7 +485,7 @@ func (s *server) applyChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.PostFormValue("hash") != pd.hash {
-		http.Redirect(w, r, "/review?moved=1", http.StatusSeeOther)
+		http.Redirect(w, r, "/changes?moved=1", http.StatusSeeOther)
 		return
 	}
 	if len(pd.changes) == 0 {
@@ -446,10 +494,18 @@ func (s *server) applyChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.ops.start(s.ops.applySpec(pd)); err != nil {
 		s.message(w, r, http.StatusConflict, "Another operation is running",
-			"Only one operation runs at a time. Wait for the one at the top of the page to finish, then apply again.")
+			"Only one operation runs at a time. Wait for the one in the top bar to finish, then apply again.")
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	back := r.PostFormValue("back")
+	switch {
+	case back == "/changes":
+		http.Redirect(w, r, "/changes", http.StatusSeeOther)
+	case back != "":
+		http.Redirect(w, r, s.backTo(back)+"?panel=1", http.StatusSeeOther)
+	default:
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}
 }
 
 // applySteps are the parts of Apply that leave the process: tests replace
@@ -460,10 +516,15 @@ type applySteps struct {
 	// sendEdge is the edge half of Apply, called once the home files are
 	// written and edge-applied.json holds the new edge files, when edge
 	// files changed. It sends them and runs what they need, and reports
-	// whether the edge has them now; false leaves them to the user (the
-	// manual path). nil, the default, is sendEdgeOverSSH with SSH on and
-	// the manual path without (CH2); tests set a fake.
+	// whether the edge was modified (on nil err: edge has them now; on
+	// non-nil err: files were copied onto the edge and need rollback).
+	// nil, the default, is sendEdgeOverSSH with SSH on and the manual path
+	// without (CH2); tests set a fake.
 	sendEdge func(ctx context.Context, o *opsState, pd *pending, p project.Progress) (sent bool, err error)
+	// rollbackEdge puts the previous edge files back on the VPS after a
+	// stopped Apply that already copied files to the edge (UX21a). nil
+	// defaults to rollbackEdgeOverSSH when SSH is on.
+	rollbackEdge func(ctx context.Context, o *opsState, cfg *config.Settings, prev render.Files, p project.Progress) error
 	// checks runs the checks; c is nil without SSH.
 	checks func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
 	// checksAfterCA is checks right after tls.ca changed: the endpoint
@@ -589,9 +650,197 @@ const dropText = "Asking Caddy to drop the old certificate"
 // to pick up, which it does by itself after Apply ends.
 const homeWireGuardText = "Home has its new files: home’s WireGuard picks them up by itself within seconds, which can drop the tunnel briefly."
 
+// edgeRollbackTimeout bounds putting the previous edge files back over SSH
+// after a stopped Apply (UX21a).
+var edgeRollbackTimeout = 30 * time.Second
+
+// applyHomeKeys are the home files Apply snapshots before writing, in
+// restore order (wg0.conf last, matching homeOrder).
+var applyHomeKeys = []string{
+	render.HomeCaddyJSON,
+	render.HomeRules,
+	render.HomeWireGuardConf,
+}
+
+type fileSnap struct {
+	existed bool
+	data    []byte
+}
+
+type applySnapshot struct {
+	vols          project.Volumes
+	home          map[string]fileSnap
+	vpsIP         fileSnap
+	edgeApplied   fileSnap
+	edgeCopied    fileSnap
+	prevEdgeFiles render.Files
+	hasPrevEdge   bool
+}
+
+func (o *opsState) volumes() project.Volumes {
+	out := o.s.out
+	if out == "" {
+		out = project.OutDir
+	}
+	return project.Volumes{Data: o.s.dir, Out: out}
+}
+
+func readDataSnap(dir, name string) (fileSnap, error) {
+	if dir == "" {
+		return fileSnap{}, nil
+	}
+	f, err := os.OpenInRoot(dir, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileSnap{}, nil
+	}
+	if err != nil {
+		return fileSnap{}, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return fileSnap{}, err
+	}
+	return fileSnap{existed: true, data: b}, nil
+}
+
+func readRootSnap(root *os.Root, name string) (fileSnap, error) {
+	if root == nil {
+		return fileSnap{}, nil
+	}
+	f, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fileSnap{}, nil
+	}
+	if err != nil {
+		return fileSnap{}, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxEdgeApplied+1))
+	if err != nil {
+		return fileSnap{}, err
+	}
+	return fileSnap{existed: true, data: b}, nil
+}
+
+func (o *opsState) snapshotBeforeApply() (*applySnapshot, error) {
+	vols := o.volumes()
+	snap := &applySnapshot{
+		vols: vols,
+		home: make(map[string]fileSnap, len(applyHomeKeys)),
+	}
+	for _, key := range applyHomeKeys {
+		b, err := vols.ReadHome(key)
+		switch {
+		case err == nil:
+			snap.home[key] = fileSnap{existed: true, data: b}
+		case errors.Is(err, fs.ErrNotExist):
+			snap.home[key] = fileSnap{}
+		default:
+			return nil, fmt.Errorf("reading %s before apply: %w", strings.TrimPrefix(key, render.HomePrefix), err)
+		}
+	}
+	var err error
+	if snap.vpsIP, err = readDataSnap(vols.Data, project.ResolvedEdgeFile); err != nil {
+		return nil, fmt.Errorf("reading %s before apply: %w", project.ResolvedEdgeFile, err)
+	}
+	if snap.edgeApplied, err = readRootSnap(o.s.state, fileEdgeApplied); err != nil {
+		return nil, fmt.Errorf("reading %s before apply: %w", fileEdgeApplied, err)
+	}
+	edgeCopiedMu.Lock()
+	snap.edgeCopied, err = readRootSnap(o.s.state, fileEdgeCopied)
+	edgeCopiedMu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("reading %s before apply: %w", fileEdgeCopied, err)
+	}
+	if prev, _, perr := o.s.loadEdgeApplied(); perr == nil {
+		snap.prevEdgeFiles = prev
+		snap.hasPrevEdge = true
+	}
+	return snap, nil
+}
+
+func (o *opsState) restoreHome(snap *applySnapshot, restoreCopied bool) error {
+	if snap == nil {
+		return nil
+	}
+	var errs []string
+	if snap.vols.Data != "" {
+		if unlock, err := o.project().Lock(context.Background()); err == nil {
+			defer unlock()
+		}
+	}
+	for _, key := range applyHomeKeys {
+		fsnap := snap.home[key]
+		var err error
+		if fsnap.existed {
+			err = snap.vols.WriteHome(key, fsnap.data)
+		} else {
+			err = snap.vols.RemoveHome(key)
+		}
+		if err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if snap.vols.Data != "" {
+		var err error
+		if snap.vpsIP.existed {
+			err = snap.vols.WriteData(project.ResolvedEdgeFile, snap.vpsIP.data, project.DataFileMode)
+		} else {
+			err = snap.vols.RemoveData(project.ResolvedEdgeFile)
+		}
+		if err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if o.s.state != nil {
+		restoreState := func(name string, fsnap fileSnap) {
+			var err error
+			if fsnap.existed {
+				err = writeFileAtomic(o.s.state, name, fsnap.data, 0o600)
+			} else if err = o.s.state.Remove(name); errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+			if err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		restoreState(fileEdgeApplied, snap.edgeApplied)
+		if restoreCopied {
+			edgeCopiedMu.Lock()
+			restoreState(fileEdgeCopied, snap.edgeCopied)
+			edgeCopiedMu.Unlock()
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func rollbackSummary(homeErr error, edgeTouched bool, edgeErr error) string {
+	switch {
+	case homeErr == nil && !edgeTouched:
+		return "Home kept its previous files, so nothing changed for visitors."
+	case homeErr == nil && edgeTouched && edgeErr == nil:
+		return "Home and the edge were put back to their previous files, so nothing changed for visitors."
+	case homeErr == nil && edgeTouched:
+		return fmt.Sprintf("Home was put back to its previous files, but the edge couldn't be put back (%v): check the Edge page.", edgeErr)
+	case !edgeTouched:
+		return fmt.Sprintf("Home's previous files couldn't all be put back (%v): apply again.", homeErr)
+	case edgeErr == nil:
+		return fmt.Sprintf("The edge was put back to its previous files, but home's couldn't all be put back (%v): apply again.", homeErr)
+	default:
+		return fmt.Sprintf("Neither home nor the edge could be put back cleanly (home: %v; edge: %v): check the Edge page and apply again.", homeErr, edgeErr)
+	}
+}
+
 // applySpec is Apply for pd: write the home files, keep the edge files,
 // give the edge part to sendEdge or to the user, and run the checks when
-// nothing is left for the user to do.
+// nothing is left for the user to do. A stopped Apply undoes what it wrote
+// (UX21a): home's files, vps-ip.json, edge-applied.json and, when already
+// sent over SSH, the edge's files go back to their previous content while
+// hearthgate.yml keeps the pending edits ready to fix or retry.
 func (o *opsState) applySpec(pd *pending) opSpec {
 	cfg := pd.cfg
 	home, edge := pd.home(), pd.edge()
@@ -655,49 +904,92 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					o.s.kickAfterApply(sent)
 				}
 			}()
-			undo := func() error { return nil }
+
+			snap, snapErr := o.snapshotBeforeApply()
+			if snapErr != nil {
+				return res, snapErr
+			}
+			homeTouched := false
+			rollback := func(edgeTouched bool) {
+				if !homeTouched && !edgeTouched {
+					return
+				}
+				homeErr := o.restoreHome(snap, !edgeTouched)
+				var edgeErr error
+				if edgeTouched {
+					rb := o.apply.rollbackEdge
+					if rb == nil && cfg.Edge.SSH != nil {
+						rb = rollbackEdgeOverSSH
+					}
+					switch {
+					case !snap.hasPrevEdge:
+						edgeErr = errors.New("no previous edge files were kept")
+					case rb != nil:
+						p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: "Putting the edge's previous files back ..."})
+						rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), edgeRollbackTimeout)
+						edgeErr = rb(rbCtx, o, cfg, snap.prevEdgeFiles, p)
+						cancel()
+					}
+				}
+				res.Rollback = rollbackSummary(homeErr, edgeTouched, edgeErr)
+				p.Emit(project.Event{Kind: project.EventLog, Step: project.StepWrite, Text: res.Rollback})
+				o.notify(view.TopicPending)
+			}
+
 			if drop {
 				p.Emit(project.Event{Kind: project.EventStep, Step: stepDrop, Title: dropText})
 				p.Emit(project.Event{Kind: project.EventLog, Step: stepDrop, Text: "Until the new certificate comes, visitors get a TLS error."})
-				if undo, err = o.project().HoldCaddyCerts(ctx, cfg); err != nil {
+				if _, err = o.project().HoldCaddyCerts(ctx, cfg); err != nil {
 					return res, fmt.Errorf("asking Caddy to drop the old certificate: %w", err)
 				}
+				homeTouched = true
 				o.apply.dropCerts(ctx, cfg, p)
 				if err := ctx.Err(); err != nil {
-					if uerr := undo(); uerr != nil {
-						return res, fmt.Errorf("stopped with Caddy's certificates held back, and caddy.json couldn't be put back (%v): apply again", uerr)
-					}
+					rollback(false)
 					return res, err
 				}
 			}
+			homeTouched = true
 			if _, err := o.project().ApplyPlan(pd.plan, o.s.edgeHas(), false, p); err != nil {
-				if uerr := undo(); uerr != nil {
-					return res, fmt.Errorf("writing the home files: %w; Caddy's certificates are still held back (%v): apply again", err, uerr)
-				}
+				rollback(false)
 				return res, fmt.Errorf("writing the home files: %w", err)
 			}
 			if len(edge) > 0 {
 				if err := o.s.saveEdgeApplied(pd.plan.Files); err != nil {
-					return res, fmt.Errorf("the home files are written, but the new edge files couldn't be kept (%v): apply again", err)
+					rollback(false)
+					return res, fmt.Errorf("keeping the new edge files: %w", err)
 				}
 			}
 			written := o.now()
-			o.pending.Applied(cfg)
-			o.record(monitor.Event{At: written, Kind: monitor.EventApplied, Message: "Applied " + what})
-			o.notify(view.TopicPending)
 
 			if caddy {
 				p.Emit(project.Event{Kind: project.EventStep, Step: stepHome, Title: "Caddy loads its new file"})
 				o.apply.waitHome(ctx, o, written, p)
+				if err := ctx.Err(); err != nil {
+					rollback(false)
+					return res, err
+				}
+			}
+			applied := false
+			commitApplied := func() {
+				if applied {
+					return
+				}
+				applied = true
+				o.pending.Applied(cfg)
+				o.record(monitor.Event{At: written, Kind: monitor.EventApplied, Message: "Applied " + what})
+				o.notify(view.TopicPending)
 			}
 			if len(edge) > 0 {
 				if send != nil {
 					if sent, err = send(ctx, o, pd, p); err != nil {
 						res.Link = "/edge"
-						return res, fmt.Errorf("the home files are written, but %v. Fix that, then update the edge from the Edge page", err) // CH2: SendEdge's errors say what the edge took
+						rollback(sent)
+						return res, err
 					}
 				}
 				if !sent {
+					commitApplied()
 					o.handOverEdge(pd, edge, p, &res)
 				}
 			}
@@ -708,8 +1000,9 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					run = o.apply.checksAfterCA
 				}
 				run(ctx, cfg, nil, p)
-				if ctx.Err() != nil {
-					return res, ctx.Err()
+				if err := ctx.Err(); err != nil {
+					rollback(sent)
+					return res, err
 				}
 				if n := o.fails() - before; n > 0 {
 					res.Failed = true
@@ -720,6 +1013,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					}
 				}
 			}
+			commitApplied()
 			if res.Text == "" && homeWG {
 				res.Text = homeWireGuardText
 			}

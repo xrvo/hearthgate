@@ -1,0 +1,5 @@
+{{/* /changes: standalone Changes view (no-JS and direct link), sharing the
+same ops-panel partial as the slide-over drawer. Data: panelView. */}}
+{{define "content"}}<div class="pagecol">
+<div id="changes-body" class="card cardp cpage" data-live>{{template "ops-panel" .Data}}</div>
+</div>{{end}}

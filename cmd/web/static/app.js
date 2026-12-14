@@ -1,11 +1,10 @@
 // Hearthgate web UI script. Every page works without it; it swaps live
 // regions, ticks ages, shows chart readouts, follows form inputs, syncs busy
-// buttons, scrolls live output, follows data-go once, toggles the theme, and
-// syncs the CA form. Runs under CSP + Trusted Types (hg-swap).
+// buttons, scrolls live output, toggles the theme and Changes panel, follows
+// data-go once, and syncs the CA form. Runs under CSP + Trusted Types (hg-swap).
 "use strict";
 
 // ---- Region swaps -------------------------------------------------------
-
 const toHTML = (() => {
   const tt = window.trustedTypes;
   if (tt && tt.createPolicy) {
@@ -33,17 +32,12 @@ function swap(el, html) {
 }
 
 // ---- Live stream --------------------------------------------------------
-
 const main = document.querySelector("main[data-live-view]");
-let es = null;
-let timer = 0;
-let delay = 5000;
-let went = false;
+let es = null, timer = 0, delay = 5000, went = false;
 
 function followGo(root) {
   if (went) return;
-  const a = root.querySelector("[data-go]");
-  const u = a && a.getAttribute("data-go");
+  const a = root.querySelector("[data-go]"), u = a && a.getAttribute("data-go");
   if (u && u[0] === "/" && u[1] !== "/" && u[1] !== "\\") {
     went = true;
     location.assign(u);
@@ -52,25 +46,20 @@ function followGo(root) {
 
 function onMessage(ev) {
   let m;
-  try {
-    m = JSON.parse(ev.data);
-  } catch (e) {
-    return;
-  }
+  try { m = JSON.parse(ev.data); } catch (e) { return; }
   if (!m || typeof m.region !== "string" || typeof m.html !== "string") return;
   const el = document.getElementById(m.region);
   if (!el || !el.hasAttribute("data-live")) return;
   if (!swap(el, m.html)) return;
   scrollEnd(el);
   followGo(el);
-  if (m.region === "ops-strip") syncBusy();
+  if (m.region === "ops-control") syncBusy();
 }
 
 // ---- Waiting buttons and live output ----------------------------------
-
 function busy() {
-  const strip = document.getElementById("ops-strip");
-  return !!(strip && strip.querySelector("[data-running]"));
+  const ctrl = document.getElementById("ops-control");
+  return !!(ctrl && ctrl.querySelector("[data-running]"));
 }
 
 function waits(b, isBusy) {
@@ -122,17 +111,36 @@ function stopStream() {
 
 if (main && window.EventSource) {
   startStream();
-  // A page kept in the back/forward cache must not hold a stream (four per session).
   addEventListener("pagehide", stopStream);
-  addEventListener("pageshow", (e) => {
-    if (e.persisted && !es) startStream();
-  });
+  addEventListener("pageshow", (e) => { if (e.persisted && !es) startStream(); });
 }
 
-// ---- Ages and stale values ---------------------------------------------
+// ---- Changes panel (UX21a) ----------------------------------------------
+function setPanel(open) {
+  const d = document.getElementById("ops-drawer");
+  if (!d) return;
+  const was = !d.hidden;
+  d.hidden = !open;
+  if (open) {
+    const close = d.querySelector("button[data-panel-close]");
+    if (close) close.focus();
+  } else if (was) {
+    const trig = document.querySelector("[data-panel-open]");
+    if (trig) trig.focus();
+  }
+}
 
-// ago is "just now", "12 s ago", "4 min ago", "3 h ago" or "2 d ago", as the
-// server writes them (agoText in internal/monitor, ago in cmd/web).
+if (new URLSearchParams(location.search).get("panel") === "1") {
+  setPanel(true);
+  if (history.replaceState) {
+    const u = new URL(location.href);
+    u.searchParams.delete("panel");
+    history.replaceState(null, "", u.pathname + u.search + u.hash);
+  }
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setPanel(false); });
+
+// ---- Ages and stale values ---------------------------------------------
 function ago(sec) {
   if (sec < 1) return "just now";
   if (sec < 60) return Math.floor(sec) + " s ago";
@@ -141,9 +149,6 @@ function ago(sec) {
   return Math.floor(sec / 86400) + " d ago";
 }
 
-// Each second: rewrite the text of every [data-since] element, and add
-// "stale" once its age passes data-stale-after. The server adds "stale" itself
-// when a value is already old, and the client never removes it.
 function tick() {
   const now = Date.now();
   document.querySelectorAll("[data-since]").forEach((el) => {
@@ -159,31 +164,18 @@ function tick() {
 setInterval(tick, 1000);
 
 // ---- Chart readouts -----------------------------------------------------
-
-// Delegated, so charts that arrive in a swap work too. A step carries data-x
-// (x centre in viewBox units) and data-readout (finished text); the figure has
-// one .chart-crosshair line and one [data-readout-target] paragraph. Text is
-// set with textContent only.
 function hover(step) {
   const fig = step && step.closest("figure");
   if (!fig) return;
-  const line = fig.querySelector(".chart-crosshair");
-  const out = fig.querySelector("[data-readout-target]");
+  const line = fig.querySelector(".chart-crosshair"), out = fig.querySelector("[data-readout-target]");
   const x = step.getAttribute("data-x");
-  if (line && x !== null) {
-    line.setAttribute("x1", x);
-    line.setAttribute("x2", x);
-  }
+  if (line && x !== null) { line.setAttribute("x1", x); line.setAttribute("x2", x); }
   if (out) out.textContent = step.getAttribute("data-readout") || "";
 }
 
 function unhover(fig) {
-  const line = fig.querySelector(".chart-crosshair");
-  const out = fig.querySelector("[data-readout-target]");
-  if (line) {
-    line.setAttribute("x1", "-1");
-    line.setAttribute("x2", "-1");
-  }
+  const line = fig.querySelector(".chart-crosshair"), out = fig.querySelector("[data-readout-target]");
+  if (line) { line.setAttribute("x1", "-1"); line.setAttribute("x2", "-1"); }
   if (out) out.textContent = "";
 }
 
@@ -197,13 +189,8 @@ document.addEventListener("pointerout", (e) => {
 });
 
 // ---- Fields followed as typed ------------------------------------------
-
-// Mirror input values into [data-follow] targets (textContent or hidden value)
-// and sync button[data-needs].
 function followed(el, raw) {
-  const v = raw.trim();
-  const empty = el.getAttribute("data-empty") || "";
-  const format = el.getAttribute("data-port");
+  const v = raw.trim(), empty = el.getAttribute("data-empty") || "", format = el.getAttribute("data-port");
   if (format === null) return v || empty;
   const n = /^[0-9]{1,5}$/.test(v) ? parseInt(v, 10) : 0;
   if (n < 1 || n > 65535) return empty;
@@ -222,30 +209,19 @@ document.addEventListener("input", (e) => {
   document.querySelectorAll("button[data-needs]").forEach((b) => b.getAttribute("data-needs") === input.id && waits(b, isBusy));
 });
 
-// ---- Theme --------------------------------------------------------------
-
-// The theme follows prefers-color-scheme until the person picks one with a
-// [data-theme-toggle] button; the pick is kept in localStorage (which may be
-// blocked: then it lasts for the page only).
-const THEME_KEY = "hg-theme";
-const root = document.documentElement;
+// ---- Theme & panel clicks -----------------------------------------------
+const THEME_KEY = "hg-theme", root = document.documentElement;
 const dark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : { matches: false };
 
 function stored() {
   try {
     const v = localStorage.getItem(THEME_KEY);
     return v === "light" || v === "dark" ? v : "";
-  } catch (e) {
-    return "";
-  }
+  } catch (e) { return ""; }
 }
 
-function effective() {
-  return root.getAttribute("data-theme") || (dark.matches ? "dark" : "light");
-}
+function effective() { return root.getAttribute("data-theme") || (dark.matches ? "dark" : "light"); }
 
-// pressed shows the theme that is on (data-on picks the icon: a moon in the
-// light theme, a sun in the dark one) and names what a click does.
 function pressed() {
   const on = effective();
   const label = on === "dark" ? "Switch to light theme" : "Switch to dark theme";
@@ -262,22 +238,22 @@ pressed();
 if (dark.addEventListener) dark.addEventListener("change", pressed);
 
 document.addEventListener("click", (e) => {
-  if (!(e.target instanceof Element) || !e.target.closest("[data-theme-toggle]")) return;
+  if (!(e.target instanceof Element)) return;
+  if (e.target.closest("[data-panel-open]")) {
+    if (document.getElementById("ops-drawer")) { e.preventDefault(); setPanel(true); }
+    return;
+  }
+  if (e.target.closest("[data-panel-close]")) { setPanel(false); return; }
+  if (!e.target.closest("[data-theme-toggle]")) return;
   const next = effective() === "dark" ? "light" : "dark";
   root.setAttribute("data-theme", next);
-  try {
-    localStorage.setItem(THEME_KEY, next);
-  } catch (err) {
-    // blocked storage: the choice lasts until the page closes
-  }
+  try { localStorage.setItem(THEME_KEY, next); } catch (err) {}
   pressed();
 });
 
 // ---- Certificate switch (UX13, UX18) ------------------------------------
-// Sync the Let's Encrypt note, contact email, and submit button with the form.
 function caSync(form) {
-  const picked = form.querySelector("input[name=ca]:checked");
-  const btn = form.querySelector("[data-switch]");
+  const picked = form.querySelector("input[name=ca]:checked"), btn = form.querySelector("[data-switch]");
   if (!picked || !btn) return;
   const same = picked.hasAttribute("data-current"), le = picked.value !== "internal";
   const warn = form.querySelector("[data-ca-warn]"), box = form.querySelector("[data-ca-email]");

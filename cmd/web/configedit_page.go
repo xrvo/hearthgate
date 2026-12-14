@@ -125,25 +125,36 @@ func (s *server) configRevert(w http.ResponseWriter, r *http.Request, revert fun
 		s.configFailed(w, r, err, &configPageData{})
 		return
 	}
-	if r.PostFormValue("back") == "/review" {
-		http.Redirect(w, r, "/review", http.StatusSeeOther)
-		return
+	back := r.PostFormValue("back")
+	if back == "" {
+		back = refererPath(r)
 	}
-	http.Redirect(w, r, "/config?msg="+msg, http.StatusSeeOther)
+	switch back {
+	case "/changes", "/review":
+		http.Redirect(w, r, "/changes", http.StatusSeeOther)
+	case "", "/config":
+		http.Redirect(w, r, "/config?msg="+msg, http.StatusSeeOther)
+	default:
+		to := s.backTo(back)
+		if msg == "undone" && len(s.ops.pending.Edits()) > 0 {
+			to += "?panel=1"
+		}
+		http.Redirect(w, r, to, http.StatusSeeOther)
+	}
 }
 
 // configUndoView is the Undo and Discard buttons under a list of edits.
 type configUndoView struct{ Hash, CSRF, Back string }
 
 // configUndoOf is the template func configUndo: the buttons for edits, or
-// nil when the last edit can't be undone. back is "/review" or "/config".
+// nil when the last edit can't be undone.
 //
-//	{{template "configedit-undo" (configUndo .Edits .CSRF "/review")}}
+//	{{template "configedit-undo" (configUndo .Edits .CSRF "/changes")}}
 func configUndoOf(edits []PendingEdit, csrf, back string) *configUndoView {
 	if len(edits) == 0 || !edits[len(edits)-1].Undo {
 		return nil
 	}
-	if back != "/review" {
+	if back == "" {
 		back = "/config"
 	}
 	return &configUndoView{Hash: edits[len(edits)-1].Hash, CSRF: csrf, Back: back}

@@ -428,13 +428,13 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 	if !last.Undo || last.Hash != c.hash() {
 		t.Fatalf("last edit: %+v", last)
 	}
-	if body := c.get("/review", c.token).Body.String(); !strings.Contains(body, `action="/config/undo"`) {
-		t.Errorf("review has no undo:\n%s", body)
+	if body := c.get("/changes", c.token).Body.String(); !strings.Contains(body, `action="/config/undo"`) {
+		t.Errorf("changes has no undo:\n%s", body)
 	}
 
 	// Undo needs the current hash.
 	wantStatus(t, c.post("/config/undo", url.Values{configHashField: {hashOf([]byte(afterOne))}}), http.StatusConflict)
-	wantRedirect(t, c.post("/config/undo", url.Values{configHashField: {last.Hash}, "back": {"/review"}}), "/review")
+	wantRedirect(t, c.post("/config/undo", url.Values{configHashField: {last.Hash}, "back": {"/changes"}}), "/changes")
 	if c.readConfig() != afterOne {
 		t.Errorf("after undo:\n%s", c.readConfig())
 	}

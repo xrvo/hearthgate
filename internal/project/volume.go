@@ -133,6 +133,24 @@ func (v Volumes) WriteHome(key string, data []byte) error {
 	return WriteAtomic(root, name, data, render.HomeFileMode)
 }
 
+// RemoveHome deletes a home file by its render key (for rolling back a file
+// that did not exist before Apply). A missing file is not an error.
+func (v Volumes) RemoveHome(key string) error {
+	dir, name, err := v.homeTarget(key)
+	if err != nil {
+		return err
+	}
+	root, err := openDir(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // ReadHome reads a home file by its render key. A missing file is an error
 // matching fs.ErrNotExist; anything but a regular file is refused.
 func (v Volumes) ReadHome(key string) ([]byte, error) {
@@ -180,6 +198,23 @@ func (v Volumes) WriteData(name string, data []byte, mode fs.FileMode) error {
 	}
 	defer root.Close()
 	return WriteAtomic(root, name, data, mode)
+}
+
+// RemoveData deletes a flat file name in the data volume. A missing file is
+// not an error.
+func (v Volumes) RemoveData(name string) error {
+	if !fs.ValidPath(name) || name == "." || strings.Contains(name, "/") {
+		return fmt.Errorf("refusing to remove %q: not a file name in %s", name, v.Data)
+	}
+	root, err := openDir(v.Data)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // FirstStart writes render.CaddyFirstStart ("{}") as caddy.json when there

@@ -214,7 +214,7 @@ if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wiz
 # WireGuard only), so the certificate comes once the wizard is closed.
 if ce2_fetch_ok app.e2e.test 90; then pass "app.e2e.test answers through the SSH-installed edge"; else fail "app.e2e.test answers through the SSH-installed edge"; home logs --tail 5 caddy 2>&1 | cut -c1-300 || true; fi
 if ! vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q disable_certificates; then pass "caddy.json holds no certificate back once the wizard is closed"; else fail "caddy.json holds no certificate back once the wizard is closed"; fi
-if ui_wait 60 /review 'Nothing to apply'; then pass "after the SSH install nothing is pending"; else fail "after the SSH install nothing is pending"; fi
+if ui_wait 60 /changes 'Nothing to apply'; then pass "after the SSH install nothing is pending"; else fail "after the SSH install nothing is pending"; fi
 # Installing again: the directory is Hearthgate's now, so nothing asks.
 rc=$(op_post /edge /edge/push)
 if [ "$rc" = 303 ] && ui_wait 60 /ops 'nothing to send' && ! grep -q "put there" <<<"$(page /ops)"; then pass "a second install doesn't ask"; else fail "a second install doesn't ask ($rc)"; ui_text /ops | cut -c1-600; fi

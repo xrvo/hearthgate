@@ -114,15 +114,15 @@ caddy_id=$(home ps -q caddy)
 caddy_before=$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$caddy_id")
 rc=$(ui_post /hostnames/new /hostnames/add --data-urlencode hostname=new.e2e.test --data-urlencode target=e2e-app:80)
 if [ "$rc" = 303 ]; then pass "the Hostnames page saves new.e2e.test"; else fail "the Hostnames page saves new.e2e.test ($rc)"; fi
-review=$(ui_get /review)
-says "Review lists caddy.json" "caddy.json" "$review"
+review=$(ui_get /changes)
+says "Changes lists caddy.json" "caddy.json" "$review"
 if grep -q "No change on the edge." <<<"$review" && ! grep -q "restarts WireGuard" <<<"$review" && ! grep -q '<span class="mono small">[^<]*wg0.conf' <<<"$review"; then pass "publishing an app changes no tunnel or edge file"; else fail "publishing an app changes no tunnel or edge file"; grep -o '<span class="mono small">[^<]*</span>' <<<"$review" | head -5 || true; fi
-rc=$(ui_post /review /apply --data-urlencode "hash=$(ui_field "$review" hash)")
+rc=$(ui_post /changes /apply --data-urlencode "hash=$(ui_field "$review" hash)")
 if [ "$rc" = 303 ]; then pass "Apply starts"; else fail "Apply starts ($rc)"; fi
 if fetch_ok new.e2e.test 60; then pass "new.e2e.test answers through the edge"; else fail "new.e2e.test answers through the edge"; fi
 caddy_after=$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$caddy_id")
 if [ "$caddy_before" = "$caddy_after" ]; then pass "Caddy was not restarted (it reloads caddy.json by itself)"; else fail "Caddy was not restarted ($caddy_before -> $caddy_after)"; fi
-if ui_wait 20 /review 'Nothing to apply'; then pass "after Apply nothing is pending"; else fail "after Apply nothing is pending"; fi
+if ui_wait 20 /changes 'Nothing to apply'; then pass "after Apply nothing is pending"; else fail "after Apply nothing is pending"; fi
 if docker run --rm -v "${HOME_PROJECT}_hearthgate:/v:ro" "$ALPINE" sh -c 'test -f /v/.lock && test ! -e /v/generated'; then pass "the data volume holds .lock directly and no generated/ directory"; else fail "the data volume holds .lock directly and no generated/ directory"; fi
 rc=$(ui_post /settings /config/tls --data-urlencode ca=internal)
 if [ "$rc" = 404 ]; then pass "removed POST /config/tls returns 404"; else fail "removed POST /config/tls returns 404 ($rc)"; fi

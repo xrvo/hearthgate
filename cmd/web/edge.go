@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/diff"
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -285,6 +286,7 @@ func (s *server) markEdgeCopied(bundle render.Files, paths []string, by string) 
 	}
 	if len(marked) > 0 {
 		s.ops.record(monitor.Event{At: s.now(), Kind: edgeMarkKind(by), Files: marked, By: by}) // "seen" when home observed it
+		s.ops.notify(view.TopicPending)
 	}
 	return marked, nil
 }

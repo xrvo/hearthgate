@@ -62,8 +62,8 @@ else
 	fail "refused: an oversized POST to /login (got $rc, want 413)"
 fi
 
-if ui_wait 6 /review 'Nothing to apply'; then pass "nothing hostile was saved: Review has nothing to apply"; else fail "nothing hostile was saved: Review has nothing to apply"; ui_text /review | cut -c1-300; fi
-rc=$(ui_post /review /apply --data-urlencode "hash=$(ui_field /review hash)")
+if ui_wait 6 /changes 'Nothing to apply'; then pass "nothing hostile was saved: Changes has nothing to apply"; else fail "nothing hostile was saved: Changes has nothing to apply"; ui_text /changes | cut -c1-300; fi
+rc=$(ui_post /changes /apply --data-urlencode "hash=$(ui_field /changes hash)")
 after=$(sums)
 if [ "$before" = "$after" ] && ! grep -qE ' (e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)?$' <<<"$before"; then
 	pass "home wg0.conf and the edge nginx.conf are unchanged byte for byte (Apply answered $rc)"

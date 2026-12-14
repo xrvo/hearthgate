@@ -115,23 +115,23 @@ func TestAppJSFollowsFields(t *testing.T) {
 	}
 }
 
-// TestAppJSButtonsFollowTheOperation (UX12): data-busy buttons follow the
-// strip's data-running as it is swapped, so none stays disabled after its
-// operation ended; a live output box is scrolled to its newest line.
+// TestAppJSButtonsFollowTheOperation (UX12/UX21a): data-busy buttons follow the
+// top-bar control's data-running as it is swapped, so none stays disabled after
+// its operation ended; a live output box is scrolled to its newest line.
 func TestAppJSButtonsFollowTheOperation(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
-	for _, want := range []string{`"[data-running]"`, `"button[data-busy]"`, `m.region === "ops-strip"`, `syncBusy()`,
+	for _, want := range []string{`"[data-running]"`, `"button[data-busy]"`, `m.region === "ops-control"`, `syncBusy()`,
 		`"[data-scroll-end]"`, `b.scrollTop = b.scrollHeight`} {
 		if !strings.Contains(code, want) {
 			t.Errorf("app.js lacks %s", want)
 		}
 	}
-	strip, err := embedded.ReadFile("templates/partials/progress.tmpl")
+	ctrl, err := embedded.ReadFile("templates/partials/progress.tmpl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(strip), `{{if .Running}} data-running{{end}}`) {
-		t.Error("the strip doesn't mark a running operation for app.js")
+	if !strings.Contains(string(ctrl), `{{if .Running}} data-running{{end}}`) {
+		t.Error("the control doesn't mark a running operation for app.js")
 	}
 }
 
@@ -190,7 +190,6 @@ func TestAppJSSC5(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"templates/partials/edge-monitoring.tmpl", `<pre class="term follow" data-scroll-end>`},
 		{"templates/partials/progress.tmpl", `<pre class="term" data-scroll-end>`},
-		{"templates/dashboard/index.tmpl", `<div class="note warn wcol" role="status">`},
 		{"templates/dashboard/index.tmpl", `<div class="mini">{{.Strip}}`},
 		{"templates/dashboard/index.tmpl", `<div class="mini">{{.RTT}}`},
 		{"templates/edge/index.tmpl", `<div class="note info wcol">`},

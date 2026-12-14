@@ -165,15 +165,15 @@ func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 			m.More += " Hearthgate also sends the edge its files there if they differ."
 		}
 	case errors.Is(c.Err, errAddressPending):
-		m.Text = "Apply the changes waiting in Review, which writes the new address too."
+		m.Text = "Apply the pending changes, which writes the new address too."
 		m.More = "Hearthgate didn't write it itself, because other changes are waiting to be applied."
-		m.Link, m.LinkText = "/review", "Review the changes"
+		m.Link, m.LinkText = "/changes", "Review the changes"
 	default:
-		m.Text = "Hearthgate couldn't write it into home's wg0.conf: apply again from Review."
+		m.Text = "Hearthgate couldn't write it into home's wg0.conf: apply again from Changes."
 		if c.Err != nil {
 			m.More = sentence(capLine(c.Err.Error()))
 		}
-		m.Link, m.LinkText = "/review", "Review"
+		m.Link, m.LinkText = "/changes", "Changes"
 	}
 	return m
 }
