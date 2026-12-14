@@ -56,9 +56,12 @@ type PathProber struct {
 	connect time.Duration // PathConnectTimeout; tests shorten it
 	wait    time.Duration // PathWait; tests shorten it
 
-	mu       sync.Mutex
-	agents   map[int]PathProbe // the latest probe of each agent port
-	agentsAt time.Time         // the start of the latest full agent round
+	mu             sync.Mutex
+	agents         map[int]PathProbe // the latest probe of each agent port
+	agentsAt       time.Time         // the start of the latest full agent round
+	sawTunnel      bool              // Read has completed at least one tunnel probe
+	lastTunnelUp   bool              // TunnelUp() of the previous Read
+	invalidateNext bool              // force a full agent probe on the next Read
 }
 
 var _ GatewayStatus = (*PathProber)(nil)
@@ -87,16 +90,36 @@ func NewPathProber(o PathProberOptions) *PathProber {
 // push the agents back a whole cadence.
 const agentDue = PathAgentInterval - PathTunnelInterval/2
 
-// Read probes gateway:45899 and, when they are due, the agents' ports, all
-// at once, and returns what they saw. A port new since the last round is
-// probed at once. It returns an error only when ctx ends; a probe that
+// InvalidateAgents forces the next Read to re-probe every agent port instead
+// of reusing cached probes.
+func (p *PathProber) InvalidateAgents() {
+	p.mu.Lock()
+	p.invalidateNext = true
+	p.mu.Unlock()
+}
+
+// Read probes gateway:45899 and, when they are due, the agents' ports, and
+// returns what they saw. Agents are also probed immediately when new, when the
+// tunnel recovers from not-up to up, when InvalidateAgents was called, or
+// individually when their cached probe was PathRefused or PathTimeout while
+// the tunnel is up. It returns an error only when ctx ends; a probe that
 // couldn't run is a sample with Result PathError.
 func (p *PathProber) Read(ctx context.Context) (GatewaySample, error) {
 	if err := ctx.Err(); err != nil {
 		return GatewaySample{}, err
 	}
+	tunnel := p.Probe(ctx, config.EdgeHashPort)
+	if err := ctx.Err(); err != nil {
+		return GatewaySample{}, err
+	}
+	hash := ""
+	if p.hash != nil {
+		hash = p.hash()
+	}
+	status := ReadTunnel(tunnel, hash)
+	tunnelUp := status == TunnelUp || status == TunnelOldFiles
 	ports := agentPorts(p.ports)
-	now := p.clock.Now()
+	now := tunnel.At
 
 	p.mu.Lock()
 	for port := range p.agents {
@@ -104,10 +127,15 @@ func (p *PathProber) Read(ctx context.Context) (GatewaySample, error) {
 			delete(p.agents, port)
 		}
 	}
-	full := len(ports) > 0 && (p.agentsAt.IsZero() || now.Sub(p.agentsAt) >= agentDue)
+	recovered := p.sawTunnel && !p.lastTunnelUp && tunnelUp
+	invalidated := p.invalidateNext
+	p.invalidateNext = false
+	full := len(ports) > 0 && (p.agentsAt.IsZero() || now.Before(p.agentsAt) || now.Sub(p.agentsAt) >= agentDue || recovered || invalidated)
 	var probe []int
 	for _, port := range ports {
-		if _, seen := p.agents[port]; full || !seen {
+		prev, seen := p.agents[port]
+		retry := tunnelUp && (prev.Result == PathRefused || prev.Result == PathTimeout)
+		if full || !seen || retry {
 			probe = append(probe, port)
 		}
 	}
@@ -118,20 +146,17 @@ func (p *PathProber) Read(ctx context.Context) (GatewaySample, error) {
 	for i, port := range probe {
 		wg.Go(func() { got[i] = p.Probe(ctx, port) })
 	}
-	tunnel := p.Probe(ctx, config.EdgeHashPort)
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return GatewaySample{}, err
 	}
 
-	hash := ""
-	if p.hash != nil {
-		hash = p.hash()
-	}
-	g := GatewaySample{At: tunnel.At, Tunnel: tunnel, Status: ReadTunnel(tunnel, hash)}
+	g := GatewaySample{At: tunnel.At, Tunnel: tunnel, Status: status}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.sawTunnel = true
+	p.lastTunnelUp = tunnelUp
 	for _, r := range got {
 		p.agents[r.Port] = r
 	}

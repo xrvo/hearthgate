@@ -317,3 +317,41 @@ func TestEventsPersistWithStore(t *testing.T) {
 		t.Errorf("resumed detector added %d events", n-len(want))
 	}
 }
+
+func TestEventsResetReemitsOngoingIncidents(t *testing.T) {
+	d, st := newDetector()
+	soon := t0.Add(10 * 24 * time.Hour)
+
+	// Put hostname down, tunnel down, and notify a late certificate on another host.
+	feed(d, leCfg, false, false)
+	d.Gateway(monitor.GatewaySample{At: t0, Status: monitor.TunnelDown})
+	d.Gateway(monitor.GatewaySample{At: t0.Add(time.Minute), Status: monitor.TunnelDown})
+	for i := range 2 {
+		s := probe(i, true)
+		s.Hostname = "cert.example.com"
+		s.CertExpiry = soon
+		d.Probe(leCfg, s)
+	}
+	if got := kinds(allEvents(st)); got != "[hostname.down tunnel.down certificate.not_renewing]" {
+		t.Fatalf("before reset: %s", got)
+	}
+
+	// Clearing the store and resetting the detector causes ongoing incidents
+	// (even with fresh or earlier timestamps) to be emitted into the new history.
+	st.Reset()
+	d.Reset()
+
+	d.Probe(leCfg, probe(2, false))
+	d.Probe(leCfg, probe(3, false))
+	d.Gateway(monitor.GatewaySample{At: t0.Add(2 * time.Minute), Status: monitor.TunnelDown})
+	d.Gateway(monitor.GatewaySample{At: t0.Add(3 * time.Minute), Status: monitor.TunnelDown})
+	for i := 2; i < 4; i++ {
+		s := probe(i, true)
+		s.Hostname = "cert.example.com"
+		s.CertExpiry = soon
+		d.Probe(leCfg, s)
+	}
+	if got := kinds(allEvents(st)); got != "[hostname.down tunnel.down certificate.not_renewing]" {
+		t.Fatalf("after reset: %s", got)
+	}
+}

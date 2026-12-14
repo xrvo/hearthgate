@@ -343,6 +343,9 @@ func (s *HistoryStore) AddEvent(e Event) {
 	if e.At.IsZero() {
 		e.At = now
 	}
+	if s.tooFuture(now, e.At) {
+		return
+	}
 	e.Kind = EventKind(truncateUTF8(string(e.Kind), maxEventKind))
 	if e.Kind == "" {
 		return
@@ -459,11 +462,11 @@ func (s *HistoryStore) Range(sr Series, from, to time.Time, step time.Duration) 
 		return nil
 	}
 	now := s.clock.Now()
-	minCut, hourCut := s.cuts(now)
 	out := make([]Point, n)
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	minCut, hourCut := s.cuts(now)
 	for i := range out {
 		t := from.Add(time.Duration(i) * step)
 		out[i].T = t

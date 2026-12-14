@@ -184,26 +184,14 @@ func TestPathProberRead(t *testing.T) {
 		t.Errorf("agents at %v, calls %v", g.AgentsAt, d.Calls())
 	}
 
-	// 10 s later only the tunnel is probed; the agents keep their probes,
-	// read with the tunnel as it is now.
+	// 10 s later with the tunnel still up, a new agent is probed at once while
+	// healthy/closed agents stay cached; 45803 (PathRefused) is also retried.
 	clk.Advance(monitor.PathTunnelInterval)
-	d.Set(45899, fake.Answer{Result: monitor.PathTimeout})
-	g = read()
-	if g.Status != monitor.TunnelDown || g.TunnelUp() || len(d.Calls()) != 5 {
-		t.Fatalf("tunnel %s, calls %v", g.Status, d.Calls())
-	}
-	if got := statuses(g); got != "45801=no-tunnel 45802=no-tunnel 45803=no-tunnel" {
-		t.Errorf("agents with the tunnel down: %s", got)
-	}
-
-	// A new agent is probed at once, alone.
-	clk.Advance(monitor.PathTunnelInterval)
-	d.Set(45899, fake.Answer{Result: monitor.PathData, Data: "hearthgate-edge files=sha256:old"})
 	d.Set(45804, fake.Answer{Result: monitor.PathOpen})
 	ports = append(ports, 45804)
 	g = read()
-	if calls := d.Calls(); g.Status != monitor.TunnelOldFiles || len(calls) != 7 ||
-		!slices.Equal(slices.Sorted(slices.Values(calls[5:])), []string{"gateway:45804", "gateway:45899"}) {
+	if calls := d.Calls(); g.Status != monitor.TunnelUp || len(calls) != 7 ||
+		!slices.Equal(slices.Sorted(slices.Values(calls[4:])), []string{"gateway:45803", "gateway:45804", "gateway:45899"}) {
 		t.Fatalf("tunnel %s, calls %v", g.Status, calls)
 	}
 	if got := statuses(g); got != "45801=up 45802=down 45803=not-on-edge 45804=up" {
@@ -213,13 +201,26 @@ func TestPathProberRead(t *testing.T) {
 		t.Errorf("agents at %v: the oldest of their probes", g.AgentsAt)
 	}
 
-	// 30 s after the last round every agent is probed again; a removed one
-	// is gone.
+	// 10 s later the tunnel goes down: only the tunnel is probed; the agents
+	// keep their probes, read with the tunnel as it is now.
 	clk.Advance(monitor.PathTunnelInterval)
+	d.Set(45899, fake.Answer{Result: monitor.PathTimeout})
+	g = read()
+	if g.Status != monitor.TunnelDown || g.TunnelUp() || len(d.Calls()) != 8 {
+		t.Fatalf("tunnel %s, calls %v", g.Status, d.Calls())
+	}
+	if got := statuses(g); got != "45801=no-tunnel 45802=no-tunnel 45803=no-tunnel 45804=no-tunnel" {
+		t.Errorf("agents with the tunnel down: %s", got)
+	}
+
+	// 30 s after the last full round (and with the tunnel back up) every
+	// remaining agent is probed again; a removed one is gone.
+	clk.Advance(monitor.PathTunnelInterval)
+	d.Set(45899, fake.Answer{Result: monitor.PathData, Data: "hearthgate-edge files=sha256:old"})
 	ports = []int{45801, 45804}
 	g = read()
-	if got := statuses(g); got != "45801=up 45804=up" || len(d.Calls()) != 10 {
-		t.Errorf("agents %s, calls %v", got, d.Calls())
+	if g.Status != monitor.TunnelOldFiles || statuses(g) != "45801=up 45804=up" || len(d.Calls()) != 11 {
+		t.Errorf("tunnel %s, agents %s, calls %v", g.Status, statuses(g), d.Calls())
 	}
 	if !g.AgentsAt.Equal(pathT0.Add(3 * monitor.PathTunnelInterval)) {
 		t.Errorf("agents at %v", g.AgentsAt)
@@ -229,8 +230,90 @@ func TestPathProberRead(t *testing.T) {
 	ports = nil
 	clk.Advance(monitor.PathTunnelInterval)
 	g = read()
-	if g.Agents != nil || !g.AgentsAt.IsZero() || len(d.Calls()) != 11 {
+	if g.Agents != nil || !g.AgentsAt.IsZero() || len(d.Calls()) != 12 {
 		t.Errorf("no agents: %+v, calls %v", g, d.Calls())
+	}
+}
+
+// TestPathProberImmediateReprobe checks that healthy/closed agents stay on the
+// 30 s cadence while PathRefused/PathTimeout agents (when tunnel is up),
+// tunnel recovery (down -> up), and InvalidateAgents re-probe immediately.
+func TestPathProberImmediateReprobe(t *testing.T) {
+	d := &fake.Dialer{}
+	d.Set(45899, fake.Answer{Result: monitor.PathData, Data: render.EdgeAnswer(pathHash)})
+	d.Set(45801, fake.Answer{Result: monitor.PathData, Data: "banner\n"})
+	d.Set(45802, fake.Answer{Result: monitor.PathClosed})
+	d.Set(45803, fake.Answer{Result: monitor.PathRefused})
+	d.Set(45804, fake.Answer{Result: monitor.PathTimeout})
+	ports := []int{45801, 45802, 45803, 45804}
+	p, clk := newPathProber(t, d, &ports, pathHash)
+	ctx := context.Background()
+
+	readCalls := func() (monitor.GatewaySample, []string) {
+		t.Helper()
+		before := len(d.Calls())
+		g, err := p.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g, slices.Sorted(slices.Values(d.Calls()[before:]))
+	}
+
+	// t=0: full initial probe of tunnel + all 4 agents.
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45801", "gateway:45802", "gateway:45803", "gateway:45804", "gateway:45899"}) {
+		t.Fatalf("t=0 calls = %v", got)
+	}
+
+	// t=10s: tunnel stays up. PathRefused (45803) and PathTimeout (45804)
+	// re-probe immediately; healthy PathData (45801) and PathClosed (45802) wait.
+	clk.Advance(monitor.PathTunnelInterval)
+	d.Set(45803, fake.Answer{Result: monitor.PathOpen})
+	d.Set(45804, fake.Answer{Result: monitor.PathOpen})
+	g, got := readCalls()
+	if !slices.Equal(got, []string{"gateway:45803", "gateway:45804", "gateway:45899"}) {
+		t.Fatalf("t=10s calls = %v, want 45803, 45804, 45899", got)
+	}
+	if g.Agents[2].Status != monitor.AgentUp || g.Agents[3].Status != monitor.AgentUp {
+		t.Fatalf("recovered agents = %+v", g.Agents)
+	}
+
+	// t=20s: all agents are now healthy/closed -> none re-probed before agentDue.
+	clk.Advance(monitor.PathTunnelInterval)
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45899"}) {
+		t.Fatalf("t=20s calls = %v, want only 45899", got)
+	}
+
+	// t=30s: agentDue reached -> full round probes all 4 agents.
+	clk.Advance(monitor.PathTunnelInterval)
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45801", "gateway:45802", "gateway:45803", "gateway:45804", "gateway:45899"}) {
+		t.Fatalf("t=30s calls = %v", got)
+	}
+
+	// t=40s: tunnel goes down -> no agent probes.
+	clk.Advance(monitor.PathTunnelInterval)
+	d.Set(45899, fake.Answer{Result: monitor.PathTimeout})
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45899"}) {
+		t.Fatalf("t=40s (tunnel down) calls = %v, want only 45899", got)
+	}
+
+	// t=50s (< agentDue since t=30s): tunnel recovers -> all agents re-probe immediately.
+	clk.Advance(monitor.PathTunnelInterval)
+	d.Set(45899, fake.Answer{Result: monitor.PathData, Data: render.EdgeAnswer(pathHash)})
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45801", "gateway:45802", "gateway:45803", "gateway:45804", "gateway:45899"}) {
+		t.Fatalf("t=50s (tunnel recovered) calls = %v", got)
+	}
+
+	// t=60s (< agentDue since t=50s): InvalidateAgents forces immediate full re-probe.
+	clk.Advance(monitor.PathTunnelInterval)
+	p.InvalidateAgents()
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45801", "gateway:45802", "gateway:45803", "gateway:45804", "gateway:45899"}) {
+		t.Fatalf("t=60s (invalidated) calls = %v", got)
+	}
+
+	// t=70s: back to normal cadence -> only 45899 probed.
+	clk.Advance(monitor.PathTunnelInterval)
+	if _, got := readCalls(); !slices.Equal(got, []string{"gateway:45899"}) {
+		t.Fatalf("t=70s calls = %v, want only 45899", got)
 	}
 }
 

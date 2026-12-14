@@ -935,3 +935,66 @@ func TestStoreAvailabilityStartsAtFirstSuccess(t *testing.T) {
 	s.AddProbe(monitor.ProbeSample{Hostname: host, At: now, Up: false})
 	checkPoints(t, "avail after Reset", s.Range(avail, now.Truncate(time.Minute), now.Truncate(time.Minute).Add(time.Minute), time.Minute), []float64{0}, []int{0})
 }
+
+// TestStoreRangeSetHistoryDaysRace checks that concurrent Range and
+// SetHistoryDays calls do not race on HistoryStore.days.
+func TestStoreRangeSetHistoryDaysRace(t *testing.T) {
+	clk := fake.NewClock(t0)
+	s, _ := newStore(t, "", clk)
+	s.AddProbe(monitor.ProbeSample{Hostname: "a.example.com", At: t0.Add(-time.Hour), Up: true})
+	sr := monitor.Series{Metric: monitor.MetricAvailability, Hostname: "a.example.com"}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 200 {
+			days := 30
+			if i%2 == 0 {
+				days = 90
+			}
+			s.SetHistoryDays(days)
+		}
+	})
+	wg.Go(func() {
+		for range 200 {
+			s.Range(sr, t0.Add(-2*time.Hour), t0, time.Hour)
+		}
+	})
+	wg.Wait()
+}
+
+// TestStoreAddEventRejectsFuture checks that AddEvent drops events further
+// ahead of the clock than maxFutureSkew, while keeping events within skew.
+func TestStoreAddEventRejectsFuture(t *testing.T) {
+	dir := t.TempDir()
+	clk := fake.NewClock(t0)
+	s, _ := newStore(t, dir, clk)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := s.Watch(ctx)
+
+	s.AddEvent(monitor.Event{At: t0.Add(10 * time.Minute), Kind: monitor.EventTunnelDown, Message: "too far"})
+	select {
+	case c := <-ch:
+		t.Fatalf("future event notified %b", c)
+	default:
+	}
+	if ev := s.Events(time.Time{}, t0.Add(time.Hour)); len(ev) != 0 {
+		t.Fatalf("future event stored: %+v", ev)
+	}
+
+	s.AddEvent(monitor.Event{At: t0.Add(4 * time.Minute), Kind: monitor.EventTunnelUp, Message: "within skew"})
+	if ev := s.Events(time.Time{}, t0.Add(time.Hour)); len(ev) != 1 || ev[0].Message != "within skew" {
+		t.Fatalf("within-skew event = %+v", ev)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	back, l := newStore(t, dir, clk)
+	if err := back.LoadError(); err != nil {
+		t.Fatalf("reload failed: %v (log: %s)", err, l)
+	}
+	if ev := back.Events(time.Time{}, t0.Add(time.Hour)); len(ev) != 1 || ev[0].Message != "within skew" {
+		t.Fatalf("reloaded events = %+v", ev)
+	}
+}
