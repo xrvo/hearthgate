@@ -27,6 +27,8 @@ function swap(el, html) {
       if (open.has(s.textContent.trim())) s.parentElement.open = true;
     });
   }
+  const ct = el.querySelector("[data-toast-id]"), nt = t.content.querySelector("[data-toast-id]");
+  if (ct && nt && ct.getAttribute("data-toast-id") === nt.getAttribute("data-toast-id") && ct.className === nt.className) return false;
   el.replaceChildren(t.content);
   return true;
 }
@@ -51,6 +53,7 @@ function onMessage(ev) {
   const el = document.getElementById(m.region);
   if (!el || !el.hasAttribute("data-live")) return;
   if (!swap(el, m.html)) return;
+  if (el.dataset.tab) syncTab(el, el.dataset.tab);
   scrollEnd(el);
   followGo(el);
   if (m.region === "ops-control") syncBusy();
@@ -115,13 +118,21 @@ if (main && window.EventSource) {
   addEventListener("pageshow", (e) => { if (e.persisted && !es) startStream(); });
 }
 
-// ---- Changes panel (UX21a) ----------------------------------------------
+// ---- Changes panel (UX21a, UX21b) ---------------------------------------
+function syncTab(box, tab) {
+  if (!box || !tab) return;
+  box.dataset.tab = tab;
+  box.querySelectorAll("[data-ptab]").forEach((a) => a.setAttribute("aria-selected", String(a.getAttribute("data-ptab") === tab)));
+  box.querySelectorAll("[data-ppanel]").forEach((p) => (p.hidden = p.getAttribute("data-ppanel") !== tab));
+}
+
 function setPanel(open) {
   const d = document.getElementById("ops-drawer");
   if (!d) return;
   const was = !d.hidden;
   d.hidden = !open;
   if (open) {
+    syncTab(document.getElementById("ops-panel"), "changes");
     const close = d.querySelector("button[data-panel-close]");
     if (close) close.focus();
   } else if (was) {
@@ -244,6 +255,12 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest("[data-panel-close]")) { setPanel(false); return; }
+  const tab = e.target.closest("[data-ptab]");
+  if (tab) {
+    const box = tab.closest("#ops-panel, #changes-body");
+    if (box) { e.preventDefault(); syncTab(box, tab.getAttribute("data-ptab")); }
+    return;
+  }
   if (!e.target.closest("[data-theme-toggle]")) return;
   const next = effective() === "dark" ? "light" : "dark";
   root.setAttribute("data-theme", next);

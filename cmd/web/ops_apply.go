@@ -453,10 +453,18 @@ func (o *opsState) buildReviewData(pd *pending, csrf, back string, moved bool) r
 func (s *server) changesPage(w http.ResponseWriter, r *http.Request) {
 	sess := mustSession(r)
 	moved := r.URL.Query().Get("moved") == "1"
-	d := s.ops.panel(sess.csrf, "/changes", moved, true)
+	tab := ""
+	if r.URL.Query().Get("tab") == "recent" {
+		tab = "recent"
+	}
+	var params map[string]string
+	if tab != "" {
+		params = map[string]string{"tab": tab}
+	}
+	d := s.ops.panel(sess.csrf, "/changes", moved, true, tab)
 	s.render(w, r, http.StatusOK, "changes", page{
 		Title: "Changes", Data: d,
-		Live: s.liveOn(changesViewName, nil),
+		Live: s.liveOn(changesViewName, params),
 	})
 }
 

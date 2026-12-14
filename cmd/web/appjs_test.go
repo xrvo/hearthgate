@@ -231,3 +231,46 @@ func TestAppJSSC5(t *testing.T) {
 		t.Error("app.css still colours the connector after .subrail li.cur")
 	}
 }
+
+// TestAppJSUX21b (UX21b): app.js preserves the active Changes/Recent tab across
+// SSE swaps and guards against replaying the same toast animation on swap;
+// app.css holds the Recent list and pure-CSS 6 s toast fade-out animations.
+func TestAppJSUX21b(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, want := range []string{
+		`"[data-toast-id]"`,
+		`function syncTab(box, tab)`,
+		`box.dataset.tab = tab`,
+		`"[data-ptab]"`,
+		`"[data-ppanel]"`,
+		`if (el.dataset.tab) syncTab(el, el.dataset.tab)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+	cssBytes, err := embedded.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(cssBytes)
+	for _, want := range []string{
+		`/* ---- UX21b ---- */`,
+		`.pbody[hidden] { display: none; }`,
+		`.hist {`,
+		`.hic.ok { color: var(--good); }`,
+		`.hic.fail { color: var(--bad); }`,
+		`.toast {`,
+		`.toast-ok {`,
+		`.toast-fail {`,
+		`.tbar {`,
+		`@keyframes hgtoast`,
+		`@keyframes hgtbar`,
+		`prefers-reduced-motion: reduce`,
+		`pointer-events: none`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css lacks %s", want)
+		}
+	}
+}

@@ -28,6 +28,8 @@ enforces the CSP rule. */}}
 <div id="ops-panel" data-live>{{template "ops-panel" .Panel}}</div>
 </aside>
 </div>
+{{- end}}{{if not $.NotSetUp}}
+<div id="ops-toast" data-live>{{template "ops-toast" .Toast}}</div>
 {{- end}}{{end}}
 {{- if testTiming}}
 <footer class="timing-note">Test timing: this build runs its own waits ten times faster. Not for production.</footer>
