@@ -1,6 +1,6 @@
 {{/* Settings: certificates, monitoring, backup and account. Data:
-*settingsData. The email is a saved edit queued in the tray; the certificate
-authority changes from /settings/certificates, applied at once (UX13). */}}
+*settingsData. Certificates and contact email are edited from
+/settings/certificates and wait in the pending changes (UX13, UX18). */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Settings</h1>
 <p class="ink2">Certificates, monitoring, backup and your account.</p></div>
@@ -14,17 +14,7 @@ authority changes from /settings/certificates, applied at once (UX13). */}}
 {{- if .File.Managed}}
 <section class="card cardp" aria-labelledby="set-certs">
 <h2 id="set-certs" class="h2">Certificates</h2>
-<div class="srow"><div class="curval"><span class="small muted">Certificates from</span><strong>{{.CA.Label}}</strong><span class="small ink2">{{.CA.Text}}</span></div><a class="btn2" href="/settings/certificates">Change…</a></div>
-<form method="post" action="/settings/tls" class="srow">{{template "csrf" $}}{{template "configedit-hash" .File}}
-<div class="fld">
-{{- template "configedit-errors" (.TLS.Errs.Except "tls.ca" "tls.email")}}
-<label for="email">Contact email (optional)</label>
-<input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.TLS.Email}}">
-<p class="ink2 small">Rarely needed: Let's Encrypt stopped sending expiry emails in 2025, and Caddy renews by itself.</p>
-{{- template "configedit-errors" (.TLS.Errs.For "tls.email")}}
-</div>
-<button class="btn2" type="submit">Save the email</button>
-</form>
+<div class="srow"><div class="curval"><span class="small muted">Certificates from</span><strong>{{.CA.Label}}</strong><span class="small ink2">{{.CA.Text}}</span>{{- if and .Email (ne .CA.Value "internal")}}<span class="small muted">Contact email: <span class="mono">{{.Email}}</span></span>{{- end}}</div><a class="btn2" href="/settings/certificates">Change…</a></div>
 </section>
 {{- else if .File.Err}}
 <section class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></section>

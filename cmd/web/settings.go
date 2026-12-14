@@ -1,19 +1,18 @@
 // The Settings page:
 //
-//   - the certificate authority in use, with "Change…" to a confirm page that
-//     switches it at once (UX13), and the contact email,
+//   - the certificate authority in use, with "Change…" to a page that saves
+//     changes to the authority and contact email into the pending edits
+//     (UX13, UX18),
 //   - the Monitoring section link (settings_monitoring.go),
 //   - the account: change password (/password) and active sessions.
 //
-// The email form goes through configedit.go like the Hostnames page and waits
-// in the tray; a switch of certificate authority is saved the same way and
-// then applied at once, as Apply would. The subnets are fixed, so there is no
-// form for them.
+// Certificate edits go through configedit.go like the Hostnames page and wait
+// in the tray; Apply runs the authority switch when tls.ca changes. The subnets
+// are fixed, so there is no form for them.
 //
 //	GET  /settings
-//	GET  /settings/certificates   the confirm page: the three options
-//	POST /settings/certificates   ca, config-hash: save and apply at once
-//	POST /settings/tls            email, config-hash
+//	GET  /settings/certificates   choose the certificate authority and email
+//	POST /settings/certificates   ca, email, config-hash: save a pending edit
 //	POST /settings/sessions       ends every session but this one
 package main
 
@@ -26,15 +25,13 @@ import (
 func init() {
 	addRoute("GET", "/settings", (*server).settingsPage)
 	addRoute("GET", "/settings/certificates", (*server).settingsCertsPage)
-	addRoute("POST", "/settings/certificates", (*server).settingsCertsSwitch)
-	addRoute("POST", "/settings/tls", (*server).settingsTLS)
+	addRoute("POST", "/settings/certificates", (*server).settingsCertsSave)
 	addRoute("POST", "/settings/sessions", (*server).settingsSessions)
 }
 
 var settingsMessages = map[string]string{
-	"saved":     "Saved. Apply it from Review when you're ready.",
-	"sessions":  "Every other session was signed out.",
-	"switching": "Switching the certificates: the progress is at the top of the page.",
+	"saved":    "Saved. Apply it from the changes in the top bar.",
+	"sessions": "Every other session was signed out.",
 }
 
 // certOption is a certificate authority as Settings and the wizard name it
@@ -85,7 +82,7 @@ Source: letsencrypt.org/docs/rate-limits`
 type settingsData struct {
 	File    *configFile
 	CA      certOption // in hearthgate.yml now
-	TLS     tlsForm
+	Email   string     // in hearthgate.yml now
 	Account accountView
 	Msg     string
 	Refusal string
@@ -95,8 +92,6 @@ func (s *server) settingsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderSettings(w, r, http.StatusOK, &settingsData{Msg: settingsMessages[r.URL.Query().Get("msg")]})
 }
 
-// renderSettings renders the page with d's forms as they are, or, for a
-// form being shown again (Errs set), with the values posted.
 func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, status int, d *settingsData) {
 	f, ok := s.loadConfig(w, r)
 	if !ok {
@@ -105,33 +100,20 @@ func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	d.File = f
 	if f.Cfg != nil {
 		d.CA = certOptionOf(f.Doc.TLSCA)
-	}
-	if d.TLS.Errs == nil && f.Cfg != nil {
-		d.TLS.CA, d.TLS.Email = f.Doc.TLSCA, f.Doc.TLSEmail
+		d.Email = f.Doc.TLSEmail
 	}
 	d.Account = s.accountOf(mustSession(r))
 	s.render(w, r, status, "settings/index", page{Title: "Settings", Nav: "settings", Data: d})
 }
 
-// settingsTLS saves the contact email. The certificate authority changes
-// only through the confirm page (settingsCertsSwitch): a "ca" posted here
-// is ignored.
-func (s *server) settingsTLS(w http.ResponseWriter, r *http.Request) {
-	f := readConfigForm(r)
-	email := f.Text("email")
-	err := s.configEdit().save(f, "Change the certificate contact email", func(d *configDoc) error {
-		d.TLSEmail = email
-		return nil
-	})
-	s.finishSave(w, r, err, "/settings?msg=saved", func(status int, refusal string) {
-		s.renderSettings(w, r, status, &settingsData{TLS: tlsForm{Email: email, Errs: errsOrEmpty(f.Errs)}, Refusal: refusal})
-	})
+// ---------------------------------------------------------------------------
+// Certificates (UX13, UX18)
+
+func isLetsEncrypt(ca string) bool {
+	return ca == config.CALetsEncrypt || ca == config.CALetsEncryptStaging
 }
 
-// ---------------------------------------------------------------------------
-// Switching the certificate authority (UX13)
-
-// certOptionView is an option on the confirm page.
+// certOptionView is an option on the certificates page.
 type certOptionView struct {
 	certOption
 	Current, On bool
@@ -143,21 +125,24 @@ type certsData struct {
 	Current certOption
 	// WarnHidden hides the Let's Encrypt warning when the choice can't be a
 	// switch to it; app.js follows the choice.
-	WarnHidden bool
-	Button     string // "Switch to Self-signed"; app.js follows the choice
-	Limits     string
-	Others     int // edits waiting in the tray, applied with the switch
-	Errs       []string
-	Refusal    string
+	WarnHidden   bool
+	Email        string
+	CurrentEmail string
+	// EmailHidden hides the contact email for self-signed certificates; app.js
+	// follows the choice.
+	EmailHidden bool
+	Limits      string
+	Errs        fieldErrors
+	Refusal     string
 }
 
 func (s *server) settingsCertsPage(w http.ResponseWriter, r *http.Request) {
-	s.renderCerts(w, r, http.StatusOK, "", "", nil)
+	s.renderCerts(w, r, http.StatusOK, "", nil, "", nil)
 }
 
-// renderCerts renders the confirm page with picked chosen ("" for the CA in
-// use).
-func (s *server) renderCerts(w http.ResponseWriter, r *http.Request, status int, picked, refusal string, errs []string) {
+// renderCerts renders the certificates page with picked chosen ("" for the CA
+// in use) and email shown (nil for the saved email).
+func (s *server) renderCerts(w http.ResponseWriter, r *http.Request, status int, picked string, email *string, refusal string, errs fieldErrors) {
 	f, ok := s.loadConfig(w, r)
 	if !ok {
 		return
@@ -165,6 +150,11 @@ func (s *server) renderCerts(w http.ResponseWriter, r *http.Request, status int,
 	d := &certsData{File: f, Limits: leLimits, Refusal: refusal, Errs: errs}
 	if f.Cfg != nil {
 		d.Current = certOptionOf(f.Doc.TLSCA)
+		d.CurrentEmail = f.Doc.TLSEmail
+		d.Email = f.Doc.TLSEmail
+	}
+	if email != nil {
+		d.Email = *email
 	}
 	if picked == "" || !validCA(picked) {
 		picked = d.Current.Value
@@ -175,67 +165,41 @@ func (s *server) renderCerts(w http.ResponseWriter, r *http.Request, status int,
 	// Without app.js the warning shows until another option than Let's
 	// Encrypt was chosen; there is nothing to warn of while it is in use.
 	d.WarnHidden = d.Current.Value == config.CALetsEncrypt || (picked != config.CALetsEncrypt && picked != d.Current.Value)
-	d.Button = "Switch"
-	if picked != d.Current.Value {
-		d.Button = "Switch to " + caLabel(picked)
-	}
-	d.Others = len(s.ops.pending.Edits())
+	d.EmailHidden = !isLetsEncrypt(picked) && !errs.Has("tls.email")
 	s.render(w, r, status, "settings/certificates", page{Title: "Certificates", Nav: "settings", Data: d})
 }
 
-// settingsCertsSwitch saves the chosen certificate authority and applies it
-// at once: the same save as any edit (CSRF, config hash), then the Apply that
-// Review's button starts, which writes caddy.json and, as tls.ca changed,
-// waits for the new certificates in its endpoint check.
-func (s *server) settingsCertsSwitch(w http.ResponseWriter, r *http.Request) {
+// settingsCertsSave saves the chosen certificate authority and contact email
+// into hearthgate.yml as a pending edit (UX18). Apply detects any authority
+// change and runs the certificate drop and wait sequence.
+func (s *server) settingsCertsSave(w http.ResponseWriter, r *http.Request) {
 	f := readConfigForm(r)
 	ca := f.Text("ca")
+	email := f.Text("email")
 	if !validCA(ca) {
-		s.renderCerts(w, r, http.StatusUnprocessableEntity, "", "", []string{"Choose one of the three options."})
-		return
-	}
-	if s.ops.running() {
-		s.renderCerts(w, r, http.StatusConflict, ca, "Another operation is running. Wait for it to finish at the top of the page, then switch.", nil)
-		return
+		f.Errs.add("tls.ca", "Choose one of the three options.")
 	}
 	cur, err := s.configEdit().load()
-	if err == nil && cur.Cfg != nil && cur.Doc.TLSCA == ca && f.Hash() == cur.Hash {
-		http.Redirect(w, r, "/settings", http.StatusSeeOther) // already in use: nothing to switch
+	caChanged := err != nil || cur.Cfg == nil || cur.Doc.TLSCA != ca
+	emailChanged := isLetsEncrypt(ca) && (err != nil || cur.Cfg == nil || cur.Doc.TLSEmail != email)
+	if len(f.Errs) == 0 && err == nil && cur.Managed() && f.Hash() == cur.Hash && !caChanged && !emailChanged {
+		http.Redirect(w, r, "/settings", http.StatusSeeOther) // nothing changed
 		return
 	}
-	err = s.configEdit().save(f, "Switch the certificates to "+caLabel(ca), func(d *configDoc) error {
-		d.TLSCA = ca
+	title := "Change the certificate contact email"
+	if caChanged {
+		title = "Switch the certificates to " + caLabel(ca)
+	}
+	err = s.configEdit().save(f, title, func(d *configDoc) error {
+		if validCA(ca) {
+			d.TLSCA = ca
+		}
+		if !validCA(ca) || isLetsEncrypt(ca) {
+			d.TLSEmail = email
+		}
 		return nil
 	})
-	if err != nil {
-		s.finishSave(w, r, err, "/settings", func(status int, refusal string) {
-			s.renderCerts(w, r, status, ca, refusal, f.Errs.Except())
-		})
-		return
-	}
-	pd, err := s.ops.compute()
-	if err != nil {
-		s.message(w, r, http.StatusConflict, "Saved, but not applied",
-			"The switch to "+caLabel(ca)+" is saved; apply it from Review. "+reviewError(err))
-		return
-	}
-	if len(pd.changes) == 0 {
-		http.Redirect(w, r, "/settings", http.StatusSeeOther)
-		return
-	}
-	if _, err := s.ops.start(s.ops.applySpec(pd)); err != nil {
-		s.message(w, r, http.StatusConflict, "Saved, but not applied",
-			"The switch to "+caLabel(ca)+" is saved, but another operation started first; apply it from Review once that one ends.")
-		return
-	}
-	http.Redirect(w, r, "/settings?msg=switching", http.StatusSeeOther)
-}
-
-// errsOrEmpty is errs, never nil: a form shown again with a refusal and no
-// problems still shows what was typed, not the saved values.
-func errsOrEmpty(errs fieldErrors) fieldErrors {
-	if errs == nil {
-		return fieldErrors{}
-	}
-	return errs
+	s.finishSave(w, r, err, "/settings?msg=saved", func(status int, refusal string) {
+		s.renderCerts(w, r, status, ca, &email, refusal, f.Errs)
+	})
 }
