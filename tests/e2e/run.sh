@@ -61,8 +61,8 @@ HOME_VOL_CADDY="${HOME_PROJECT}_caddy"
 # container name, so it also clears what an interrupted or KEEP=1 run left.
 teardown() {
 	docker rm -f e2e-app >/dev/null 2>&1 || true
-	# The SSH cases' stand-in VPS, agents (TR3: case 73's e2e-alt) and the edge they install (project hearthgate-edge).
-	docker rm -f e2e-vps e2e-agent e2e-alt >/dev/null 2>&1 || true
+	# The SSH cases' stand-in VPS, agents (TR3: case 73's e2e-alt), case 80's probes, and the edge they install (project hearthgate-edge).
+	docker rm -f e2e-vps e2e-agent e2e-alt e2e-probe-dmz e2e-probe-mgmt e2e-probe-edge e2e-probe-nginx >/dev/null 2>&1 || true
 	docker compose -p hearthgate-edge down -v --remove-orphans >/dev/null 2>&1 || true
 	docker compose -p "$EDGE_PROJECT" down -v --remove-orphans >/dev/null 2>&1 || true
 	docker compose -p "$HOME_PROJECT" down -v --remove-orphans >/dev/null 2>&1 || true
@@ -75,6 +75,15 @@ cleanup() {
 	fi
 	teardown
 }
+case_files=()
+for case in "$E2E"/cases/${CASES:-*}.sh; do
+	if [ -e "$case" ]; then case_files+=("$case"); fi
+done
+if [ "${#case_files[@]}" = 0 ]; then
+	echo "no e2e cases matched CASES='${CASES:-*}'" >&2
+	exit 2
+fi
+
 trap cleanup EXIT
 
 echo "== Building the image"
@@ -91,8 +100,7 @@ mkdir -p "$WORK"
 sed "s|ghcr.io/[^ ]*hearthgate:[^ ]*|hearthgate:e2e|" "$ROOT/docker-compose.yml" > "$WORK/docker-compose.yml"
 ui_use "https://localhost:$UI_PORT" "$RUN/ui.jar"
 
-for case in "$E2E"/cases/${CASES:-*}.sh; do
-	[ -e "$case" ] || continue
+for case in "${case_files[@]}"; do
 	. "$case"
 done
 

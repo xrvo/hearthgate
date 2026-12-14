@@ -104,7 +104,7 @@ rc=closed
 [ "$rc" != 303 ] && [ "$(ui_code /setup/install/golive)" != 200 ] && rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 host_page=$(ui_text "/hostname?name=app.e2e.test")
-if grep -q "app.e2e.test" <<<"$host_page" && ! grep -qE "Try again now|refusing new tries|couldn&#39;t reach|couldn't reach" <<<"$host_page"; then pass "with the certificate obtained, the hostname page names no certificate problem"; else fail "with the certificate obtained, the hostname page names no certificate problem"; grep -oE ".{0,80}(Try again now|refusing|reach).{0,120}" <<<"$host_page" | head -3; fi
+if grep -q "app.e2e.test" <<<"$host_page" && ! grep -qE "Try again now|refusing new tries|couldn&#39;t reach|couldn't reach" <<<"$host_page"; then pass "with the certificate obtained, the hostname page names no certificate problem"; else fail "with the certificate obtained, the hostname page names no certificate problem"; grep -oE ".{0,80}(Try again now|refusing|reach).{0,120}" <<<"$host_page" | head -3 || true; fi
 edge_hash=$(ui_field /edge hash)
 rc=$(ui_post /edge /edge/copied --data-urlencode "hash=$edge_hash")
 if [ -n "$edge_hash" ] && [ "$rc" = 303 ]; then pass "the Edge page marks the hand-copied files done"; else fail "the Edge page marks the hand-copied files done ($rc, hash '$edge_hash')"; fi

@@ -207,6 +207,7 @@ elif [ "$(ui_code "$SETUP_INSTALL")" != 200 ]; then pass "Install says the edge 
 else fail "Install says the edge runs, shows the output and goes on to Go live"; ui_text "$SETUP_INSTALL" | cut -c1-500; fi
 rc=closed
 [ "$(ui_code "$SETUP_SSH")" = 200 ] && rc=$(ui_post "$SETUP_SSH" /setup/finish)
+[ "$rc" != 303 ] && [ "$(ui_code "$SETUP_SSH")" != 200 ] && rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 # UX14: closing the wizard releases Caddy's certificate hold if Go live hasn't
 # (here home's probe of the stand-in VPS's 443 doesn't answer: it forwards
