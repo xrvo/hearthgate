@@ -148,6 +148,9 @@ func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 		c := out[l.Identifier]
 		if at.After(c.OKAt) {
 			c.OKAt = at
+			if !at.Before(c.ErrAt) {
+				c.RetryAt = time.Time{}
+			}
 		}
 		out[l.Identifier] = c
 	case "could not get certificate from issuer":
@@ -169,8 +172,10 @@ func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 		if c.ErrAt.Before(at.Add(-2*time.Second)) || c.ErrAt.IsZero() {
 			c.setError(at, caError.ReplaceAllString(l.Error, ""))
 		}
-		if in := l.RetryingIn; in != nil && *in >= 0 && *in <= 30*24*3600 {
-			c.RetryAt = at.Add(time.Duration(*in * float64(time.Second)))
+		if !at.Before(c.ErrAt) {
+			if in := l.RetryingIn; in != nil && *in >= 0 && *in <= 30*24*3600 {
+				c.RetryAt = at.Add(time.Duration(*in * float64(time.Second)))
+			}
 		}
 		out[m[1]] = c
 	}
@@ -179,7 +184,7 @@ func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 // setError keeps a failure: the ACME problem in text when there is one,
 // else the cleaned text.
 func (c *CertLog) setError(at time.Time, text string) {
-	c.ErrAt, c.ErrStatus, c.ErrType, c.LimitedUntil = at, 0, "", time.Time{}
+	c.ErrAt, c.ErrStatus, c.ErrType, c.RetryAt, c.LimitedUntil = at, 0, "", time.Time{}, time.Time{}
 	c.ErrDetail = cleanTLSText(text, maxACMEDetailRune)
 	m := acmeErrorRe.FindStringSubmatch(text)
 	if m == nil {

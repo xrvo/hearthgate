@@ -3,7 +3,10 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/render"
@@ -288,7 +292,7 @@ func TestSamplesReleaseTheHold(t *testing.T) {
 	w.pathUp()
 	w.s.holdSampled()
 	deadline := time.Now().Add(5 * time.Second)
-	for strings.Contains(w.caddyJSON(), holdText) && time.Now().Before(deadline) {
+	for (w.s.ops.project().CaddyHeld() || strings.Contains(w.caddyJSON(), holdText)) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 		w.s.holdSampled()
 	}
@@ -304,5 +308,164 @@ func TestSamplesReleaseTheHold(t *testing.T) {
 	q.AddGateway(monitor.GatewaySample{At: w.s.now()})
 	if n != 2 {
 		t.Errorf("sampled told %d times, want 2", n)
+	}
+}
+
+// SC2: startup after setup releases a held caddy.json left by a crash during
+// wizard finish or mid-CA-switch (HoldCaddyCerts), leaves an already-unheld
+// file untouched, and keeps the hold while the wizard is still open.
+func TestStartupReleasesHeldCaddyAfterSetup(t *testing.T) {
+	w := setUpHarness(t)
+	cfg, err := readConfig(w.s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startAndClose := func(dir, out string, state *os.Root) {
+		t.Helper()
+		ui, err := newMonitoredServer(Startup{
+			Context: context.Background(),
+			Dir:     dir,
+			Out:     out,
+			State:   state,
+			Log:     io.Discard,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ui.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Crash during wizard finish: wizard-run is gone (setupDone is true, so
+	// CaddyHeld is false), stale caddy-hold exists, and caddy.json is held.
+	if _, err := w.s.ops.project().HoldCaddyCerts(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.ops.project().HoldCaddy(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.s.setupDone() || w.s.ops.project().CaddyHeld() || !strings.Contains(w.caddyJSON(), holdText) {
+		t.Fatalf("unexpected pre-crash state: setupDone=%v held=%v", w.s.setupDone(), w.s.ops.project().CaddyHeld())
+	}
+	startAndClose(w.s.dir, w.s.out, w.s.state)
+	if strings.Contains(w.caddyJSON(), holdText) {
+		t.Errorf("startup didn't release held caddy.json after wizard-finish crash:\n%s", w.caddyJSON())
+	}
+	if _, err := os.Lstat(filepath.Join(w.s.dir, project.CaddyHoldFile)); err == nil {
+		t.Error("stale caddy-hold mark wasn't removed on startup recovery")
+	}
+
+	// Crash/SIGKILL mid-CA-switch: HoldCaddyCerts wrote disable_certificates
+	// without writing caddy-hold.
+	if _, err := w.s.ops.project().HoldCaddyCerts(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(w.s.dir, project.CaddyHoldFile)); err == nil {
+		t.Fatal("caddy-hold unexpectedly present")
+	}
+	if !strings.Contains(w.caddyJSON(), holdText) {
+		t.Fatal("caddy.json wasn't held by HoldCaddyCerts")
+	}
+	startAndClose(w.s.dir, w.s.out, w.s.state)
+	if strings.Contains(w.caddyJSON(), holdText) {
+		t.Errorf("startup didn't release held caddy.json after mid-CA-switch crash:\n%s", w.caddyJSON())
+	}
+
+	// Normal startup when already unheld is a no-op (doesn't rewrite caddy.json).
+	caddyPath := filepath.Join(w.s.out, "caddy", "caddy.json")
+	past := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(caddyPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	startAndClose(w.s.dir, w.s.out, w.s.state)
+	if info, err := os.Stat(caddyPath); err != nil || !info.ModTime().Equal(past) {
+		t.Errorf("unheld caddy.json was rewritten on normal startup: err=%v mod=%v", err, info.ModTime())
+	}
+
+	// Startup while the wizard is still open must NOT release the hold.
+	wOpen := newGeneratedHarness(t)
+	startAndClose(wOpen.s.dir, wOpen.s.out, wOpen.s.state)
+	if !strings.Contains(wOpen.caddyJSON(), holdText) || !wOpen.s.ops.project().CaddyHeld() {
+		t.Error("startup released the hold while the wizard was still open")
+	}
+}
+
+// SC2: kickRefusal is side-effect-free, and autoKickGap is only stamped after
+// opLock is acquired and KickCaddy actually writes caddy.json.
+func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
+	w := setUpHarness(t)
+	useTLSLog(t, connReset(wizHost, w.s.now())...)
+	cfg, err := readConfig(w.s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// kickRefusal does not mutate auto-kick state.
+	for i := range 2 {
+		if why, limited := w.s.kickRefusal(cfg, true); why != "" || limited {
+			t.Fatalf("call %d: kickRefusal = %q, %v", i+1, why, limited)
+		}
+	}
+
+	// Busy opLock must not burn the 10-minute auto-kick cooldown.
+	if !w.s.opLock.TryLock() {
+		t.Fatal("opLock unexpectedly busy")
+	}
+	written, err := w.s.kickCaddy(context.Background(), cfg, true)
+	w.s.opLock.Unlock()
+	var refused errKick
+	if written || !errors.As(err, &refused) {
+		t.Fatalf("kick with opLock held = %v, %v; want errKick", written, err)
+	}
+	if !lastKick(w).IsZero() {
+		t.Fatal("kick mark written while opLock was held")
+	}
+	// Immediately after opLock is released, auto-kick succeeds.
+	written, err = w.s.kickCaddy(context.Background(), cfg, true)
+	if err != nil || !written {
+		t.Fatalf("kick right after opLock released = %v, %v", written, err)
+	}
+	// Now the cooldown IS active.
+	if why, _ := w.s.kickRefusal(cfg, true); why == "" {
+		t.Error("auto-kick cooldown not active after successful kick")
+	}
+
+	// Pending changes (KickCaddy returns written=false, err=nil) must not burn
+	// the auto-kick cooldown.
+	w.advance(15 * time.Minute)
+	pending := *cfg
+	pending.Publish = append(append([]config.Published(nil), cfg.Publish...), config.Published{
+		Hostname: "other.example.com",
+		Target:   config.Target{Host: "app", Port: 80},
+	})
+	written, err = w.s.kickCaddy(context.Background(), &pending, true)
+	if err != nil || written {
+		t.Fatalf("kick with pending changes = %v, %v; want false, nil", written, err)
+	}
+	if why, _ := w.s.kickRefusal(cfg, true); why != "" {
+		t.Errorf("auto-kick cooldown burned when KickCaddy didn't write: %q", why)
+	}
+
+	// KickCaddy returning an error must not burn the auto-kick cooldown.
+	wErr := setUpHarness(t)
+	useTLSLog(t, connReset(wizHost, wErr.s.now())...)
+	cfgErr, err := readConfig(wErr.s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caddyDir := filepath.Join(wErr.s.out, "caddy")
+	if err := os.RemoveAll(caddyDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), caddyDir); err != nil {
+		t.Fatal(err)
+	}
+	written, err = wErr.s.kickCaddy(context.Background(), cfgErr, true)
+	if err == nil || written {
+		t.Fatalf("kick against symlinked caddy dir = %v, %v; want error", written, err)
+	}
+	if why, _ := wErr.s.kickRefusal(cfgErr, true); why != "" {
+		t.Errorf("auto-kick cooldown burned after KickCaddy error: %q", why)
 	}
 }

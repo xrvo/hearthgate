@@ -339,7 +339,7 @@ func TestCaddyHoldKickAndTLSLog(t *testing.T) {
 	}
 	_, v = render(Input{CaddyTLSLog: true})
 	lg, _ := json.Marshal(v["logging"])
-	want := `{"logs":{"tls":{"encoder":{"format":"json"},"include":["tls"],"level":"INFO","writer":{"filename":"/logs/tls.log","mode":"0644","output":"file","roll_compression":"none","roll_keep":3,"roll_size_mb":1}}}}`
+	want := `{"logs":{"tls":{"encoder":{"format":"json"},"include":["tls.obtain"],"level":"INFO","writer":{"filename":"/logs/tls.log","mode":"0644","output":"file","roll_compression":"none","roll_keep":3,"roll_size_mb":1}}}}`
 	if string(lg) != want {
 		t.Errorf("logging = %s\nwant %s", lg, want)
 	}
