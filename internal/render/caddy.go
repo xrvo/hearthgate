@@ -61,7 +61,7 @@ type caddyConfig struct {
 	Apps    caddyApps     `json:"apps"`
 }
 
-// caddyLogging is a constant: Caddy's tls loggers as JSON lines to
+// caddyLogging is a constant: Caddy's tls.obtain logger as JSON lines to
 // CaddyTLSLogFile, beside the default log on stderr (UX14).
 type caddyLogging struct {
 	Logs map[string]caddyLog `json:"logs"`
@@ -95,7 +95,7 @@ func tlsLogging() *caddyLogging {
 			RollSizeMB: 1, RollKeep: 3, RollCompression: "none"},
 		Encoder: caddyLogEncoder{Format: "json"},
 		Level:   "INFO",
-		Include: []string{"tls"},
+		Include: []string{"tls.obtain"},
 	}}}
 }
 

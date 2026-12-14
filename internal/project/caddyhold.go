@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"regexp"
@@ -148,27 +149,36 @@ func (p *Project) LastCaddyKick() time.Time {
 // updateCaddy). written is false when nothing needed writing or caddy.json
 // has other pending changes, which the next Apply writes.
 func (p *Project) ReleaseCaddy(ctx context.Context, s *config.Settings) (written bool, err error) {
-	return p.updateCaddy(ctx, s, func(caddyMarks) error { return p.removeData(CaddyHoldFile) })
+	return p.updateCaddy(ctx, s, func(old caddyMarks) (caddyMarks, func() error, error) {
+		next := old
+		next.hold = false
+		return next, func() error { return p.removeData(CaddyHoldFile) }, nil
+	})
 }
 
 // KickCaddy records a kick at now (one second after the last one, if that
 // is later) and writes caddy.json with it, as updateCaddy does.
 func (p *Project) KickCaddy(ctx context.Context, s *config.Settings, now time.Time) (written bool, err error) {
-	return p.updateCaddy(ctx, s, func(old caddyMarks) error {
+	return p.updateCaddy(ctx, s, func(old caddyMarks) (caddyMarks, func() error, error) {
 		k := max(now.Unix(), old.kick+1)
 		if !kickDigitsRe.MatchString(strconv.FormatInt(k, 10)) {
-			return errors.New("the clock is out of range for a kick")
+			return caddyMarks{}, nil, errors.New("the clock is out of range for a kick")
 		}
-		return p.writeData(CaddyKickFile, []byte(strconv.FormatInt(k, 10)+"\n"), DataFileMode)
+		next := old
+		next.kick = k
+		return next, func() error {
+			return p.writeData(CaddyKickFile, []byte(strconv.FormatInt(k, 10)+"\n"), DataFileMode)
+		}, nil
 	})
 }
 
-// updateCaddy changes the marks with change and writes caddy.json rendered
-// from s with the new marks, holding the project lock, but only when the
-// caddy.json in place is s's apart from the hold: one with other pending
-// changes (settings saved, not applied) is left for Apply, which renders
-// the new marks too. It reports whether it wrote caddy.json.
-func (p *Project) updateCaddy(ctx context.Context, s *config.Settings, change func(caddyMarks) error) (bool, error) {
+// updateCaddy plans the new marks, writes caddy.json rendered from s with
+// them, and then persists the mark change, holding the project lock. It only
+// writes caddy.json when the file in place is s's apart from the hold: one
+// with other pending changes (settings saved, not applied) is left for Apply,
+// which renders the new marks too. If writing caddy.json fails, the mark
+// files are left untouched. It reports whether it wrote caddy.json.
+func (p *Project) updateCaddy(ctx context.Context, s *config.Settings, plan func(caddyMarks) (caddyMarks, func() error, error)) (bool, error) {
 	if s == nil {
 		return false, errors.New("nothing to render: the settings are missing")
 	}
@@ -191,18 +201,25 @@ func (p *Project) updateCaddy(ctx context.Context, s *config.Settings, change fu
 		}
 		current = current || (cur != nil && bytes.Equal(f[render.HomeCaddyJSON].Content, cur))
 	}
-	if err := change(old); err != nil {
+	next, persist, err := plan(old)
+	if err != nil {
 		return false, err
 	}
-	files, err := render.RenderCaddy(p.caddyMarks().input(render.Input{Settings: s}))
+	files, err := render.RenderCaddy(next.input(render.Input{Settings: s}))
 	if err != nil {
 		return false, err
 	}
 	if !current || bytes.Equal(files[render.HomeCaddyJSON].Content, cur) {
+		if err := persist(); err != nil {
+			return false, err
+		}
 		return false, nil
 	}
 	if err := p.writeHome(files, Changes{{Path: render.HomeCaddyJSON, Action: render.FileAction[render.HomeCaddyJSON]}}); err != nil {
 		return false, err
+	}
+	if err := persist(); err != nil {
+		return true, fmt.Errorf("caddy.json was written, but updating the mark failed: %w", err)
 	}
 	return true, nil
 }

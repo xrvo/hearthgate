@@ -93,11 +93,7 @@ func (s *server) releaseCaddyHold(why string) {
 		return
 	}
 	p := s.ops.project()
-	if !p.CaddyHeld() {
-		// A stale mark (the wizard closed) holds nothing; drop it.
-		if err := p.DropCaddyHold(); err != nil {
-			s.log.Printf("certificates: %v", err)
-		}
+	if !p.CaddyHeld() && !s.setupDone() {
 		return
 	}
 	cfg, err := readConfig(s.dir)
@@ -184,11 +180,11 @@ func (s *server) kickRefusal(cfg *config.Settings, auto bool) (why string, limit
 	if auto {
 		k := s.kicks()
 		k.mu.Lock()
-		defer k.mu.Unlock()
-		if !k.lastAuto.IsZero() && now.Sub(k.lastAuto) < autoKickGap {
+		last := k.lastAuto
+		k.mu.Unlock()
+		if !last.IsZero() && now.Sub(last) < autoKickGap {
 			return "Caddy was asked less than 10 minutes ago.", false
 		}
-		k.lastAuto = now
 		return "", false
 	}
 	if last := s.ops.project().LastCaddyKick(); !last.IsZero() && now.Sub(last) < manualKickGap {
@@ -208,8 +204,17 @@ func (s *server) kickCaddy(ctx context.Context, cfg *config.Settings, auto bool)
 		return false, errKick{"Another operation is running. Try again once it has finished."}
 	}
 	defer s.opLock.Unlock()
+	if why, _ := s.kickRefusal(cfg, auto); why != "" {
+		return false, errKick{why}
+	}
 	written, err = s.ops.project().KickCaddy(ctx, cfg, s.now())
 	if err == nil {
+		if auto && written {
+			k := s.kicks()
+			k.mu.Lock()
+			k.lastAuto = s.now()
+			k.mu.Unlock()
+		}
 		s.log.Printf("certificates: asked Caddy to try again (written: %v)", written)
 	}
 	return written, err

@@ -5,6 +5,7 @@ package project
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,7 @@ func TestParseCaddyTLSLogObtain(t *testing.T) {
 	// The whole run: both obtained, nothing failing.
 	logs = ParseCaddyTLSLog(data, fixtureHosts)
 	for _, h := range fixtureHosts {
-		if c := logs[h]; c.Failing() || c.OKAt.IsZero() {
+		if c := logs[h]; c.Failing() || c.OKAt.IsZero() || !c.RetryAt.IsZero() {
 			t.Errorf("%s = %+v", h, c)
 		}
 		if _, _, ok := CertCause(logs[h], h, config.CALetsEncrypt, time.Now()); ok {
@@ -324,5 +325,118 @@ func TestCaddyTLSLogOnlyWithTheVolume(t *testing.T) {
 	}
 	if w, err := p.KickCaddy(ctx, s, time.Unix(1797162699, 0)); err != nil || !w || !bytes.Contains(caddy(), []byte(`"/logs/tls.log"`)) {
 		t.Errorf("kick: %v %v\n%s", w, err, caddy())
+	}
+}
+
+// SC2: updateCaddy writes caddy.json before mutating mark files, so a write
+// failure leaves caddy-hold and caddy-kick untouched and retries stay clean.
+func TestUpdateCaddyKeepsMarksWhenWriteFails(t *testing.T) {
+	p, s := s3TestProject(t, s3TestYAML)
+	ctx := context.Background()
+	if err := p.HoldCaddy(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.writeData(WizardRunFile, []byte("1\n"), DataFileMode); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Setup(ctx, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	caddy := func() []byte {
+		data, err := os.ReadFile(homePath(p, render.HomeCaddyJSON))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	origBefore := beforeWrite
+	t.Cleanup(func() { beforeWrite = origBefore })
+	beforeWrite = func(string) error { return errors.New("injected write error") }
+
+	// ReleaseCaddy fails to write caddy.json: caddy-hold must remain intact.
+	if w, err := p.ReleaseCaddy(ctx, s); err == nil || w {
+		t.Fatalf("ReleaseCaddy with failing write = %v, %v; want false, error", w, err)
+	}
+	if !p.CaddyHeld() || !p.dataIsFile(CaddyHoldFile) || !bytes.Contains(caddy(), []byte(`"disable_certificates": true`)) {
+		t.Error("failed ReleaseCaddy mutated caddy-hold or caddy.json")
+	}
+
+	// Retry once writes work: succeeds cleanly.
+	beforeWrite = nil
+	if w, err := p.ReleaseCaddy(ctx, s); err != nil || !w {
+		t.Fatalf("ReleaseCaddy retry = %v, %v", w, err)
+	}
+	if p.CaddyHeld() || p.dataIsFile(CaddyHoldFile) || bytes.Contains(caddy(), []byte(`"disable_certificates": true`)) {
+		t.Error("ReleaseCaddy retry didn't clear hold")
+	}
+
+	// KickCaddy fails to write caddy.json: caddy-kick must not be written.
+	beforeWrite = func(string) error { return errors.New("injected write error") }
+	at := time.Unix(1797162699, 0)
+	if w, err := p.KickCaddy(ctx, s, at); err == nil || w {
+		t.Fatalf("KickCaddy with failing write = %v, %v; want false, error", w, err)
+	}
+	if !p.LastCaddyKick().IsZero() || p.dataIsFile(CaddyKickFile) || bytes.Contains(caddy(), []byte(`"@id"`)) {
+		t.Error("failed KickCaddy mutated caddy-kick or caddy.json")
+	}
+
+	// Retry once writes work: records the kick and writes caddy.json.
+	beforeWrite = nil
+	if w, err := p.KickCaddy(ctx, s, at); err != nil || !w {
+		t.Fatalf("KickCaddy retry = %v, %v", w, err)
+	}
+	if !p.LastCaddyKick().Equal(at) || !bytes.Contains(caddy(), []byte(`"@id": "hg-kick-1797162699"`)) {
+		t.Errorf("KickCaddy retry didn't persist kick: last=%v", p.LastCaddyKick())
+	}
+}
+
+// SC2: CertLog.RetryAt is cleared on a newer error or certificate obtain,
+// and an older "will retry" line cannot overwrite a newer failure's state.
+func TestParseCaddyTLSLogRetryAtResetAndMonotonic(t *testing.T) {
+	hosts := []string{"a.example.com"}
+
+	// Newer error without a "will retry" clears the previous failure's RetryAt.
+	lines := strings.Join([]string{
+		`{"logger":"tls.obtain","msg":"could not get certificate from issuer","ts":1797162900,"identifier":"a.example.com","error":"HTTP 400 urn:ietf:params:acme:error:connection - reset"}`,
+		`{"logger":"tls.obtain","msg":"will retry","ts":1797162900.1,"error":"[a.example.com] Obtain: fail","retrying_in":120}`,
+		`{"logger":"tls.obtain","msg":"could not get certificate from issuer","ts":1797162930,"identifier":"a.example.com","error":"HTTP 429 urn:ietf:params:acme:error:rateLimited - limited"}`,
+	}, "\n")
+	c := ParseCaddyTLSLog([]byte(lines), hosts)["a.example.com"]
+	if !c.ErrAt.Equal(unixF(1797162930)) || c.ErrType != "rateLimited" || !c.RetryAt.IsZero() {
+		t.Errorf("newer error didn't clear RetryAt: %+v", c)
+	}
+
+	// "certificate obtained successfully" clears RetryAt.
+	lines = strings.Join([]string{
+		`{"logger":"tls.obtain","msg":"could not get certificate from issuer","ts":1797162900,"identifier":"a.example.com","error":"HTTP 400 urn:ietf:params:acme:error:connection - reset"}`,
+		`{"logger":"tls.obtain","msg":"will retry","ts":1797162900.1,"error":"[a.example.com] Obtain: fail","retrying_in":120}`,
+		`{"logger":"tls.obtain","msg":"certificate obtained successfully","ts":1797162950,"identifier":"a.example.com","issuer":"x"}`,
+	}, "\n")
+	c = ParseCaddyTLSLog([]byte(lines), hosts)["a.example.com"]
+	if c.Failing() || !c.RetryAt.IsZero() {
+		t.Errorf("obtain didn't clear RetryAt: %+v", c)
+	}
+
+	// An older "will retry" arriving after a newer failure cannot set or
+	// overwrite RetryAt.
+	lines = strings.Join([]string{
+		`{"logger":"tls.obtain","msg":"could not get certificate from issuer","ts":1797162930,"identifier":"a.example.com","error":"HTTP 400 urn:ietf:params:acme:error:connection - newer"}`,
+		`{"logger":"tls.obtain","msg":"will retry","ts":1797162900,"error":"[a.example.com] Obtain: older","retrying_in":120}`,
+	}, "\n")
+	c = ParseCaddyTLSLog([]byte(lines), hosts)["a.example.com"]
+	if !c.ErrAt.Equal(unixF(1797162930)) || !c.RetryAt.IsZero() {
+		t.Errorf("older will-retry overwrote newer error's cleared RetryAt: %+v", c)
+	}
+
+	lines = strings.Join([]string{
+		`{"logger":"tls.obtain","msg":"could not get certificate from issuer","ts":1797162930,"identifier":"a.example.com","error":"HTTP 400 urn:ietf:params:acme:error:connection - newer"}`,
+		`{"logger":"tls.obtain","msg":"will retry","ts":1797162930.5,"error":"[a.example.com] Obtain: newer","retrying_in":60}`,
+		`{"logger":"tls.obtain","msg":"will retry","ts":1797162900,"error":"[a.example.com] Obtain: older","retrying_in":300}`,
+	}, "\n")
+	c = ParseCaddyTLSLog([]byte(lines), hosts)["a.example.com"]
+	wantRetry := unixF(1797162930.5).Add(60 * time.Second)
+	if !c.RetryAt.Equal(wantRetry) {
+		t.Errorf("older will-retry overwrote newer RetryAt: got %v, want %v", c.RetryAt, wantRetry)
 	}
 }

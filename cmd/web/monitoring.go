@@ -21,15 +21,15 @@ func newMonitoredServer(st Startup) (UI, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.setupDone() {
+		s.releaseCaddyHold("start-up after setup") // UX14: a hold left by a crash
+	}
 	if s.monitored, err = s.startMonitoring(st.Version); err != nil {
 		s.Close()
 		return nil, err
 	}
 	go s.updates.run(s.ctx) // CX4: asks nothing while the check is off
-	if s.setupDone() {
-		go s.releaseCaddyHold("start-up after setup") // UX14: a hold left by a crash
-	}
-	s.startAddressWatch() // CR1
+	s.startAddressWatch()   // CR1
 	return s, nil
 }
 
