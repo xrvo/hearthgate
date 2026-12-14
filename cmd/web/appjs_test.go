@@ -145,3 +145,22 @@ func TestAppJSCertSync(t *testing.T) {
 		}
 	}
 }
+
+// TestAppJSFollowsDataGo (UX19): when a swapped region or loaded page carries
+// [data-go] with a same-origin relative path, app.js follows it once.
+func TestAppJSFollowsDataGo(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, want := range []string{
+		`function followGo(root)`,
+		`"[data-go]"`,
+		`getAttribute("data-go")`,
+		`u[0] === "/" && u[1] !== "/"`,
+		`location.assign(u)`,
+		`followGo(el)`,
+		`followGo(document)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+}

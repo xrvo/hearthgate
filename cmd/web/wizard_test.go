@@ -176,7 +176,6 @@ func (w *wizHarness) fillTo(stop string) {
 	}{
 		{"vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}}, "hostname"},
 		{"hostname", url.Values{"host": {wizHost}, "target": {"immich-server:2283"}}, "certificates"},
-		{"certificates", url.Values{"ca": {w.s.wizard().d.CA}}, "review"},
 	}
 	for _, st := range steps {
 		if st.key == stop {
@@ -199,10 +198,13 @@ func (w *wizHarness) readConfigFile() string {
 	return string(b)
 }
 
-// generate posts Generate from the review step and waits for the operation.
+// generate posts Generate from the certificates step and waits for the operation.
 func (w *wizHarness) generate() *opRun {
 	w.t.Helper()
-	wantRedirect(w.t, w.post("/setup/generate", url.Values{"step": {"review"}}), "/setup/install")
+	w.s.wizard().mu.Lock()
+	ca, email := w.s.wizard().d.CA, w.s.wizard().d.Email
+	w.s.wizard().mu.Unlock()
+	wantRedirect(w.t, w.post("/setup/generate", url.Values{"step": {"certificates"}, "ca": {ca}, "email": {email}}), "/setup/install")
 	return w.lastOp()
 }
 
@@ -320,8 +322,9 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	}
 	wantRedirect(t, w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}}), "/setup/hostname")
 
-	// Step 2 can't be skipped to review, and its own checks name the field.
-	wantRedirect(t, w.get("/setup/review", w.token), "/setup/hostname")
+	// Step 2 can't be skipped to certificates (or old review), and its own checks name the field.
+	wantRedirect(t, w.get("/setup/review", w.token), "/setup/certificates")
+	wantRedirect(t, w.get("/setup/certificates", w.token), "/setup/hostname")
 	r = w.save("hostname", url.Values{"host": {""}, "target": {""}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
 	for _, want := range []string{"Enter the public hostname", "Enter the home container and port"} {
@@ -341,13 +344,16 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	}
 	wantRedirect(t, w.save("hostname", url.Values{"host": {"Photos.Example.com"}, "target": {"immich-server:2283"}}), "/setup/certificates")
 
-	// Step 3.
-	r = w.save("certificates", url.Values{"ca": {"letsencrypt"}, "email": {"not an email"}})
+	// Step 3: invalid email is refused on both save and generate.
+	r = w.post("/setup/generate", url.Values{"step": {"certificates"}, "ca": {"letsencrypt"}, "email": {"not an email"}})
 	wantStatus(t, r, http.StatusUnprocessableEntity)
 	if !strings.Contains(r.Body.String(), "is not a valid email address") || !strings.Contains(r.Body.String(), "<details open>") {
 		t.Errorf("a bad email is accepted, or hidden:\n%s", r.Body)
 	}
-	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt"}, "email": {"me@example.com"}}), "/setup/review")
+	if !w.s.setupNeeded() {
+		t.Error("an invalid Generate wrote hearthgate.yml")
+	}
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt"}, "email": {"me@example.com"}}), "/setup/certificates")
 }
 
 func TestWizardHostileAnswersWriteNothing(t *testing.T) {
@@ -356,7 +362,7 @@ func TestWizardHostileAnswersWriteNothing(t *testing.T) {
 		w.save("vps", url.Values{"addr": {v}, "wg-port": {"51820"}})
 		w.save("vps", url.Values{"addr": {wizAddr}, "wg-port": {"51820"}})
 		w.save("hostname", url.Values{"host": {v}, "target": {v}})
-		r := w.post("/setup/generate", url.Values{"step": {"review"}})
+		r := w.post("/setup/generate", url.Values{"step": {"certificates"}, "ca": {"letsencrypt"}})
 		if r.Code == http.StatusSeeOther {
 			t.Errorf("%q: Generate went ahead", v)
 		}
@@ -430,7 +436,7 @@ func TestWizardKeepsTheUsersCertificateChoice(t *testing.T) {
 	w.dns = map[string][]string{} // no DNS: the recommendation is self-signed
 	w.fillTo("certificates")
 	// The user picks Let's Encrypt anyway.
-	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt"}}), "/setup/review")
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt"}}), "/setup/certificates")
 	if !w.s.wizard().d.CATouched {
 		t.Fatal("the pick wasn't kept")
 	}
@@ -441,23 +447,36 @@ func TestWizardKeepsTheUsersCertificateChoice(t *testing.T) {
 		t.Errorf("CA %q", got)
 	}
 	// Staging stays staging; and an unknown value changes nothing.
-	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt-staging"}}), "/setup/review")
-	wantRedirect(t, w.save("certificates", url.Values{"ca": {"evil"}}), "/setup/review")
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"letsencrypt-staging"}}), "/setup/certificates")
+	wantRedirect(t, w.save("certificates", url.Values{"ca": {"evil"}}), "/setup/certificates")
 	if got := w.s.wizard().d.CA; got != "letsencrypt-staging" {
 		t.Errorf("CA %q", got)
 	}
 }
 
-func TestWizardReviewAndGenerate(t *testing.T) {
+func TestWizardCertificatesAndGenerate(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
 	w.s.wizard().d.Email = ""
-	review := w.page("/review")
-	for _, want := range []string{"address: " + wizAddr, wizHost + ": immich-server:2283", "Managed by the Hearthgate web UI",
-		"<span class=\"kbd\">state.json</span>", "both WireGuard key pairs"} {
-		if !strings.Contains(review, want) {
-			t.Errorf("review: no %q\n%s", want, review)
+	certs := w.page("/certificates")
+	for _, want := range []string{
+		`action="/setup/generate"`,
+		`>Generate</button>`,
+		`<details class="more"><summary>See hearthgate.yml</summary>`,
+		"address: " + wizAddr,
+		wizHost + ": immich-server:2283",
+		"Managed by the Hearthgate web UI",
+	} {
+		if !strings.Contains(certs, want) {
+			t.Errorf("certificates: no %q\n%s", want, certs)
 		}
+	}
+	// UX19: 4-step stepper, no Review step.
+	if n := strings.Count(certs, `aria-label="Step `); n != 4 {
+		t.Errorf("stepper has %d steps, want 4", n)
+	}
+	if strings.Contains(certs, ">Review<") {
+		t.Errorf("stepper still mentions Review:\n%s", certs)
 	}
 
 	// Nothing is written until Generate.
@@ -520,29 +539,94 @@ func TestWizardReviewAndGenerate(t *testing.T) {
 	if !w.s.wizardMarked() {
 		t.Error("no marker")
 	}
-	if p := w.page(""); !strings.Contains(p, "Let Hearthgate sign in to your VPS") {
+	p := w.page("")
+	if !strings.Contains(p, "Let Hearthgate sign in to your VPS") {
 		t.Errorf("not at the install step:\n%s", p)
 	}
-	// Steps before Generate are locked, and Generate can't run twice.
-	html := w.page("/vps")
-	if strings.Contains(html, `href="/setup/vps"`) || !strings.Contains(html, "Let Hearthgate sign in to your VPS") {
-		t.Errorf("a locked step is open:\n%s", html)
-	}
-	before := w.readConfigFile()
-	wantRedirect(t, w.post("/setup/save", url.Values{"step": {"vps"}, "addr": {"203.0.113.9"}, "go": {"next"}}), "/setup")
-	wantRedirect(t, w.post("/setup/generate", url.Values{"step": {"review"}}), "/setup")
-	if w.readConfigFile() != before {
-		t.Error("a locked step changed the config")
+	// UX19: after Generate, stepper links back to VPS, Hostname, and Certificates,
+	// and Connect has a Back link to Certificates.
+	for _, want := range []string{`href="/setup/vps"`, `href="/setup/hostname"`, `href="/setup/certificates"`, `<a class="tlink" href="/setup/certificates">Back</a>`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("install step lacks %q:\n%s", want, p)
+		}
 	}
 }
 
-// Traffic stats were removed (plan C decision 12): the review step has no
-// toggle, and the file the wizard writes has no monitoring section.
+// UX19: after Generate, the user can step back to VPS/Hostname/Certificates
+// (seeded from hearthgate.yml even after a restart), edit values, and
+// "Generate again" while keeping the existing tunnel keys.
+func TestWizardBackAfterGenerateKeepsKeys(t *testing.T) {
+	w := newWizHarness(t)
+	w.fillTo("")
+	if run := w.generate(); !run.OK {
+		t.Fatalf("Generate failed: %s", run.Title)
+	}
+	keysBefore, err := os.ReadFile(filepath.Join(w.s.dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a restart: in-memory draft is empty.
+	w.s.wizard().mu.Lock()
+	w.s.wizard().d = newWizDraft()
+	w.s.wizard().mu.Unlock()
+
+	// Opening Certificates directly (as Back from Connect/Download does) seeds
+	// from hearthgate.yml and offers "Generate again".
+	certs := w.page("/certificates")
+	for _, want := range []string{`>Generate again</button>`, `name="config-hash"`, "address: " + wizAddr, wizHost + ": immich-server:2283"} {
+		if !strings.Contains(certs, want) {
+			t.Errorf("certificates after Generate lacks %q:\n%s", want, certs)
+		}
+	}
+	// Stepping back to VPS shows the saved address and allows editing.
+	vps := w.page("/vps")
+	if !strings.Contains(vps, `value="`+wizAddr+`"`) {
+		t.Errorf("VPS wasn't seeded from hearthgate.yml:\n%s", vps)
+	}
+	wantRedirect(t, w.save("vps", url.Values{"addr": {"203.0.113.9"}, "wg-port": {"51821"}}), "/setup/hostname")
+	w.dns["app2.example.com"] = []string{"203.0.113.9"}
+	wantRedirect(t, w.save("hostname", url.Values{"host": {"app2.example.com"}, "target": {"jellyfin:8096"}}), "/setup/certificates")
+
+	// Stale config-hash on Generate again returns 409 and keeps the wizard marker.
+	f, err := w.s.configEdit().load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := w.post("/setup/generate", url.Values{"step": {"certificates"}, "ca": {"internal"}, configHashField: {strings.Repeat("0", 64)}})
+	wantStatus(t, stale, http.StatusConflict)
+	if !w.s.wizardMarked() {
+		t.Fatal("stale Generate again dropped fileWizardRun")
+	}
+
+	// Generate again updates hearthgate.yml and keeps existing keys.
+	wantRedirect(t, w.post("/setup/generate", url.Values{"step": {"certificates"}, "ca": {"internal"}, "email": {""}, configHashField: {f.Hash}}), "/setup/install")
+	if run := w.lastOp(); !run.OK {
+		t.Fatalf("Generate again failed: %s %v", run.Title, run.Lines)
+	}
+	cfg := parseOK(t, w.readConfigFile())
+	if cfg.Edge.Address != "203.0.113.9" || cfg.Edge.WireGuardPort != 51821 || cfg.TLS.CA != config.CAInternal ||
+		len(cfg.Publish) != 1 || cfg.Publish[0].Hostname != "app2.example.com" || cfg.Publish[0].Target.String() != "jellyfin:8096" {
+		t.Errorf("re-generated config %+v", cfg)
+	}
+	keysAfter, _ := os.ReadFile(filepath.Join(w.s.dir, "state.json"))
+	if string(keysAfter) != string(keysBefore) {
+		t.Error("Generate again replaced the tunnel keys")
+	}
+	if !w.s.wizardMarked() {
+		t.Error("fileWizardRun lost after Generate again")
+	}
+	if edits := (configPending{w.s}).Edits(); len(edits) != 0 {
+		t.Errorf("Generate again left pending edits: %v", edits)
+	}
+}
+
+// Traffic stats were removed (plan C decision 12): the certificates preview
+// has no toggle, and the file the wizard writes has no monitoring section.
 func TestWizardWritesNoTraffic(t *testing.T) {
 	w := newWizHarness(t)
 	w.fillTo("")
-	if p := w.page("/review"); strings.Contains(p, "raffic") || strings.Contains(p, "monitoring:") {
-		t.Errorf("the review step still offers traffic statistics:\n%s", p)
+	if p := w.page("/certificates"); strings.Contains(p, "raffic") || strings.Contains(p, "monitoring:") {
+		t.Errorf("the certificates step still offers traffic statistics:\n%s", p)
 	}
 	w.generate()
 	if strings.Contains(w.readConfigFile(), "monitoring") {
@@ -565,6 +649,12 @@ func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
 	p := w.page("")
 	if !strings.Contains(p, "Generating didn’t finish.") || !strings.Contains(p, "Generate again") {
 		t.Errorf("no retry:\n%s", p)
+	}
+	// POST /setup/finish is refused while Generate hasn't produced keys/files
+	// (phaseGenerate), so the wizard cannot be permanently closed mid-failure.
+	wantRedirect(t, w.post("/setup/finish", nil), "/setup")
+	if !w.s.wizardMarked() {
+		t.Fatal("POST /setup/finish closed the wizard during phaseGenerate")
 	}
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
 	wantRedirect(t, w.post("/setup/generate", url.Values{}), "/setup/install")
@@ -620,23 +710,23 @@ func TestWizardFinishClosesTheWizard(t *testing.T) {
 // UX12: no map anywhere in the wizard; Back is a quiet text link.
 func TestWizardHasNoMap(t *testing.T) {
 	w := newWizHarness(t)
-	for _, step := range []string{"vps", "hostname", "certificates", "review"} {
+	for _, step := range []string{"vps", "hostname", "certificates"} {
 		html := w.page("/" + step)
 		if strings.Contains(html, "setup-map") || strings.Contains(html, "The path, right now") {
 			t.Errorf("%s: a map", step)
 		}
-		if step != "vps" && !strings.Contains(html, `<button class="tlink" type="submit" name="go" value="back">Back</button>`) {
+		if step != "vps" && !strings.Contains(html, `name="go" value="back">Back</button>`) {
 			t.Errorf("%s: Back isn't a text link", step)
 		}
-		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
+		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": ""}[step])
 	}
 }
 
 func TestWizardPagesRenderCleanly(t *testing.T) {
 	w := newWizHarness(t)
-	for _, step := range []string{"vps", "hostname", "certificates", "review"} {
+	for _, step := range []string{"vps", "hostname", "certificates"} {
 		w.page("/" + step)
-		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": "review", "review": ""}[step])
+		w.fillTo(map[string]string{"vps": "hostname", "hostname": "certificates", "certificates": ""}[step])
 	}
 	w.generate()
 	for _, how := range []string{"", "/install?how=ssh", "/install?how=manual", "/install/connect", "/install/download", "/install/run", "/install/golive"} {
@@ -705,7 +795,7 @@ func TestWizardRunMarkerSymlinkRefusedAndReplaced(t *testing.T) {
 	if w.s.wizardMarked() {
 		t.Fatal("symlinked wizard-run treated as marked")
 	}
-	w.fillTo("review")
+	w.fillTo("")
 	w.generate()
 	info, err := w.s.state.Lstat(fileWizardRun)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
@@ -749,16 +839,18 @@ func TestWizardStepPages(t *testing.T) {
 		t.Errorf("the error isn't shown on the hostname step:\n%s", r.Body)
 	}
 	w.fillTo("")
-	wantRedirect(t, w.get("/setup", w.token), "/setup/review")
-	for _, st := range []string{"vps", "hostname", "certificates", "review"} {
+	wantRedirect(t, w.get("/setup", w.token), "/setup/certificates")
+	for _, st := range []string{"vps", "hostname", "certificates"} {
 		w.page("/" + st)
 	}
+	wantRedirect(t, w.get("/setup/review", w.token), "/setup/certificates")
+	wantRedirect(t, w.get("/setup?step=review", w.token), "/setup/certificates")
 
-	// After Generate only the install step is left.
+	// After Generate /setup goes to Install, and the draft steps stay open for back.
 	w.generate()
 	wantRedirect(t, w.get("/setup", w.token), "/setup/install")
-	wantRedirect(t, w.get("/setup/vps", w.token), "/setup/install")
-	wantRedirect(t, w.get("/setup?step=review", w.token), "/setup/review")
+	wantStatus(t, w.get("/setup/vps", w.token), http.StatusOK)
+	wantRedirect(t, w.get("/setup?step=review", w.token), "/setup/certificates")
 	if p := w.page("/install?how=manual"); !strings.Contains(p, `href="/setup/install/connect"`) {
 		t.Errorf("the install step doesn't link its SSH path:\n%s", p)
 	}

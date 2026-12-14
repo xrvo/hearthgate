@@ -73,6 +73,14 @@ func TestWizardSSHPath(t *testing.T) {
 			t.Errorf("no %q:\n%s", want, p)
 		}
 	}
+	// UX19: Connect reads top to bottom: user -> authorise -> Advanced -> Verify SSH -> result.
+	order := []string{`id="su"`, "Authorise Hearthgate’s key", `id="ssh-port"`, `id="setup-verify"`, `id="setup-ssh"`}
+	for i := 1; i < len(order); i++ {
+		a, b := strings.Index(p, order[i-1]), strings.Index(p, order[i])
+		if a < 0 || b < 0 || a >= b {
+			t.Errorf("Connect order wrong: %q (%d) should come before %q (%d)", order[i-1], a, order[i], b)
+		}
+	}
 	// Nothing was connected to so far.
 	if c := w.callList(); len(c) != 0 {
 		t.Fatalf("calls before the test: %v", c)
@@ -241,8 +249,14 @@ func TestWizardSSHTestFailsClosed(t *testing.T) {
 		wantRedirect(t, w.post("/setup/ssh/test", url.Values{"user": {user}, configHashField: {w.configHash()}}),
 			"/setup/install/connect?msg=bad-user&user="+url.QueryEscape(user))
 	}
+	// A bad SSH host gets a distinct message rather than blaming the user name.
+	wantRedirect(t, w.post("/setup/ssh/test", url.Values{"user": {"ubuntu"}, "ssh-host": {"bad host!"}, configHashField: {w.configHash()}}),
+		"/setup/install/connect?msg=bad-host&user=ubuntu")
+	if body := w.page("/install/connect?msg=bad-host&user=ubuntu"); !strings.Contains(body, "SSH host") || strings.Contains(body, "only the user name") {
+		t.Errorf("bad-host message:\n%s", body)
+	}
 	if n := len(w.callList()); n != before {
-		t.Errorf("a bad user was connected as: %v", w.callList()[before:])
+		t.Errorf("a bad user or host was connected as: %v", w.callList()[before:])
 	}
 }
 
@@ -277,7 +291,16 @@ func TestWizardAdvancedOptions(t *testing.T) {
 	if dir, port := w.s.wizard().installOptions(parseOK(t, w.configText())); dir != "edge2" || port != 2222 {
 		t.Errorf("a stale form changed options: dir=%q port=%d", dir, port)
 	}
-	// Deploying persists dir and port into edge.ssh.
+	// Changing dir or port clears any prior passed test so deploy can't reuse stale options.
+	wantRedirect(t, w.post("/setup/options", url.Values{"dir": {"edge3"}, configHashField: {w.configHash()}}),
+		"/setup/install/download?msg=saved")
+	if w.s.edge().getTest() != nil {
+		t.Error("changing dir kept a stale passed SSH test")
+	}
+	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup/install/connect?msg=test-first")
+
+	// Re-test with edge2 and port 2222, then deploy persists them into edge.ssh.
+	w.testSSH("ubuntu", url.Values{"dir": {"edge2"}, "ssh-port": {"2222"}})
 	wantRedirect(t, w.post("/setup/ssh/deploy", nil), "/setup/install/install")
 	if run := w.lastOp(); !run.OK {
 		t.Fatalf("deploy: %+v", run.Result)
@@ -459,11 +482,14 @@ func TestWizardWatchesFromTheStore(t *testing.T) {
 	if strings.Contains(html, " is live.") {
 		t.Fatal("running before anything was seen")
 	}
+	if !strings.Contains(html, `<noscript><meta http-equiv="refresh" content="10"></noscript>`) {
+		t.Errorf("Go live lacks no-JS refresh while waiting:\n%s", html)
+	}
 	now := w.s.now()
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Connect: 40 * time.Millisecond, DNS: monitor.DNSEdge,
 		Finding: &project.Finding{Hop: project.HopTunnel, Status: project.StatusFail, Message: "tunnel down"}})
 	html = w.page("/install/golive")
-	if !strings.Contains(html, "answered in 40 ms, probed from home") || strings.Contains(html, `action="/setup/finish"><input type="hidden" name="csrf" value="`+w.csrfToken+`"><button class="btn"`) {
+	if !strings.Contains(html, "answered in 40 ms, probed from home") || strings.Contains(html, `data-go="/"`) {
 		t.Errorf("edge step:\n%s", html)
 	}
 	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
@@ -474,23 +500,60 @@ func TestWizardWatchesFromTheStore(t *testing.T) {
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
 		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
 	html = w.page("/install/golive")
-	for _, want := range []string{wizHost + " is live.", "issued by Let’s Encrypt, expires in 80 days", `<button class="btn" type="submit">Open the dashboard</button>`, "Visitors reach immich-server:2283 through " + wizAddr} {
+	for _, want := range []string{wizHost + " is live.", "issued by Let’s Encrypt, expires in 80 days", `<a class="btn" href="/" data-go="/">Open the dashboard</a>`, "Visitors reach immich-server:2283 through " + wizAddr} {
 		if !strings.Contains(html, want) {
 			t.Errorf("done: no %q:\n%s", want, html)
 		}
 	}
-	// A manual install that is seen working marks the edge files as copied,
-	// by the watch itself or at the latest when the user opens the dashboard.
+	if strings.Contains(html, `http-equiv="refresh"`) {
+		t.Errorf("Go live still refreshes once done:\n%s", html)
+	}
+	// UX19: rendering the all-pass state closes the wizard (POST-free) and
+	// marks the manual edge files as copied.
+	if w.s.wizardMarked() {
+		t.Error("the wizard is still open after all-pass Go live")
+	}
 	bundle, err := w.s.readEdgeFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRedirect(t, w.post("/setup/finish", nil), "/")
 	if stale := w.s.edgeStale(bundle); len(stale) != 0 {
 		t.Errorf("not marked after a working manual install: %v", stale)
 	}
+	wantRedirect(t, w.post("/setup/finish", nil), "/")
+}
+
+// UX19: when SSE renders setup-watch with all three rows passing, the server
+// finishes the wizard AND subsequent SSE renders keep showing the finished
+// checklist + data-go="/" (never blanking it after fileWizardRun is removed).
+func TestWizardSSEKeepsWatchAfterComplete(t *testing.T) {
+	w := newGeneratedHarness(t)
+	now := w.s.now()
+	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
+		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
+	w.store.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp})
+
+	v, _ := w.s.views.Lookup("setup")
+	reg, _ := v.Region("setup-watch")
+	render := func() string {
+		t.Helper()
+		h, err := reg.Render(context.Background(), w.s, view.Input{Params: map[string]string{"sub": subGoLive}, CSRF: w.csrfToken})
+		if err != nil {
+			t.Fatalf("render setup-watch: %v", err)
+		}
+		return string(h)
+	}
+	first := render()
+	if !strings.Contains(first, `data-go="/"`) || !strings.Contains(first, wizHost+" is live.") {
+		t.Fatalf("first setup-watch render:\n%s", first)
+	}
 	if w.s.wizardMarked() {
-		t.Error("the wizard is still open")
+		t.Error("setup-watch didn't finish the wizard on all-pass")
+	}
+	// Second render after fileWizardRun is gone must NOT blank #setup-watch.
+	second := render()
+	if !strings.Contains(second, `data-go="/"`) || !strings.Contains(second, "Open the dashboard") {
+		t.Errorf("second setup-watch render blanked after complete:\n%s", second)
 	}
 }
 
@@ -722,8 +785,11 @@ func TestWizardInstallSubSteps(t *testing.T) {
 			t.Errorf("%s: no rail or no Skip link:\n%s", sub, p)
 		}
 	}
-	if strings.Contains(w.page("/install/connect"), ">Back</a>") {
-		t.Error("Connect, the first sub-step, links Back")
+	// UX19: the first sub-step of each path links Back to Certificates.
+	for _, sub := range []string{subConnect, subDownload} {
+		if p := w.page("/install/" + sub); !strings.Contains(p, `<a class="tlink" href="/setup/certificates">Back</a>`) {
+			t.Errorf("%s does not link Back to /setup/certificates:\n%s", sub, p)
+		}
 	}
 	w.hostKey = wizHostKey
 	w.testSSH("ubuntu", nil)
@@ -797,6 +863,29 @@ func TestWizardStaysOpenOnSamplesFromBeforeGenerate(t *testing.T) {
 	if !w.s.wizardMarked() {
 		t.Error("the wizard closed on samples from before Generate")
 	}
+	// Opening Go live on stale pre-Generate samples must not auto-complete or emit data-go.
+	html := w.page("/install/golive")
+	if strings.Contains(html, `data-go="/"`) {
+		t.Errorf("Go live emitted data-go on pre-Generate samples:\n%s", html)
+	}
+	if !w.s.wizardMarked() {
+		t.Error("GET /setup/install/golive closed the wizard on pre-Generate samples")
+	}
+	// After a container restart mid-install (wz.genEnd is zero), watch() falls
+	// back to edge-applied.json's At timestamp so samples before it are stale
+	// and samples at/after it are fresh.
+	wz.mu.Lock()
+	wz.genEnd = time.Time{}
+	wz.mu.Unlock()
+	cfg := parseOK(t, w.configText())
+	if watch := wz.watch(cfg, false); !watch.Done || !watch.Fresh {
+		t.Errorf("after restart with zero genEnd, fresh samples not recognised: Done=%v Fresh=%v", watch.Done, watch.Fresh)
+	}
+	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now.Add(-time.Second), Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
+		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
+	if watch := wz.watch(cfg, false); !watch.Done || watch.Fresh {
+		t.Errorf("after restart with zero genEnd, pre-edge-applied sample counted as fresh: Done=%v Fresh=%v", watch.Done, watch.Fresh)
+	}
 }
 
 // A save that lost to another writer leaves no marker behind.
@@ -805,7 +894,7 @@ func TestWizardStaleSaveDropsTheMarker(t *testing.T) {
 	w.fillTo("")
 	// Another writer got in between the draft and the save: the form's
 	// hash no longer matches.
-	r := w.post("/setup/generate", url.Values{"step": {"review"}, configHashField: {"not-the-hash"}})
+	r := w.post("/setup/generate", url.Values{"step": {"certificates"}, configHashField: {"not-the-hash"}})
 	wantRedirect(t, r, "/setup")
 	if w.s.wizardMarked() {
 		t.Error("the wizard owns a hearthgate.yml it didn't write")

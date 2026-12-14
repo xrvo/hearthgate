@@ -122,9 +122,8 @@ ui_wait 30 /setup/vps 'name="addr"' || true
 wiz() { local step=$1; shift; ui_post "/setup/$step" /setup/save --data-urlencode "step=$step" --data-urlencode go=next "$@"; }
 rc1=$(wiz vps --data-urlencode "addr=$VPS_NAME" --data-urlencode wg-port=51820)
 rc2=$(wiz hostname --data-urlencode host=app.e2e.test --data-urlencode target=e2e-app:80)
-rc3=$(wiz certificates --data-urlencode ca=internal --data-urlencode email=)
-rc4=$(ui_post /setup/review /setup/generate --data-urlencode step=review)
-if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS name $VPS_NAME, a hostname and certificates, then Generate"; else fail "the wizard takes the VPS name, a hostname and certificates, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
+rc3=$(ui_post /setup/certificates /setup/generate --data-urlencode step=certificates --data-urlencode ca=internal --data-urlencode email=)
+if [ "$rc1 $rc2 $rc3" = "303 303 303" ]; then pass "the wizard takes the VPS name $VPS_NAME, a hostname and certificates, then Generate"; else fail "the wizard takes the VPS name, a hostname and certificates, then Generate ($rc1 $rc2 $rc3)"; fi
 if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_A:51820"; then pass "home's wg0.conf has the name's resolved address ($VPS_IP_A) as its Endpoint"; else fail "home's wg0.conf has the name's resolved address as its Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint || true; fi
 
 # The install step's sub-steps (UX12): Connect, then Install.

@@ -28,9 +28,8 @@ loc1=$(ui_post_loc /setup/vps /setup/save --data-urlencode step=vps --data-urlen
 rc1=${loc1%% *}
 if [ "$loc1" = "303 /setup/hostname" ]; then pass "saving the VPS step goes to the hostname step's page"; else fail "saving the VPS step goes to the hostname step's page ($loc1)"; fi
 rc2=$(wiz hostname --data-urlencode host=app.e2e.test --data-urlencode target=e2e-app:80)
-rc3=$(wiz certificates --data-urlencode ca=internal --data-urlencode email=)
-rc4=$(ui_post /setup/review /setup/generate --data-urlencode step=review)
-if [ "$rc1 $rc2 $rc3 $rc4" = "303 303 303 303" ]; then pass "the wizard takes the VPS, hostname and certificate steps, then Generate"; else fail "the wizard takes the VPS, hostname and certificate steps, then Generate ($rc1 $rc2 $rc3 $rc4)"; fi
+rc3=$(ui_post /setup/certificates /setup/generate --data-urlencode step=certificates --data-urlencode ca=internal --data-urlencode email=)
+if [ "$rc1 $rc2 $rc3" = "303 303 303" ]; then pass "the wizard takes the VPS, hostname and certificate steps, then Generate"; else fail "the wizard takes the VPS, hostname and certificate steps, then Generate ($rc1 $rc2 $rc3)"; fi
 
 if ui_wait 60 "/setup/install/download" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup/install/download" | cut -c1-400; fi
 loc=$(_uc -o /dev/null -w '%{http_code} %header{location}' "$UI/setup/install?how=manual" || true)
