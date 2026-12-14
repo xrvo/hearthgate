@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-var reSecret = regexp.MustCompile(`(?m)^(\s*(?:PrivateKey|PresharedKey)\s*=\s*)(\S+)\s*$`)
+var reSecret = regexp.MustCompile(`(?m)^(\s*(?:PrivateKey|PresharedKey)\s*=\s*)(\S+).*$`)
 
 // Redact replaces WireGuard secrets with a short fingerprint, so a diff shows
 // that a key changed without printing it.

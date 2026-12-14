@@ -118,12 +118,15 @@ func edgeListScript(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`cd %s 2>/dev/null || exit 0
+	return fmt.Sprintf(`if [ ! -e %[1]s ] && [ ! -L %[1]s ]; then exit 0; fi
+[ ! -L %[1]s ] && [ -d %[1]s ] && [ -r %[1]s ] && [ -x %[1]s ] || { echo "edge directory is not a readable directory" >&2; exit 1; }
+cd %[1]s || exit 1
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh 2>/dev/null || true; fi
 n=0
 for f in * .[!.]* ..?*; do
   if [ -e "$f" ] || [ -L "$f" ]; then
     n=$((n+1))
-    if [ "$n" -le %d ]; then printf 'name:%%s\000' "$f"; fi
+    if [ "$n" -le %[2]d ]; then printf 'name:%%s\000' "$f"; fi
   fi
 done
 printf 'total:%%d\000' "$n"

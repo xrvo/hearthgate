@@ -95,7 +95,10 @@ func TestEdgeListScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `cd "hearthgate" 2>/dev/null || exit 0
+	want := `if [ ! -e "hearthgate" ] && [ ! -L "hearthgate" ]; then exit 0; fi
+[ ! -L "hearthgate" ] && [ -d "hearthgate" ] && [ -r "hearthgate" ] && [ -x "hearthgate" ] || { echo "edge directory is not a readable directory" >&2; exit 1; }
+cd "hearthgate" || exit 1
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh 2>/dev/null || true; fi
 n=0
 for f in * .[!.]* ..?*; do
   if [ -e "$f" ] || [ -L "$f" ]; then
@@ -210,6 +213,47 @@ func TestEdgeListAndOwnerScriptsRun(t *testing.T) {
 	}
 	if d := parseEdgeDir(run(list)); len(d.Names) != edgeListMax || d.Total != len(want)+1+edgeListMax+5 {
 		t.Errorf("many: %d names, total %d", len(d.Names), d.Total)
+	}
+
+	// SC1: non-directory, symlink, dangling symlink, and unreadable/untraversable
+	// directories fail loudly instead of looking empty (which would bypass EdgeDirTaken).
+	mustFail := func(name string) {
+		t.Helper()
+		s, err := edgeListScript(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", s)
+		cmd.Dir = home
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "not a readable directory") {
+			t.Errorf("%s: got err=%v out=%q, want failure with 'not a readable directory'", name, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "notadir"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("notadir")
+	if err := os.Symlink(dir, filepath.Join(home, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("dirlink")
+	if err := os.Symlink(filepath.Join(home, "missing-target"), filepath.Join(home, "danglingdir")); err != nil {
+		t.Fatal(err)
+	}
+	mustFail("danglingdir")
+	if os.Geteuid() != 0 {
+		for _, tc := range []struct {
+			name string
+			mode os.FileMode
+		}{{"noexec", 0o600}, {"noread", 0o100}} {
+			p := filepath.Join(home, tc.name)
+			if err := os.Mkdir(p, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(p, 0o700) })
+			mustFail(tc.name)
+		}
 	}
 }
 

@@ -439,3 +439,69 @@ func TestBundleEdge(t *testing.T) {
 		t.Errorf("bundle holds %s, want %s", got, want)
 	}
 }
+
+// SC1: Setup and applyPlanLocked must not treat non-regular entries or
+// permission/I/O errors on state.json as a missing file.
+func TestStateErrorsNotTreatedAsMissing(t *testing.T) {
+	t.Run("Setup refuses symlink state.json", func(t *testing.T) {
+		p, s := s3TestProject(t, s3TestYAML)
+		target := filepath.Join(t.TempDir(), "other")
+		if err := os.Symlink(target, p.StatePath()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Setup(context.Background(), s, nil); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("Setup with symlink state.json = %v, want not a regular file", err)
+		}
+		if _, err := os.Lstat(target); err == nil {
+			t.Error("Setup followed symlink target")
+		}
+	})
+
+	t.Run("Setup refuses directory state.json", func(t *testing.T) {
+		p, s := s3TestProject(t, s3TestYAML)
+		if err := os.Mkdir(p.StatePath(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Setup(context.Background(), s, nil); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("Setup with directory state.json = %v, want not a regular file", err)
+		}
+	})
+
+	t.Run("Setup refuses unreadable regular state.json as ErrInitialized", func(t *testing.T) {
+		p, s := s3TestProject(t, s3TestYAML)
+		if err := os.WriteFile(p.StatePath(), []byte("existing"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(p.StatePath(), 0o600) })
+		if _, err := p.Setup(context.Background(), s, nil); !errors.Is(err, ErrInitialized) {
+			t.Fatalf("Setup with 0000 state.json = %v, want ErrInitialized", err)
+		}
+	})
+
+	t.Run("ApplyPlan refuses non-regular state.json without skipping key check", func(t *testing.T) {
+		p, s := s3TestProject(t, s3TestYAML)
+		st, _ := state.New()
+		plan := mustPrepare(t, p, s, st)
+		if err := os.Symlink(filepath.Join(t.TempDir(), "other"), p.StatePath()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.ApplyPlan(plan, nil, false, nil); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("ApplyPlan with symlink state.json = %v, want not a regular file", err)
+		}
+	})
+
+	if os.Geteuid() != 0 {
+		t.Run("ApplyPlan propagates permission error on state.json", func(t *testing.T) {
+			p, s := s3TestProject(t, s3TestYAML)
+			st, _ := state.New()
+			plan := mustPrepare(t, p, s, st)
+			if err := os.WriteFile(p.StatePath(), []byte("{}"), 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(p.StatePath(), 0o600) })
+			if _, err := p.ApplyPlan(plan, nil, false, nil); err == nil {
+				t.Fatal("ApplyPlan with unreadable state.json succeeded")
+			}
+		})
+	}
+}

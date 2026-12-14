@@ -4,6 +4,7 @@ package remotetest
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -19,6 +20,8 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/xrvo/hearthgate/internal/remote"
 )
 
 // Handler runs one command. It reads standard input, writes the command's
@@ -91,7 +94,18 @@ func New(t testing.TB, h Handler, opt Options) *Server {
 		s.RSAKey = rs.PublicKey()
 	}
 	go s.serve(cfg, opt.Silent)
-	t.Cleanup(s.Close)
+	srvAddr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	prev := remote.DialContext
+	remote.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == srvAddr {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		return prev(ctx, network, addr)
+	}
+	t.Cleanup(func() {
+		s.Close()
+		remote.DialContext = prev
+	})
 	return s
 }
 

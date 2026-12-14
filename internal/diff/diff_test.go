@@ -43,4 +43,16 @@ func TestRedact(t *testing.T) {
 	if len(Lines(out, other)) != 2 {
 		t.Errorf("a changed key is not visible after redaction:\n%s\n%s", out, other)
 	}
+	// SC1: secrets with trailing comments must still be redacted.
+	commented := "[Interface]\nPrivateKey = AAAAsecretAAAA= # home key\n[Peer]\nPresharedKey = BBBBsecretBBBB= # tunnel psk\nPrivateKey = DDDDsecretDDDD=#nospace\n"
+	red := Redact(commented)
+	for _, secret := range []string{"AAAAsecretAAAA=", "BBBBsecretBBBB=", "DDDDsecretDDDD="} {
+		if strings.Contains(red, secret) {
+			t.Errorf("Redact left %q with trailing comment:\n%s", secret, red)
+		}
+	}
+	rotated := Redact(strings.Replace(commented, "AAAAsecretAAAA=", "CCCCsecretCCCC=", 1))
+	if len(Lines(red, rotated)) != 2 {
+		t.Errorf("a changed key with trailing comment is not visible after redaction:\n%s\n%s", red, rotated)
+	}
 }

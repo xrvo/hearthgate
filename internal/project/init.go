@@ -3,6 +3,8 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/state"
@@ -27,8 +29,16 @@ func (p *Project) Setup(ctx context.Context, s *config.Settings, progress Progre
 		return nil, err
 	}
 	defer unlock()
-	if p.HasState() {
-		return nil, ErrInitialized
+	// SC1: Lstat state.json and only generate new keys when it truly does not
+	// exist; permission/I/O errors or non-regular entries must not be treated
+	// as a missing file.
+	if info, err := p.statData(stateName); err == nil {
+		if info.Mode().IsRegular() {
+			return nil, ErrInitialized
+		}
+		return nil, fmt.Errorf("%s is not a regular file", p.StatePath())
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	progress.Emit(Event{Kind: EventStep, Step: StepKeys, Title: "Generate the tunnel keys"})
 	st, err := state.New()
