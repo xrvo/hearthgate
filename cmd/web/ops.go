@@ -43,8 +43,10 @@ func init() {
 // Limits on what an operation keeps of its output. Lines from the edge are
 // attacker-controlled text: they are shown escaped and cut to length.
 const (
-	opMaxLines    = 2000 // the oldest lines go first
-	opMaxLineRune = 400  // runes per line
+	opMaxLines    = 2000             // the oldest lines go first
+	opMaxLineRune = 400              // runes per line
+	maxOpHistory  = 20               // UX21b: operations kept in memory with their output
+	toastTTL      = 10 * time.Second // UX21b: how long after ending a success toast is rendered
 	// opRefreshSeconds is how often a page refreshes itself without JS
 	// while an operation runs.
 	opRefreshSeconds = 3
@@ -130,8 +132,9 @@ type opRun struct {
 	Fails   int    // failed checks
 	Fail1   string // the first failed check, as one sentence
 	Result  opResult
-	closed  bool   // the user dismissed the failed operation
-	done    string // spec.Done, for settleTunnelWait (CX6)
+	closed  bool      // the user dismissed the finished operation
+	done    string    // spec.Done, for settleTunnelWait (CX6)
+	toastAt time.Time // when the outcome became ready to toast (Ended, or settleTunnelWait)
 }
 
 // opsState is the server's operations: the runner, the pending changes and
@@ -150,10 +153,11 @@ type opsState struct {
 	// replace them.
 	apply applySteps
 
-	mu   sync.Mutex
-	cur  *opRun
-	busy bool           // SR2: a synchronous exclusive operation (restore) is running
-	wg   sync.WaitGroup // running operations, for tests
+	mu      sync.Mutex
+	cur     *opRun
+	history []*opRun       // UX21b: newest first, capped at maxOpHistory (includes cur)
+	busy    bool           // SR2: a synchronous exclusive operation (restore) is running
+	wg      sync.WaitGroup // running operations, for tests
 }
 
 func newOpsState(s *server) *opsState {
@@ -226,6 +230,13 @@ func (o *opsState) start(spec opSpec) (string, error) {
 		return "", errBusy
 	}
 	o.cur = run
+	keep := o.history
+	if len(keep) >= maxOpHistory {
+		keep = keep[:maxOpHistory-1]
+	}
+	next := make([]*opRun, 0, len(keep)+1)
+	next = append(next, run)
+	o.history = append(next, keep...)
 	o.wg.Add(1)
 	o.mu.Unlock()
 	o.notify(view.TopicProgress)
@@ -305,6 +316,7 @@ func (o *opsState) event(run *opRun, e project.Event) {
 func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 	o.mu.Lock()
 	run.Ended = o.now()
+	run.toastAt = run.Ended
 	run.OK = err == nil && !res.Failed
 	switch {
 	case err != nil:
@@ -359,6 +371,16 @@ func (r *opRun) step(key string) int {
 		}
 	}
 	return -1
+}
+
+// failedStep returns the title of the first failed step, or "". Caller holds o.mu.
+func (r *opRun) failedStep() string {
+	for _, st := range r.Steps {
+		if st.State == stepFail {
+			return st.Title
+		}
+	}
+	return ""
 }
 
 func (r *opRun) add(l opLine) {
@@ -440,6 +462,7 @@ func (o *opsState) settleTunnelWait(g monitor.GatewaySample) {
 	if ok {
 		run.OK = true
 		run.Title = run.done
+		run.toastAt = o.now()
 		run.Steps[run.step(stepWaitTunnel)].State = stepDone
 		run.Result = opResult{Text: "Home connected to the edge " + span(g.At.Sub(run.Ended)) + " after the wait ended."}
 		run.add(opLine{Step: stepWaitTunnel, Text: "Home connected to the edge after the wait ended."})
@@ -496,35 +519,55 @@ func (o *opsState) close(id string) {
 
 // opsView is one operation's progress and result, for the panel and /ops.
 type opsView struct {
-	Show    bool // an operation runs, or ended and is not closed
-	Running bool
-	OK      bool
-	Wizard  bool
-	ID      string
-	Kind    string
-	Title   string
-	Started string // RFC 3339, for data-since
-	Ago     string // "12 s ago"
-	Steps   []stepView
-	Last    string // the latest line, while it runs
-	Result  opResult
-	Fails   int
-	Lines   []opLine // /ops only
-	Dropped int
-	CSRF    string
-	Back    string // where Dismiss returns to
+	Show     bool // an operation runs, or ended and is not closed
+	NotFound bool // /ops?id=... requested an operation no longer in memory
+	Running  bool
+	OK       bool
+	Wizard   bool
+	ID       string
+	Kind     string
+	Title    string
+	Started  string // RFC 3339, for data-since
+	Ago      string // "12 s ago"
+	Steps    []stepView
+	Last     string // the latest line, while it runs
+	Result   opResult
+	Fails    int
+	Lines    []opLine // /ops only
+	Dropped  int
+	CSRF     string
+	Back     string // where Dismiss returns to
 }
 
 type stepView struct{ Title, State, Word string }
 
 var stepWords = map[string]string{stepWait: "waiting", stepRun: "running", stepDone: "done", stepFail: "failed", stepSkip: "skipped"}
 
-// view returns the operation as the templates show it. With lines, it
+// view returns the latest operation as the templates show it. With lines, it
 // includes the whole output (for /ops); a closed operation shows there too.
 func (o *opsState) view(csrf, back string, lines bool) opsView {
+	return o.viewByID("", csrf, back, lines)
+}
+
+// viewByID returns operation id from the 20-op history ring, or the latest
+// operation when id is empty.
+func (o *opsState) viewByID(id, csrf, back string, lines bool) opsView {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	run := o.cur
+	var run *opRun
+	if id == "" {
+		run = o.cur
+	} else {
+		for _, r := range o.history {
+			if r.ID == id {
+				run = r
+				break
+			}
+		}
+		if run == nil {
+			return opsView{NotFound: true, CSRF: csrf, Back: back}
+		}
+	}
 	if run == nil || (run.closed && !lines) {
 		return opsView{CSRF: csrf, Back: back}
 	}
@@ -544,6 +587,13 @@ func (o *opsState) view(csrf, back string, lines bool) opsView {
 		v.Dropped = run.Dropped
 	}
 	return v
+}
+
+func agoRecent(d time.Duration) string {
+	if d < time.Second {
+		return "just now"
+	}
+	return ago(d)
 }
 
 func ago(d time.Duration) string {
@@ -658,6 +708,123 @@ func opStoppedLabel(r *opRun) string {
 	return "Operation stopped"
 }
 
+// opOutcomeTitle formats an operation's concise title for Recent and Toasts.
+// Caller holds o.mu.
+func opOutcomeTitle(r *opRun) string {
+	if r.Ended.IsZero() || r.OK {
+		if r.Title != "" {
+			return r.Title
+		}
+		return "Operation"
+	}
+	if r.Result.Failed && r.Title != "" {
+		return r.Title
+	}
+	base := opStoppedLabel(r)
+	if step := r.failedStep(); step != "" {
+		return fmt.Sprintf("%s at “%s”", base, step)
+	}
+	return base
+}
+
+// recentItem is one row in the Recent tab of the Changes panel (UX21b).
+type recentItem struct {
+	ID    string
+	State string // "ok", "fail", "run"
+	Icon  string // "done", "fail", "run" (ops-step-icon)
+	Word  string // screen-reader status word
+	Title string
+	At    string // RFC 3339, for data-since
+	Ago   string // "just now", "2 min ago", ...
+	Sub   string // "took 18 s", "running", or ""
+}
+
+// recent returns the last maxOpHistory operations, newest first, including
+// wizard operations.
+func (o *opsState) recent() []recentItem {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := o.now()
+	out := make([]recentItem, 0, len(o.history))
+	for _, r := range o.history {
+		item := recentItem{ID: r.ID, Title: opOutcomeTitle(r)}
+		switch {
+		case r.Ended.IsZero():
+			item.State, item.Icon, item.Word = "run", stepRun, "running"
+			item.At = r.Started.UTC().Format(time.RFC3339)
+			item.Ago = agoRecent(now.Sub(r.Started))
+			item.Sub = "running"
+		case r.OK:
+			item.State, item.Icon, item.Word = "ok", stepDone, "done"
+			item.At = r.Ended.UTC().Format(time.RFC3339)
+			item.Ago = agoRecent(now.Sub(r.Ended))
+			if d := r.Ended.Sub(r.Started); d >= time.Second {
+				item.Sub = "took " + span(d)
+			}
+		default:
+			item.State, item.Icon, item.Word = "fail", stepFail, "failed"
+			item.At = r.Ended.UTC().Format(time.RFC3339)
+			item.Ago = agoRecent(now.Sub(r.Ended))
+			if d := r.Ended.Sub(r.Started); d >= time.Second {
+				item.Sub = "took " + span(d)
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// toastView is the bottom-right outcome toast (#ops-toast, UX21b).
+type toastView struct {
+	Kind    string // "", "ok", "fail"
+	ID      string
+	Title   string
+	Summary string
+	CSRF    string
+	Back    string
+}
+
+// toast computes the bottom-right toast for the latest finished operation.
+// Hidden while the wizard runs, for wizard operations, while running, when
+// dismissed, or (for success) once toastTTL has passed since it ended.
+func (o *opsState) toast(csrf, back string) toastView {
+	if !o.s.setupDone() {
+		return toastView{}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	run := o.cur
+	if run == nil || run.Ended.IsZero() || run.Wizard || run.closed {
+		return toastView{}
+	}
+	kind := "fail"
+	if run.OK {
+		at := run.toastAt
+		if at.IsZero() {
+			at = run.Ended
+		}
+		if o.now().Sub(at) > toastTTL {
+			return toastView{}
+		}
+		kind = "ok"
+	}
+	summary := strings.TrimSpace(run.Result.Text)
+	if rb := strings.TrimSpace(run.Result.Rollback); rb != "" {
+		if summary != "" {
+			summary += " "
+		}
+		summary += rb
+	}
+	return toastView{
+		Kind:    kind,
+		ID:      run.ID,
+		Title:   opOutcomeTitle(run),
+		Summary: summary,
+		CSRF:    csrf,
+		Back:    back,
+	}
+}
+
 // copyData is the "files to copy to the VPS" view (no SSH, stale edge files).
 type copyData struct {
 	Files    []string
@@ -667,6 +834,7 @@ type copyData struct {
 // panelView is the slide-over Changes panel and standalone /changes page.
 type panelView struct {
 	Mode       string // "", "run", "fail", "pending", "copy", "err", "empty"
+	Tab        string // "changes" (default) or "recent"
 	Title      string
 	Standalone bool
 	CSRF       string
@@ -677,15 +845,20 @@ type panelView struct {
 	Pending    *reviewData
 	Copy       *copyData
 	RetryHash  string // non-empty in fail mode when a rolled-back Apply can be retried
+	Recent     []recentItem
 }
 
 // panel builds the Changes panel data for the drawer (standalone=false) or
 // /changes (standalone=true).
-func (o *opsState) panel(csrf, back string, moved, standalone bool) panelView {
+func (o *opsState) panel(csrf, back string, moved, standalone bool, tab string) panelView {
 	if !o.s.setupDone() && !standalone {
 		return panelView{}
 	}
-	v := panelView{Standalone: standalone, CSRF: csrf, Back: back, Moved: moved, Title: "Changes"}
+	activeTab := "changes"
+	if tab == "recent" {
+		activeTab = "recent"
+	}
+	v := panelView{Tab: activeTab, Standalone: standalone, CSRF: csrf, Back: back, Moved: moved, Title: "Changes", Recent: o.recent()}
 	op := o.view(csrf, back, false)
 	if op.Show && op.Running {
 		v.Mode, v.Title, v.Op = "run", op.Title, &op
@@ -733,11 +906,12 @@ func (o *opsState) panel(csrf, back string, moved, standalone bool) panelView {
 	return v
 }
 
-// opsBar is what the layout shows on every signed-in page: the top-bar control
-// and the slide-over Changes panel.
+// opsBar is what the layout shows on every signed-in page: the top-bar control,
+// the slide-over Changes panel, and the bottom-right outcome toast.
 type opsBar struct {
 	Control  controlView
 	Panel    panelView
+	Toast    toastView
 	Refresh  int  // seconds; non-zero while an operation runs, for <noscript>
 	NoDrawer bool // true on /changes, which renders the panel directly as its body
 }
@@ -746,10 +920,11 @@ type opsBar struct {
 func (o *opsState) bar(csrf, back string, noDrawer bool) *opsBar {
 	b := &opsBar{
 		Control:  o.control(),
+		Toast:    o.toast(csrf, back),
 		NoDrawer: noDrawer,
 	}
 	if !noDrawer {
-		b.Panel = o.panel(csrf, back, false, false)
+		b.Panel = o.panel(csrf, back, false, false, "")
 	}
 	if o.running() {
 		b.Refresh = opRefreshSeconds
@@ -774,10 +949,11 @@ func (s *server) decorate(r *http.Request, p *page) {
 // ---------------------------------------------------------------------------
 // Live regions
 
-// The ids of the operations regions. Every view carries the first two (withOps).
+// The ids of the operations regions. Every view carries the first three (withOps).
 const (
 	regionControl = "ops-control"
 	regionPanel   = "ops-panel"
+	regionToast   = "ops-toast"
 	regionLog     = "ops-log"
 	regionChanges = "changes-body"
 
@@ -798,36 +974,47 @@ func controlRegion() view.Region[*server] {
 func panelRegion() view.Region[*server] {
 	return view.Region[*server]{ID: regionPanel, On: opsLiveTopics,
 		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-			return s.partial("ops-panel", s.ops.panel(in.CSRF, "", false, false))
+			return s.partial("ops-panel", s.ops.panel(in.CSRF, "", false, false, ""))
+		}}
+}
+
+func toastRegion() view.Region[*server] {
+	return view.Region[*server]{ID: regionToast, On: view.TopicProgress,
+		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+			return s.partial("ops-toast", s.ops.toast(in.CSRF, ""))
 		}}
 }
 
 func opsBarView() view.View[*server] {
-	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion()}}
+	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion()}}
 }
 
 func opsPageView() view.View[*server] {
-	return view.View[*server]{Name: opsPageViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(),
+	return view.View[*server]{Name: opsPageViewName, Params: []string{"id"}, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion(),
 		{ID: regionLog, On: view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-				return s.partial("ops-log", s.ops.view(in.CSRF, "/ops", true))
+				return s.partial("ops-log", s.ops.viewByID(in.Params["id"], in.CSRF, "/ops", true))
 			}}}}
 }
 
 func changesPageView() view.View[*server] {
-	return view.View[*server]{Name: changesViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(),
+	return view.View[*server]{Name: changesViewName, Params: []string{"tab"}, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion(),
 		{ID: regionChanges, On: opsLiveTopics,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-				return s.partial("ops-panel", s.ops.panel(in.CSRF, "/changes", false, true))
+				tab := ""
+				if in.Params["tab"] == "recent" {
+					tab = "recent"
+				}
+				return s.partial("ops-panel", s.ops.panel(in.CSRF, "/changes", false, true, tab))
 			}}}}
 }
 
-// withOps returns v with the control and panel regions added when it lacks
-// them: they are in the layout of every page, so every page's stream
+// withOps returns v with the control, panel and toast regions added when it
+// lacks them: they are in the layout of every page, so every page's stream
 // carries them. /live applies it to whichever view it serves.
 func withOps(v view.View[*server]) view.View[*server] {
 	regions := append([]view.Region[*server](nil), v.Regions...)
-	for _, r := range []view.Region[*server]{controlRegion(), panelRegion()} {
+	for _, r := range []view.Region[*server]{controlRegion(), panelRegion(), toastRegion()} {
 		if _, ok := v.Region(r.ID); !ok {
 			regions = append(regions, r)
 		}
@@ -852,11 +1039,17 @@ func (s *server) partial(name string, data any) (template.HTML, error) {
 // ---------------------------------------------------------------------------
 // Pages
 
-// opsPage is /ops: the operation's whole output, the no-JS progress page.
+// opsPage is /ops: the latest operation's whole output (or ?id=<id> from the
+// 20-op history ring), and the no-JS progress page.
 func (s *server) opsPage(w http.ResponseWriter, r *http.Request) {
 	sess := mustSession(r)
-	s.render(w, r, http.StatusOK, "ops", page{Title: "Progress", Live: s.liveOn(opsPageViewName, nil),
-		Data: s.ops.view(sess.csrf, "/ops", true)})
+	id := r.URL.Query().Get("id")
+	var params map[string]string
+	if id != "" {
+		params = map[string]string{"id": id}
+	}
+	s.render(w, r, http.StatusOK, "ops", page{Title: "Progress", Live: s.liveOn(opsPageViewName, params),
+		Data: s.ops.viewByID(id, sess.csrf, "/ops", true)})
 }
 
 // opsClose hides a finished operation from the strip and goes back to the

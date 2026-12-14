@@ -212,7 +212,7 @@ func TestLiveNeedsASessionAndStartsWithEveryRegion(t *testing.T) {
 		st.resp.Header.Get("Cache-Control") != "no-store" || st.resp.Header.Get("Content-Security-Policy") != csp {
 		t.Fatalf("%d %v", st.resp.StatusCode, st.resp.Header)
 	}
-	got := st.initial(t, 4)
+	got := st.initial(t, 5)
 	if got["a"] != "a=0 host=&lt;b&gt;" || got["b"] != "b" {
 		t.Errorf("regions %q", got)
 	}
@@ -221,6 +221,9 @@ func TestLiveNeedsASessionAndStartsWithEveryRegion(t *testing.T) {
 	}
 	if _, ok := got[regionPanel]; !ok {
 		t.Errorf("no panel in %q", got)
+	}
+	if _, ok := got[regionToast]; !ok {
+		t.Errorf("no toast in %q", got)
 	}
 
 	// A wrapper that hides SetWriteDeadline (here the recorder) is refused.
@@ -269,7 +272,7 @@ func TestLiveEndsWithTheSession(t *testing.T) {
 	sb := openStream(t, ts, "/live?view=l1-test", b)
 	sc := openStream(t, ts, "/live?view=l1-test", c)
 	for _, st := range []*sseStream{sa, sb, sc} {
-		st.initial(t, 4)
+		st.initial(t, 5)
 	}
 
 	wantRedirect(t, h.request("POST", "/logout", c, url.Values{csrfField: {h.csrf(c)}}), "/login")
@@ -302,7 +305,7 @@ func TestLiveEndsAtShutdown(t *testing.T) {
 	h, _ := newLiveHarness(t)
 	ts := liveServer(t, h, true, time.Second)
 	st := openStream(t, ts, "/live?view=l1-test", h.claim())
-	st.initial(t, 4)
+	st.initial(t, 5)
 	h.s.Close()
 	st.wantEnd(t, time.Second, "Close")
 }
@@ -333,7 +336,7 @@ func TestLiveCoalescesPushes(t *testing.T) {
 	h.s.hub.minGap = gap
 	ts := liveServer(t, h, true, time.Second)
 	st := openStream(t, ts, "/live?view=l1-test", h.claim())
-	st.initial(t, 4)
+	st.initial(t, 5)
 	start := time.Now()
 
 	for i := 1; i <= 40; i++ {
@@ -390,7 +393,7 @@ func TestLiveOutlivesWriteTimeout(t *testing.T) {
 			if want := map[bool]int{false: 1, true: 2}[h2]; st.resp.ProtoMajor != want {
 				t.Fatalf("HTTP/%d, want %d", st.resp.ProtoMajor, want)
 			}
-			st.initial(t, 4)
+			st.initial(t, 5)
 			beats := 0
 			hold := time.After(3 * time.Second)
 		wait:
@@ -429,7 +432,7 @@ func TestLiveReturnsWhenTheClientCancels(t *testing.T) {
 	h.s.hub.heartbeat = time.Hour
 	ts := liveServer(t, h, true, time.Second)
 	st := openStream(t, ts, "/live?view=l1-test", h.claim())
-	st.initial(t, 4)
+	st.initial(t, 5)
 	waitStreams(t, h.s, 1)
 	st.cancel()
 	waitStreams(t, h.s, 0)
@@ -560,21 +563,21 @@ func TestLiveParamsAreTheViewsOwn(t *testing.T) {
 		}
 	}
 	dash := []string{"dash-status", "map", "dash-body"}
-	base := regions("/live?view="+dashViewName+"&range=7d", 6)
-	same("undeclared param", base, regions("/live?view="+dashViewName+"&range=7d&evil=1", 6), dash...)
+	base := regions("/live?view="+dashViewName+"&range=7d", 7)
+	same("undeclared param", base, regions("/live?view="+dashViewName+"&range=7d&evil=1", 7), dash...)
 	if !strings.Contains(base["dash-body"], "7 days") {
 		t.Errorf("range=7d not applied: %q", base["dash-body"])
 	}
-	def := regions("/live?view="+dashViewName, 6)
-	bogus := regions("/live?view="+dashViewName+"&range=bogus", 6)
+	def := regions("/live?view="+dashViewName, 7)
+	bogus := regions("/live?view="+dashViewName+"&range=bogus", 7)
 	same("bad range", def, bogus, dash...)
 	if !strings.Contains(bogus["dash-body"], "24 hours") {
 		t.Errorf("bad range isn't the default: %q", bogus["dash-body"])
 	}
 
-	good := regions("/live?view="+hostViewName+"&name=docs.example.com", 4)
-	same("host extra", good, regions("/live?view="+hostViewName+"&name=docs.example.com&evil=1", 4), "host-status", "host-body")
-	bad := regions("/live?view="+hostViewName+"&name=%3Cscript%3E.invalid", 4)
+	good := regions("/live?view="+hostViewName+"&name=docs.example.com", 5)
+	same("host extra", good, regions("/live?view="+hostViewName+"&name=docs.example.com&evil=1", 5), "host-status", "host-body")
+	bad := regions("/live?view="+hostViewName+"&name=%3Cscript%3E.invalid", 5)
 	if bad["host-status"] == good["host-status"] || strings.Contains(bad["host-status"]+bad["host-body"], "<script>") {
 		t.Errorf("unpublished name: %q", bad["host-status"])
 	}
@@ -590,7 +593,7 @@ func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
 		h.s.hub.heartbeat = time.Hour
 		ts := liveServer(t, h, true, time.Second)
 		st := openStream(t, ts, "/live?view=l1-test", h.claim())
-		st.initial(t, 4)
+		st.initial(t, 5)
 
 		if _, err := h.s.code.reset(); err != nil {
 			t.Fatal(err)
@@ -617,7 +620,7 @@ func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
 		h.s.hub.heartbeat = 50 * time.Millisecond
 		ts := liveServer(t, h, true, time.Second)
 		st := openStream(t, ts, "/live?view=l1-test", h.claim())
-		st.initial(t, 4)
+		st.initial(t, 5)
 
 		if _, err := h.s.code.reset(); err != nil {
 			t.Fatal(err)
@@ -749,14 +752,14 @@ func TestLiveSecretGuard(t *testing.T) {
 		t.Error("holdsSecret missed password hash pattern with empty secrets")
 	}
 
-	// End-to-end over /live: only safe-form + ops strip/tray (3 regions) arrive;
+	// End-to-end over /live: only safe-form + ops control/panel/toast (4 regions) arrive;
 	// every leaking region is dropped.
 	ts := liveServer(t, h, true, time.Second)
 	st := openStream(t, ts, "/live?view=sr8-guard", token)
 	if st.resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", st.resp.StatusCode)
 	}
-	got := st.initial(t, 3)
+	got := st.initial(t, 4)
 	if !strings.Contains(got["safe-form"], csrf) {
 		t.Errorf("safe-form missing CSRF token: %q", got["safe-form"])
 	}

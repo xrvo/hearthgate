@@ -105,6 +105,7 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	h := newHarness(t)
 	h.s.views.Register(opsBarView())
 	h.s.views.Register(opsPageView())
+	h.s.views.Register(changesPageView())
 	o := &opsHarness{harness: h, dir: h.s.dir, pending: &fakePending{doc: opsTestConfig}}
 
 	setUpS3(t, h.s, opsTestConfig)
@@ -473,8 +474,8 @@ func TestEveryLiveViewCarriesControlAndPanel(t *testing.T) {
 	for _, r := range got.Regions {
 		ids = append(ids, r.ID)
 	}
-	wantStrings(t, "w2-test regions", ids, []string{"r", regionControl, regionPanel})
-	if v := withOps(opsPageView()); len(v.Regions) != 3 {
+	wantStrings(t, "w2-test regions", ids, []string{"r", regionControl, regionPanel, regionToast})
+	if v := withOps(opsPageView()); len(v.Regions) != 4 {
 		t.Errorf("withOps added to a view that has them: %d regions", len(v.Regions))
 	}
 
@@ -921,5 +922,332 @@ func TestOpsCloseRefererFallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wantRedirect(t, post(tc.back, tc.referers...), tc.want)
 		})
+	}
+}
+
+// UX21b: opsState keeps the last 20 operations newest-first with bounded output,
+// serves /ops?id=<id> (and a clean not-found message for evicted/unknown IDs),
+// and includes wizard operations in Recent.
+func TestOpHistoryRingAndLookupByID(t *testing.T) {
+	o := newOpsHarness(t)
+	base := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	clock := base
+	var clockMu sync.Mutex
+	o.s.ops.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		clock = clock.Add(d)
+		clockMu.Unlock()
+	}
+
+	// Empty state before any operation has run.
+	emptyBody := o.get("/changes?tab=recent", o.token).Body.String()
+	for _, want := range []string{
+		`No operations have run since Hearthgate started.`,
+		`The last 20 operations are kept, with their output, until Hearthgate restarts.`,
+	} {
+		if !strings.Contains(emptyBody, want) {
+			t.Errorf("empty Recent lacks %q:\n%s", want, emptyBody)
+		}
+	}
+
+	var ids []string
+	for i := 1; i <= maxOpHistory+2; i++ {
+		n := i
+		id, err := o.s.ops.start(opSpec{
+			Kind:  "edge-restart",
+			Title: fmt.Sprintf("Restarting #%d", n),
+			Done:  fmt.Sprintf("Restarted #%d", n),
+			Steps: []opStep{{Key: "edge-restart", Title: "Restart the edge stack"}},
+			Run: func(ctx context.Context, p project.Progress) (opResult, error) {
+				p(project.Event{Kind: project.EventStep, Step: "edge-restart"})
+				p(project.Event{Kind: project.EventLog, Step: "edge-restart", Text: fmt.Sprintf("log-for-op-%d", n)})
+				advance(18 * time.Second)
+				if n == 5 {
+					return opResult{}, errors.New("edge refused restart")
+				}
+				return opResult{Text: fmt.Sprintf("done-%d", n)}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("op %d: %v", n, err)
+		}
+		o.s.ops.wg.Wait()
+		ids = append(ids, id)
+		advance(time.Minute)
+	}
+
+	rec := o.s.ops.recent()
+	if len(rec) != maxOpHistory {
+		t.Fatalf("recent len = %d, want %d", len(rec), maxOpHistory)
+	}
+	// Newest first: op #22 at index 0, op #3 at index 19; #1 and #2 evicted.
+	if rec[0].ID != ids[len(ids)-1] || rec[0].Title != "Restarted #22" || rec[0].State != "ok" || rec[0].Sub != "took 18 s" {
+		t.Errorf("newest recent item = %+v", rec[0])
+	}
+	if rec[len(rec)-1].ID != ids[2] || rec[len(rec)-1].Title != "Restarted #3" {
+		t.Errorf("oldest kept recent item = %+v", rec[len(rec)-1])
+	}
+	// Op #5 failed at "Restart the edge stack".
+	op5Idx := len(ids) - 5
+	if rec[op5Idx].ID != ids[4] || rec[op5Idx].State != "fail" || rec[op5Idx].Title != "Edge restart stopped at “Restart the edge stack”" {
+		t.Errorf("failed op #5 in recent = %+v", rec[op5Idx])
+	}
+
+	// GET /ops (no ?id=) shows the latest operation (#22).
+	latestBody := o.get("/ops", o.token).Body.String()
+	for _, want := range []string{`Restarted #22`, `log-for-op-22`, `href="/changes?tab=recent">Back to Changes</a>`} {
+		if !strings.Contains(latestBody, want) {
+			t.Errorf("GET /ops lacks %q:\n%s", want, latestBody)
+		}
+	}
+
+	// GET /ops?id=<id of #5> shows op #5's output, even though 17 newer ops ran.
+	op5Body := o.get("/ops?id="+ids[4], o.token).Body.String()
+	for _, want := range []string{
+		`Restarting #5: stopped`,
+		`Edge refused restart.`,
+		`log-for-op-5`,
+		`data-live-query="id=` + ids[4] + `"`,
+		`href="/changes?tab=recent">Back to Changes</a>`,
+	} {
+		if !strings.Contains(op5Body, want) {
+			t.Errorf("GET /ops?id=#5 lacks %q:\n%s", want, op5Body)
+		}
+	}
+
+	// Evicted op (#1) and unknown ID show a clean not-found message without echoing input.
+	for _, bad := range []string{ids[0], "no-such-id-<script>"} {
+		body := o.get("/ops?id="+url.QueryEscape(bad), o.token).Body.String()
+		if !strings.Contains(body, "That operation isn’t in memory") {
+			t.Errorf("GET /ops?id=%q lacks not-found message:\n%s", bad, body)
+		}
+		if strings.Contains(body, "<script>") {
+			t.Errorf("GET /ops?id=%q reflected unescaped input", bad)
+		}
+	}
+}
+
+// UX21b: the Changes panel (drawer and standalone /changes) renders the
+// Changes/Recent tab header and Recent list, working without JS via ?tab=recent.
+func TestChangesPanelRecentTab(t *testing.T) {
+	o := newOpsHarness(t)
+	o.useSend()
+	o.sendErr = errors.New("nginx: unknown directive")
+	o.pending.set(opsTestConfig + opsTestAgent)
+	o.apply()
+	failID := o.run().ID
+
+	// Default /changes selects the Changes tab and hides the Recent panel.
+	chBody := o.get("/changes", o.token).Body.String()
+	for _, want := range []string{
+		`role="tablist"`,
+		`<a role="tab" href="/changes" data-ptab="changes" aria-selected="true">Changes</a>`,
+		`<a role="tab" href="/changes?tab=recent" data-ptab="recent" aria-selected="false">Recent</a>`,
+		`<div class="pbody" role="tabpanel" data-ppanel="changes">`,
+		`<div class="pbody" role="tabpanel" data-ppanel="recent" hidden>`,
+	} {
+		if !strings.Contains(chBody, want) {
+			t.Errorf("GET /changes lacks %q:\n%s", want, chBody)
+		}
+	}
+
+	// /changes?tab=recent selects the Recent tab and shows the failed Apply row.
+	recBody := o.get("/changes?tab=recent", o.token).Body.String()
+	for _, want := range []string{
+		`data-live-query="tab=recent"`,
+		`<a role="tab" href="/changes" data-ptab="changes" aria-selected="false">Changes</a>`,
+		`<a role="tab" href="/changes?tab=recent" data-ptab="recent" aria-selected="true">Recent</a>`,
+		`<div class="pbody" role="tabpanel" data-ppanel="changes" hidden>`,
+		`<div class="pbody" role="tabpanel" data-ppanel="recent">`,
+		`<ul class="hist">`,
+		`class="hic fail"`,
+		`<strong>Apply stopped at “Update the edge”</strong>`,
+		`href="/ops?id=` + failID + `">Output</a>`,
+	} {
+		if !strings.Contains(recBody, want) {
+			t.Errorf("GET /changes?tab=recent lacks %q:\n%s", want, recBody)
+		}
+	}
+
+	// The slide-over drawer on another page also carries the tabs and Recent list.
+	pwBody := o.get("/password", o.token).Body.String()
+	for _, want := range []string{`data-ptab="recent"`, `<ul class="hist">`, `href="/ops?id=` + failID + `">Output</a>`} {
+		if !strings.Contains(pwBody, want) {
+			t.Errorf("drawer on /password lacks %q:\n%s", want, pwBody)
+		}
+	}
+	if len(inlineProblems(recBody)) > 0 {
+		t.Errorf("/changes?tab=recent inline problems: %v", inlineProblems(recBody))
+	}
+}
+
+// UX21b: bottom-right toasts show on whichever post-setup page is open:
+// success toasts fade via CSS and expire server-side after toastTTL or dismiss;
+// failed toasts stay sticky until dismissed; wizard ops never toast.
+func TestOpsToasts(t *testing.T) {
+	o := newOpsHarness(t)
+	now := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	o.s.ops.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	// Non-Apply success op shows toast-ok within toastTTL on any post-setup page.
+	okID, err := o.s.ops.start(opSpec{
+		Kind:  "edge-restart",
+		Title: "Restarting the edge",
+		Done:  "The edge restarted",
+		Steps: []opStep{{Key: "edge-restart", Title: "Restart the edge stack"}},
+		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
+			p(project.Event{Kind: project.EventStep, Step: "edge-restart"})
+			return opResult{Text: "Both edge containers are running."}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.s.ops.wg.Wait()
+
+	for _, path := range []string{"/", "/password", "/changes"} {
+		body := o.get(path, o.token).Body.String()
+		for _, want := range []string{
+			`<div id="ops-toast" data-live>`,
+			`class="toast toast-ok" role="status" data-toast-id="` + okID + `"`,
+			`<strong>The edge restarted</strong>`,
+			`Both edge containers are running.`,
+			`href="/ops?id=` + okID + `">Output</a>`,
+			`<span class="tbar" aria-hidden="true"></span>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s success toast lacks %q:\n%s", path, want, body)
+			}
+		}
+		if len(inlineProblems(body)) > 0 {
+			t.Errorf("%s inline problems: %v", path, inlineProblems(body))
+		}
+	}
+
+	// After toastTTL elapses, reloading no longer replays the old success toast.
+	// First verify toastRegion() renders the same fresh toast for SSE streams.
+	if frag, err := toastRegion().Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || !strings.Contains(string(frag), `data-toast-id="`+okID+`"`) {
+		t.Errorf("toastRegion fresh = %q %v", frag, err)
+	}
+	advance(toastTTL + time.Second)
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+		t.Errorf("success toast replayed after TTL:\n%s", body)
+	}
+	if frag, err := toastRegion().Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || string(frag) != "" {
+		t.Errorf("toastRegion after TTL = %q %v, want empty", frag, err)
+	}
+
+	// Dismissing a fresh success toast via /ops/close clears it immediately.
+	okID2, err := o.s.ops.start(opSpec{
+		Kind:  "check",
+		Title: "Running the checks",
+		Done:  "All checks passed",
+		Run:   func(context.Context, project.Progress) (opResult, error) { return opResult{}, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.s.ops.wg.Wait()
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `data-toast-id="`+okID2+`"`) {
+		t.Fatalf("fresh success toast missing:\n%s", body)
+	}
+	wantRedirect(t, o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {okID2}, "back": {"/password"}}), "/password")
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+		t.Errorf("success toast stayed after dismiss:\n%s", body)
+	}
+
+	// Failed Apply produces a sticky toast-fail with rollback text, "See details", and Dismiss.
+	o.useSend()
+	o.sendErr = errors.New("ssh: connection refused")
+	o.pending.set(opsTestConfig + opsTestAgent)
+	o.apply()
+	failID := o.run().ID
+
+	// Still sticky even an hour later, on every open post-setup page.
+	advance(time.Hour)
+	for _, path := range []string{"/", "/password", "/changes"} {
+		body := o.get(path, o.token).Body.String()
+		for _, want := range []string{
+			`class="toast toast-fail" role="alert" data-toast-id="` + failID + `"`,
+			`<strong>Apply stopped at “Update the edge”</strong>`,
+			`Ssh: connection refused. Home kept its previous files, so nothing changed for visitors.`,
+			`<a href="/changes" data-panel-open>See details</a>`,
+			`action="/ops/close"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s failed toast lacks %q:\n%s", path, want, body)
+			}
+		}
+	}
+
+	// Dismissing clears the failed toast.
+	wantRedirect(t, o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {failID}, "back": {"/password"}}), "/password")
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+		t.Errorf("failed toast stayed after dismiss:\n%s", body)
+	}
+}
+
+// UX21b: wizard operations (Wizard: true) never produce a toast (neither during
+// the wizard nor after setup closes), while still being recorded in Recent and
+// viewable via /ops?id=<id>.
+func TestWizardOpsNeverToastButAppearInRecent(t *testing.T) {
+	w := newGeneratedHarness(t)
+	if w.s.setupDone() {
+		t.Fatal("expected wizard to be open")
+	}
+	wizID, err := w.s.ops.start(opSpec{
+		Kind:  "generate",
+		Title: "Setting up Hearthgate",
+		Done:  "Hearthgate is set up",
+		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
+			p(project.Event{Kind: project.EventLog, Text: "wizard-generated-ok"})
+			return opResult{Text: "Files are ready."}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.s.ops.wg.Wait()
+
+	// During the wizard: no #ops-toast container and empty toast().
+	wizBody := w.get("/setup/install", w.token).Body.String()
+	if strings.Contains(wizBody, `id="ops-toast"`) || strings.Contains(wizBody, `class="toast`) {
+		t.Errorf("toast rendered during wizard:\n%s", wizBody)
+	}
+	if tv := w.s.ops.toast("c", "/"); tv.Kind != "" {
+		t.Errorf("toast during wizard = %+v, want empty", tv)
+	}
+
+	// Close the wizard onto the dashboard: still no toast for the wizard op,
+	// and the wizard op IS listed in Recent and viewable via /ops?id=<wizID>.
+	wantRedirect(t, w.post("/setup/finish", url.Values{}), "/")
+	if tv := w.s.ops.toast("c", "/"); tv.Kind != "" {
+		t.Errorf("wizard op leaked into post-setup toast: %+v", tv)
+	}
+	if body := w.get("/password", w.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+		t.Errorf("post-setup page toasted a wizard op:\n%s", body)
+	}
+	recBody := w.get("/changes?tab=recent", w.token).Body.String()
+	if !strings.Contains(recBody, `<strong>Hearthgate is set up</strong>`) || !strings.Contains(recBody, `href="/ops?id=`+wizID+`">Output</a>`) {
+		t.Errorf("Recent tab missing wizard op:\n%s", recBody)
+	}
+	opsBody := w.get("/ops?id="+wizID, w.token).Body.String()
+	if !strings.Contains(opsBody, "wizard-generated-ok") {
+		t.Errorf("/ops?id=<wizard> missing output:\n%s", opsBody)
 	}
 }

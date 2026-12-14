@@ -835,3 +835,45 @@ details.more > summary { font-size: 13px; }
 .psteps .wait, .psteps .skip { color: var(--muted); }
 .cpage .pbody { padding: 12px 0 0; overflow: visible; }
 #ops-log .op { margin-bottom: 14px; }
+
+/* ---- UX21b ---- */
+.phead { border-bottom: 0; }
+.cpage .ptabs { padding: 0; margin-top: 8px; }
+.pbody[hidden] { display: none; }
+.hist { list-style: none; margin: 0; padding: 0; }
+.hist li { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.hist li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.hic { flex: none; display: inline-flex; }
+.hic .si { width: 16px; height: 16px; }
+.hic.ok { color: var(--good); }
+.hic.fail { color: var(--bad); }
+.hic.run { color: var(--info); }
+#ops-toast:empty { display: none; }
+.toast { position: fixed; right: 20px; bottom: 20px; z-index: 35; width: min(380px, calc(100vw - 40px)); display: flex; gap: 12px; align-items: flex-start; padding: 14px 14px 16px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line2); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14); overflow: hidden; }
+.toast p { margin: 2px 0 0; }
+.toast > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast > form { margin: 0; flex: none; }
+.tic { flex: none; display: inline-flex; }
+.tic .si { width: 20px; height: 20px; }
+.toast-ok { z-index: 45; border-left: 4px solid var(--good); animation: hgtoast 6.4s ease forwards; }
+.toast-ok .tic { color: var(--good); }
+.toast-fail { border-left: 4px solid var(--bad); }
+.toast-fail .tic { color: var(--bad); }
+.tbar { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--good); opacity: 0.5; transform-origin: left; animation: hgtbar 6s linear forwards; }
+.toast-ok:hover, .toast-ok:focus-within, .toast-ok:hover .tbar, .toast-ok:focus-within .tbar { animation-play-state: paused; }
+@keyframes hgtoast {
+  0%, 92% { opacity: 1; visibility: visible; pointer-events: auto; }
+  100% { opacity: 0; visibility: hidden; pointer-events: none; }
+}
+@keyframes hgtbar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+@keyframes hgtoast-step {
+  0% { opacity: 1; visibility: visible; pointer-events: auto; }
+  100% { opacity: 0; visibility: hidden; pointer-events: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-ok { animation: hgtoast-step 6s step-end forwards; }
+  .tbar { animation: none; }
+}
