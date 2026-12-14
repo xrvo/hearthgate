@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -834,4 +835,50 @@ func (r *eventRecorder) AddEvent(e monitor.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
+}
+
+// SC5: POST /ops/close with an empty back field (e.g. after an SSE swap)
+// falls back to a same-origin Referer path validated through backTo.
+func TestOpsCloseRefererFallback(t *testing.T) {
+	o := newOpsHarness(t)
+	post := func(back string, referers ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		form := url.Values{csrfField: {o.csrf(o.token)}, "id": {"none"}}
+		if back != "" {
+			form.Set("back", back)
+		}
+		r := httptest.NewRequest("POST", "https://"+testHost+"/ops/close", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "https://"+testHost)
+		for _, ref := range referers {
+			r.Header.Add("Referer", ref)
+		}
+		r.AddCookie(&http.Cookie{Name: cookieName, Value: o.token})
+		w := httptest.NewRecorder()
+		o.s.ServeHTTP(w, r)
+		return w
+	}
+
+	cases := []struct {
+		name     string
+		back     string
+		referers []string
+		want     string
+	}{
+		{"same-origin edge", "", []string{"https://" + testHost + "/edge"}, "/edge"},
+		{"same-origin default 443 and query", "", []string{"https://" + testHost + ":443/edge?setup=1"}, "/edge"},
+		{"explicit back wins over referer", "/password", []string{"https://" + testHost + "/edge"}, "/password"},
+		{"cross-origin referer", "", []string{"https://evil.example/edge"}, "/"},
+		{"http referer rejected", "", []string{"http://" + testHost + "/edge"}, "/"},
+		{"unknown path referer", "", []string{"https://" + testHost + "/nope"}, "/"},
+		{"static path referer", "", []string{"https://" + testHost + "/static/app.js"}, "/"},
+		{"duplicate referer", "", []string{"https://" + testHost + "/edge", "https://" + testHost + "/edge"}, "/"},
+		{"malformed referer", "", []string{"://bad"}, "/"},
+		{"no referer", "", nil, "/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantRedirect(t, post(tc.back, tc.referers...), tc.want)
+		})
+	}
 }

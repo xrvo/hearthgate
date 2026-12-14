@@ -75,7 +75,7 @@ after edgeText has cleaned and cut it. */}}
 <p class="small muted">Pick a container to keep its latest log lines up to date here. Nothing runs on the VPS while you aren’t following.</p>
 {{- end}}
 {{- with .Lines}}
-<pre class="term follow">{{range .}}{{.}}
+<pre class="term follow" data-scroll-end>{{range .}}{{.}}
 {{end}}</pre>
 <p class="hint">Output from the VPS is shown as plain text: colours stripped, long lines cut, never turned into links or actions.</p>
 {{- end}}{{end}}

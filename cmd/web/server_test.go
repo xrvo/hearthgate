@@ -495,9 +495,9 @@ func TestNavigation(t *testing.T) {
 			t.Errorf("navigation:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	// UX3: before setup, only the wizard and the pages that answer before it.
+	// UX3/SC5: before setup, only the wizard and the pages that answer before it.
 	nav(h.get("/password", token).Body.String(),
-		"/setup Set up", "/settings/backup Backup", "/settings/support Support bundle", "/password Password")
+		"/setup Set up", "/settings/backup Backup", "/settings/support Support bundle", `/password Password aria-current="page"`)
 	markSetUp(t, h.s)
 	body := h.get("/password", token).Body.String()
 	nav(body, "/ Dashboard", "/hostnames Hostnames", "/agents Agents", "/edge Edge", "/activity Activity",

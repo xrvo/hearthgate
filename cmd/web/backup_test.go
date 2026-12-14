@@ -612,3 +612,31 @@ func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
 		t.Errorf("edge state survived restore: status=%v logs=%v test=%v", hasStatus, hasLogs, hasTest)
 	}
 }
+
+// SC5: before setup is done, Backup highlights its own setup-nav item and links
+// back to /setup instead of /settings; after setup it uses Settings.
+func TestBackupNavAndBackLink(t *testing.T) {
+	b := newBackupHarness(t)
+	pre := b.get("/settings/backup", b.token)
+	wantStatus(t, pre, http.StatusOK)
+	body := pre.Body.String()
+	wantAll(t, "pre-setup backup", body,
+		`<a href="/settings/backup" aria-current="page">Backup</a>`,
+		`<a href="/setup">Back to Set up</a>`,
+	)
+	if strings.Contains(body, `Back to Settings`) {
+		t.Error("pre-setup backup still links Back to Settings")
+	}
+
+	b.setUp()
+	post := b.get("/settings/backup", b.token)
+	wantStatus(t, post, http.StatusOK)
+	body = post.Body.String()
+	wantAll(t, "post-setup backup", body,
+		`<a href="/settings" aria-current="page">Settings</a>`,
+		`<a href="/settings">Back to Settings</a>`,
+	)
+	if strings.Contains(body, `Back to Set up`) {
+		t.Error("post-setup backup still links Back to Set up")
+	}
+}

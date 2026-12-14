@@ -697,3 +697,22 @@ func TestClaimSplitBrainWithConcurrentResetPassword(t *testing.T) {
 		}
 	}
 }
+
+// SC5: before setup is done, /password highlights its own setup-nav item;
+// after setup it highlights Settings.
+func TestPasswordNavHighlight(t *testing.T) {
+	h := newHarness(t)
+	tok := h.claim()
+	pre := h.get("/password", tok)
+	wantStatus(t, pre, http.StatusOK)
+	if !strings.Contains(pre.Body.String(), `<a href="/password" aria-current="page">Password</a>`) {
+		t.Errorf("pre-setup /password didn't highlight Password nav")
+	}
+
+	markSetUp(t, h.s)
+	post := h.get("/password", tok)
+	wantStatus(t, post, http.StatusOK)
+	if !strings.Contains(post.Body.String(), `<a href="/settings" aria-current="page">Settings</a>`) {
+		t.Errorf("post-setup /password didn't highlight Settings nav")
+	}
+}

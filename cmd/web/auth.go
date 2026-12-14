@@ -589,6 +589,9 @@ func (s *server) renderForm(w http.ResponseWriter, r *http.Request, status int, 
 		p.Title = "Sign in"
 	case "password":
 		p.Title, p.Nav = "Change the password", "settings"
+		if !s.setupDone() {
+			p.Nav = "password"
+		}
 	}
 	s.render(w, r, status, name, p)
 }

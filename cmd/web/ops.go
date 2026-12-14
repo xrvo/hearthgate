@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -662,10 +663,38 @@ func (s *server) opsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // opsClose hides a finished operation from the strip and goes back to the
-// page the form was on, when that is a page of this UI.
+// page the form was on, when that is a page of this UI. When an SSE push
+// replaced the strip with an empty back field, fall back to a same-origin
+// Referer path (validated through backTo).
 func (s *server) opsClose(w http.ResponseWriter, r *http.Request) {
 	s.ops.close(r.PostFormValue("id"))
-	http.Redirect(w, r, s.backTo(r.PostFormValue("back")), http.StatusSeeOther)
+	back := r.PostFormValue("back")
+	if back == "" {
+		back = refererPath(r)
+	}
+	http.Redirect(w, r, s.backTo(back), http.StatusSeeOther)
+}
+
+// refererPath returns the path of a single same-origin HTTPS Referer header,
+// or "".
+func refererPath(r *http.Request) string {
+	refs := r.Header.Values("Referer")
+	if len(refs) != 1 || r.Host == "" || strings.ContainsAny(r.Host, "/?#@ \t\r\n") {
+		return ""
+	}
+	ref, err := url.Parse(refs[0])
+	if err != nil || !strings.EqualFold(ref.Scheme, "https") || ref.Host == "" ||
+		strings.HasSuffix(ref.Host, ":") || ref.User != nil {
+		return ""
+	}
+	h, err := url.Parse("https://" + r.Host)
+	if err != nil || h.Host == "" || strings.HasSuffix(h.Host, ":") || h.User != nil || h.Path != "" {
+		return ""
+	}
+	if !strings.EqualFold(stripDefaultHTTPSPort(ref), stripDefaultHTTPSPort(h)) {
+		return ""
+	}
+	return ref.Path
 }
 
 // backTo returns path when it is exactly one of this UI's GET routes, and
