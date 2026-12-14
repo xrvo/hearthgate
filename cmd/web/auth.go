@@ -459,11 +459,15 @@ func (st *sessionStore) replacePassword(keep view.SessionID, write func() error)
 	if keep != "" {
 		p := st.m[keep]
 		stamp, ok := st.stamp()
-		if p == nil || st.endReason(p, st.now(), stamp, ok) != 0 {
+		var why view.EndReason
+		if p != nil {
+			why = st.endReason(p, st.now(), stamp, ok)
+		}
+		if p == nil || why != 0 {
 			var out []ended
 			if p != nil {
 				delete(st.m, keep)
-				out = append(out, ended{keep, view.EndPasswordChanged})
+				out = append(out, ended{keep, why})
 			}
 			return out, errSessionEnded
 		}
@@ -626,15 +630,33 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 	// The hash is made only once the code is right, so wrong codes cost
 	// the server nothing.
 	var gone []ended
+	var splitReset bool
 	err := s.code.Use(r.PostFormValue("code"), func() error {
 		hash, err := hashPassword(pw)
 		if err != nil {
 			return err
 		}
-		gone, err = s.sessions.replacePassword("", func() error { return s.savePassword(hash) })
+		gone, err = s.sessions.replacePassword("", func() error {
+			if err := s.savePassword(hash); err != nil {
+				return err
+			}
+			// SR4: if reset-password created fileSetupCode while claim ran,
+			// undo the write so no split-brain password file survives beside
+			// it, without letting s.code.Use renew and overwrite that code.
+			if s.claimOpen() {
+				_ = s.state.Remove(filePassword)
+				splitReset = true
+			}
+			return nil
+		})
 		return err
 	})
 	s.endAll(gone)
+	if err == nil && (splitReset || s.claimOpen()) {
+		_ = s.state.Remove(filePassword)
+		http.Redirect(w, r, "/claim", http.StatusSeeOther)
+		return
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, ErrClaimClosed):

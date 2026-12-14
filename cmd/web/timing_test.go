@@ -23,7 +23,7 @@ func TestProductionWaits(t *testing.T) {
 		{"wizWatchWindow", wizWatchWindow, 15 * time.Minute},
 		{"wizTunnelGrace", wizTunnelGrace, 2 * time.Minute},
 		{"wizCertGrace", wizCertGrace, 3 * time.Minute},
-		{"edgePollCadence, asked only", edgePollCadence(monitor.Settings{}), 8 * time.Hour},
+		{"edgePollCadence, asked only", edgePollCadence(monitor.Settings{}), monitor.EdgeAskedCadence},
 		{"edgePollCadence, 5m", edgePollCadence(monitor.Settings{EdgePollInterval: 5 * time.Minute}), 5 * time.Minute},
 	} {
 		if c.got != c.want {

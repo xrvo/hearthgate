@@ -369,17 +369,28 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if backupOut != "" {
 		p.Out = backupOut
 	}
-	// UX14: a restore ends the wizard, so its caddy.json holds no certificate back.
-	if err := p.DropCaddyHold(); err != nil {
-		return nil, fmt.Errorf("%w. Nothing was written", err)
-	}
+	// UX14: a restore ends the wizard, so its caddy.json holds no certificate
+	// back, while leaving any active wizard's caddy-hold intact if Prepare or
+	// ApplyPlan fails.
+	p.WizardOpen = func() bool { return false }
 	plan, err := p.Prepare(ctx, rs.parsed, rs.State)
 	if err != nil {
 		return nil, fmt.Errorf("%w. Nothing was written", err)
 	}
+	hadKick := !p.LastCaddyKick().IsZero()
+	if err := removeInDir(p.Dir, project.CaddyKickFile); err != nil {
+		s.log.Printf("restore: %v", err)
+	} else if hadKick {
+		if plan2, err := p.Prepare(ctx, rs.parsed, rs.State); err == nil {
+			plan = plan2
+		}
+	}
 	changes, err := p.ApplyPlan(plan, nil, true, nil)
 	if err != nil {
 		return nil, fmt.Errorf("the home files couldn't be written: %w", err)
+	}
+	if err := p.DropCaddyHold(); err != nil {
+		s.log.Printf("restore: %v", err)
 	}
 	if err := s.saveEdgeApplied(plan.Files); err != nil { // CB8/SR2: fail rather than leave stale edge-applied.json
 		return nil, fmt.Errorf("the home files were written, but the edge files couldn't be kept: %w", err)
@@ -431,14 +442,19 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	staleCountMu.Lock()
 	delete(staleCountCache, s.dir)
 	staleCountMu.Unlock()
-	if err := removeIfExists(s.state, fileEdgeOnEdge); err != nil {
+	if err := s.resetEdgeMarks(); err != nil {
 		s.log.Printf("restore: %v", err)
 	}
 	if err := removeIfExists(s.state, fileWizardRun); err != nil {
 		s.log.Printf("restore: %v", err)
 	}
+	kickStates.Delete(s)
+	wizards.Delete(s)
 	resolveCaches.Delete(s.ops)
-	s.edge().setTest(nil)
+	s.edge().reset()
+	if v, ok := followStates.Load(s); ok {
+		v.(*followState).reset()
+	}
 	s.startWatching() // UX3: setup is done
 	return changes, nil
 }
@@ -448,6 +464,15 @@ func removeIfExists(root *os.Root, name string) error {
 		return err
 	}
 	return nil
+}
+
+func removeInDir(dir, name string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return removeIfExists(root, name)
 }
 
 // canRestore checks, before ApplyPlan writes anything, that hearthgate.yml

@@ -508,3 +508,58 @@ func TestEdgeSSHResultFollowsTheTest(t *testing.T) {
 		t.Errorf("edge-ssh with SSH on: %q %v", h, err)
 	}
 }
+
+// SC4: monHome's Agents tile and monVPS gate status on monitor.Stale so a
+// stalled sampler never looks green, and monVPS uses monitor.Settings.Cadence
+// (EdgeAskedCadence = 15m when EdgePollInterval == 0).
+func TestEdgeMonitoringAgentsAndVPSStaleness(t *testing.T) {
+	skipTestTiming(t)
+	e, st := newMonHarness(t, true)
+	// Add an agent to hearthgate.yml so the Agents tile is populated.
+	sshDoc := strings.Replace(edgeTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: ubuntu\n", 1)
+	writeTestFile(t, e.dir+"/"+project.SettingsFile,
+		sshDoc+"agents:\n  beszel:\n    target: beszel-agent:45876\n    port: 45876\n")
+	now := e.s.now()
+	st.AddGateway(monitor.GatewaySample{
+		At:       now,
+		AgentsAt: now,
+		Status:   monitor.TunnelUp,
+		Agents:   []monitor.AgentPort{{PathProbe: monitor.PathProbe{Port: 45876, At: now}, Status: monitor.AgentUp}},
+	})
+	st.AddEdge(monitor.EdgeSample{
+		At:        now,
+		Installed: true,
+		Containers: []monitor.EdgeContainer{
+			{Service: "nginx", Running: true, Started: now.Add(-time.Hour), Image: "nginx:9.98-alpine"},
+			{Service: "wireguard", Running: true, Started: now.Add(-time.Hour), Image: "linuxserver/wireguard:1.0.0"},
+		},
+		MemTotal: 2_000_000_000, MemAvailable: 1_000_000_000,
+	})
+
+	// Fresh: Agents tile says 1 of 1 answering (d-ok) and VPS containers are Running (d-ok).
+	wantAll(t, "fresh agents", e.region("edge-home"), `<span class="dot d-ok"></span><span class="mval">1 of 1 answering</span>`)
+	wantAll(t, "fresh vps", e.region("edge-vps"), `<span class="dot d-ok"></span>`, `<strong>Running</strong>`)
+
+	// EdgePollInterval == 0 ("only when asked") uses EdgeAskedCadence (15m => 2700s stale-after).
+	s := monitor.DefaultSettings()
+	s.EdgePollInterval = 0
+	if err := e.s.control.SetSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "asked cadence", e.region("edge-vps"), `data-stale-after="2700"`)
+
+	// Advance past both AgentProbeInterval (90s) and EdgeAskedCadence (45m):
+	// neither Agents nor VPS containers may look green.
+	e.advance(time.Hour)
+	staleHome := e.region("edge-home")
+	if strings.Contains(staleHome, "1 of 1 answering") {
+		t.Errorf("stale Agents tile still claims answering:\n%s", staleHome)
+	}
+	wantAll(t, "stale agents", staleHome, `<span class="dot d-off"></span><span class="mval">Last probe is old</span>`)
+
+	staleVPS := e.region("edge-vps")
+	if strings.Contains(staleVPS, "d-ok") || strings.Contains(staleVPS, ">Running<") {
+		t.Errorf("stale VPS containers still look green/running:\n%s", staleVPS)
+	}
+	wantAll(t, "stale vps", staleVPS, `<span class="dot d-off"></span>`, `<strong>Last poll is old</strong>`, `class="age stale"`)
+}

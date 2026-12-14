@@ -69,16 +69,22 @@ type sniffConn struct {
 
 func (c *sniffConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.readDL = t
-	c.mu.Unlock()
 	return c.Conn.SetDeadline(t)
 }
 
 func (c *sniffConn) SetReadDeadline(t time.Time) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.readDL = t
-	c.mu.Unlock()
 	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *sniffConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
 }
 
 func (c *sniffConn) Read(p []byte) (int, error) {
@@ -102,13 +108,12 @@ func (c *sniffConn) Read(p []byte) (int, error) {
 
 func (c *sniffConn) sniff() {
 	c.mu.Lock()
-	restore := c.readDL
-	c.mu.Unlock()
 	dl := time.Now().Add(sniffTimeout)
-	if !restore.IsZero() && restore.Before(dl) {
-		dl = restore
+	if !c.readDL.IsZero() && c.readDL.Before(dl) {
+		dl = c.readDL
 	}
 	c.Conn.SetReadDeadline(dl)
+	c.mu.Unlock()
 
 	var b [1]byte
 	if _, err := io.ReadFull(c.Conn, b[:]); err != nil {
@@ -116,24 +121,26 @@ func (c *sniffConn) sniff() {
 		return
 	}
 	if b[0] == tlsHandshakeRec {
-		c.Conn.SetReadDeadline(restore)
+		c.mu.Lock()
+		c.Conn.SetReadDeadline(c.readDL)
+		c.mu.Unlock()
 		c.first = b[:]
 		return
 	}
 	c.err = errPlainHTTP
-	c.answerPlain(b[0], dl)
+	c.answerPlain(b[0])
 }
 
 // answerPlain reads one request head (bounded by redirectMaxHead and the
-// deadline dl) and answers it, or closes without a word if it isn't HTTP.
-func (c *sniffConn) answerPlain(first byte, dl time.Time) {
+// sniff deadline) and answers it, or closes without a word if it isn't HTTP.
+func (c *sniffConn) answerPlain(first byte) {
 	defer c.Conn.Close()
 	br := bufio.NewReaderSize(io.MultiReader(bytes.NewReader([]byte{first}), io.LimitReader(c.Conn, redirectMaxHead-1)), redirectMaxHead)
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
 	}
-	c.Conn.SetWriteDeadline(time.Now().Add(sniffTimeout))
+	c.SetWriteDeadline(time.Now().Add(sniffTimeout))
 	if loc, ok := redirectLocation(req); ok {
 		io.WriteString(c.Conn, "HTTP/1.1 308 Permanent Redirect\r\nLocation: "+loc+
 			"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -146,7 +153,7 @@ func (c *sniffConn) answerPlain(first byte, dl time.Time) {
 	// gets the answer rather than a reset.
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		cw.CloseWrite()
-		c.Conn.SetReadDeadline(time.Now().Add(time.Second))
+		c.SetReadDeadline(time.Now().Add(time.Second))
 		io.Copy(io.Discard, io.LimitReader(c.Conn, 64<<10))
 	}
 }

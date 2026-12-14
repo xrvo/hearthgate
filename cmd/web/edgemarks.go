@@ -33,6 +33,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -76,9 +77,41 @@ func (s *server) runEdgeMarks(ctx context.Context) {
 	}
 }
 
+// edgeMarkControl serialises checks with backup restores so a restore never
+// races with edge-onedge.json persistence and drops any running marker's
+// in-memory baseline before its next check.
+type edgeMarkControl struct {
+	mu  sync.Mutex
+	gen uint64
+}
+
+var edgeMarkControls sync.Map // *server → *edgeMarkControl
+
+func (s *server) edgeMarkControl() *edgeMarkControl {
+	if v, ok := edgeMarkControls.Load(s); ok {
+		return v.(*edgeMarkControl)
+	}
+	v, _ := edgeMarkControls.LoadOrStore(s, &edgeMarkControl{})
+	return v.(*edgeMarkControl)
+}
+
+// resetEdgeMarks removes edge-onedge.json and bumps the server's generation so
+// any running edgeMarker drops its in-memory baseline on its next check.
+func (s *server) resetEdgeMarks() error {
+	c := s.edgeMarkControl()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if s.state == nil {
+		return nil
+	}
+	return removeIfExists(s.state, fileEdgeOnEdge)
+}
+
 // edgeMarker is the memory between checks. One goroutine uses it.
 type edgeMarker struct {
-	s *server
+	s   *server
+	gen uint64
 	// onEdge is each file's content when it was last not waiting: what the
 	// VPS has, as far as we know.
 	onEdge map[string][]byte
@@ -92,9 +125,22 @@ type edgeMarker struct {
 }
 
 func newEdgeMarker(s *server) *edgeMarker {
-	m := &edgeMarker{s: s, onEdge: map[string][]byte{}, seen: map[string]string{}, since: map[string]time.Time{}, logged: map[string]time.Time{}}
+	c := s.edgeMarkControl()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := &edgeMarker{s: s, gen: c.gen, onEdge: map[string][]byte{}, seen: map[string]string{}, since: map[string]time.Time{}, logged: map[string]time.Time{}}
 	m.load()
 	return m
+}
+
+func (m *edgeMarker) reset(gen uint64) {
+	m.gen = gen
+	m.onEdge = map[string][]byte{}
+	m.seen = map[string]string{}
+	m.since = map[string]time.Time{}
+	m.logged = map[string]time.Time{}
+	m.dirty = false
+	m.load()
 }
 
 // The baseline survives a restart. It holds edge file content with the
@@ -169,6 +215,12 @@ func (m *edgeMarker) settings() monitor.Settings {
 
 // check marks the waiting files whose effect home sees now.
 func (m *edgeMarker) check() {
+	c := m.s.edgeMarkControl()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m.gen != c.gen {
+		m.reset(c.gen)
+	}
 	s := m.s
 	bundle, err := s.readEdgeFiles()
 	if err != nil {
@@ -312,7 +364,7 @@ func (m *edgeMarker) byHandshake(bundle render.Files, waiting []string, set moni
 
 func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.Settings, now time.Time) []string {
 	g, ok := m.freshGateway(set, now)
-	if !ok || !g.TunnelUp() || monitor.Stale(g.AgentsAt, now, monitor.AgentProbeInterval) {
+	if !ok || !g.TunnelUp() {
 		return nil
 	}
 	was, known := m.onEdge[pathNginx]
@@ -320,11 +372,15 @@ func (m *edgeMarker) byAgent(bundle render.Files, waiting []string, set monitor.
 		return nil
 	}
 	added, pure := addedPorts(reNginxPort, was, bundle[pathNginx].Content)
-	if !pure || len(added) == 0 || !g.AgentsAt.After(m.changedAt(pathNginx, now)) {
+	if !pure || len(added) == 0 {
 		return nil
 	}
+	changed := m.changedAt(pathNginx, now)
 	for _, port := range added {
-		if !slices.ContainsFunc(g.Agents, func(a monitor.AgentPort) bool { return a.Port == port && a.Status == monitor.AgentUp }) {
+		if !slices.ContainsFunc(g.Agents, func(a monitor.AgentPort) bool {
+			return a.Port == port && a.Status == monitor.AgentUp &&
+				!monitor.Stale(a.At, now, monitor.AgentProbeInterval) && a.At.After(changed)
+		}) {
 			return nil
 		}
 	}

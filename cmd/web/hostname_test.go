@@ -5,8 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 func TestHostnamePageScenarios(t *testing.T) {
@@ -109,5 +113,65 @@ func TestHostnameProbeMethod(t *testing.T) {
 	}
 	if c := post("photos.example.com", "ftp"); c != 404 {
 		t.Errorf("unknown method: %d", c)
+	}
+}
+
+// SC4: mixed-case ?name= is canonicalized to cfg's lowercase hostname for
+// HandshakeOnly, links, forms, live query and /hostname/method redirects.
+func TestHostnameMixedCaseCanonicalized(t *testing.T) {
+	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
+	w := d.request("POST", "/hostname/method", d.token, url.Values{
+		"hostname": {"PHOTOS.EXAMPLE.COM"},
+		"method":   {"tls"},
+		"csrf":     {d.csrfToken},
+	})
+	wantRedirect(t, w, "/hostname?name=photos.example.com&msg=method")
+
+	body := d.page("/hostname?name=PHOTOS.EXAMPLE.COM")
+	wantAll(t, "canonical", body,
+		`value="tls" aria-pressed="true"`,
+		`name="hostname" value="photos.example.com"`,
+		`href="/hostname?name=photos.example.com&amp;range=7d"`,
+		`data-live-query="name=photos.example.com&amp;range=24h"`,
+		`Stop publishing photos.example.com`,
+	)
+	if strings.Contains(body, "PHOTOS.EXAMPLE.COM") {
+		t.Errorf("mixed-case query leaked into rendered page")
+	}
+}
+
+// SC4: hopRows marks DNS as MapWarn (with clear text) for DNSMissing and
+// DNSElsewhere even when p.Up is false (e.g. a certificate failure).
+func TestHopRowsDNSWarnWhenDown(t *testing.T) {
+	cfg := &config.Settings{
+		Edge:    config.EdgeSettings{Address: "203.0.113.5"},
+		Publish: []config.Published{{Hostname: "photos.example.com", Target: config.Target{Host: "immich", Port: 2283}}},
+	}
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+
+	missing := hopRows(cfg, monitor.ProbeSample{
+		Hostname: "photos.example.com",
+		At:       now,
+		Up:       false,
+		DNS:      monitor.DNSMissing,
+		Finding:  &project.Finding{Hop: project.HopCertificate, Status: project.StatusFail, Message: "no certificate"},
+	}, true, false, false)
+	if missing[0].State != monitor.MapWarn || !strings.Contains(missing[0].Sub, "no DNS record") {
+		t.Errorf("DNSMissing when down: rows[0] = %+v, want MapWarn", missing[0])
+	}
+	if missing[3].State != monitor.MapBad {
+		t.Errorf("cert hop = %+v, want MapBad", missing[3])
+	}
+
+	elsewhere := hopRows(cfg, monitor.ProbeSample{
+		Hostname: "photos.example.com",
+		At:       now,
+		Up:       false,
+		DNS:      monitor.DNSElsewhere,
+		DNSAddrs: []string{"198.51.100.99"},
+		Finding:  &project.Finding{Hop: project.HopCertificate, Status: project.StatusFail, Message: "no certificate"},
+	}, true, false, false)
+	if elsewhere[0].State != monitor.MapWarn || !strings.Contains(elsewhere[0].Sub, "198.51.100.99") {
+		t.Errorf("DNSElsewhere when down: rows[0] = %+v, want MapWarn with address", elsewhere[0])
 	}
 }

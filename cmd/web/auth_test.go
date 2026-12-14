@@ -608,3 +608,92 @@ func TestOversizedPasswordAndSessionCap(t *testing.T) {
 		t.Error("oldest session survived past maxSessions cap")
 	}
 }
+
+// SEC-36: HEAD/GET /static/* (such as app.js's 60 s session probe on a 5th tab
+// past liveMaxStreams) must not extend the idle session timeout.
+func TestStaticRequestsDoNotExtendIdleTimeout(t *testing.T) {
+	h := newHarness(t)
+	markSetUp(t, h.s)
+	tok := h.claim()
+
+	h.advance(40 * time.Minute)
+	wantStatus(t, h.request("HEAD", "/static/app.js", tok, nil), http.StatusOK)
+	wantStatus(t, h.get("/static/app.js", tok), http.StatusOK)
+
+	h.advance(25 * time.Minute) // 65 min since last non-static activity > 1h idle
+	wantRedirect(t, h.get("/", tok), "/login")
+
+	// By contrast, a normal page request at 40m keeps the session alive.
+	tok2 := h.signIn(testPassword)
+	h.advance(40 * time.Minute)
+	wantStatus(t, h.get("/", tok2), http.StatusOK)
+	h.advance(25 * time.Minute)
+	wantStatus(t, h.get("/", tok2), http.StatusOK)
+}
+
+// SC4: replacePassword preserves EndExpired (rather than EndPasswordChanged)
+// when keep timed out before the write ran.
+func TestReplacePasswordPreservesEndExpiredReason(t *testing.T) {
+	h := newHarness(t)
+	markSetUp(t, h.s)
+	tok := h.claim()
+	sessID := idOf(tok)
+
+	h.advance(sessionIdle + time.Second)
+	wrote := false
+	gone, err := h.s.sessions.replacePassword(sessID, func() error {
+		wrote = true
+		return nil
+	})
+	if err != errSessionEnded || wrote {
+		t.Fatalf("replacePassword = (%v, %v), wrote=%v", gone, err, wrote)
+	}
+	if len(gone) != 1 || gone[0] != (ended{sessID, view.EndExpired}) {
+		t.Fatalf("gone = %v, want [%v]", gone, ended{sessID, view.EndExpired})
+	}
+}
+
+// SC4: if reset-password opens a new setup code while claim is running, claim
+// undoes its password write, preserves reset-password's setup code, and
+// redirects to /claim without signing the caller in.
+func TestClaimSplitBrainWithConcurrentResetPassword(t *testing.T) {
+	h := newHarness(t)
+	markSetUp(t, h.s)
+	// Simulate out-of-process `hearthgate reset-password` creating a new
+	// fileSetupCode while claim is saving (do not call h.s.code.reset()
+	// directly because s.code.Use holds s.code.mu in-process).
+	resetCode := []byte(hashCode("NEWRESETCODE1234") + "\n")
+	origStamp := h.s.sessions.stamp
+	injected := false
+	h.s.sessions.stamp = func() ([32]byte, bool) {
+		if !injected {
+			injected = true
+			if err := writeFileAtomic(h.s.state, fileSetupCode, resetCode, 0o600); err != nil {
+				t.Errorf("concurrent reset write: %v", err)
+			}
+		}
+		return origStamp()
+	}
+
+	w := h.request("POST", "/claim", "", url.Values{
+		"code":     {h.code},
+		"password": {testPassword},
+		"confirm":  {testPassword},
+	})
+	wantRedirect(t, w, "/claim")
+	if _, set := h.s.readPassword(); set {
+		t.Error("split-brain filePassword survived concurrent reset-password")
+	}
+	if !h.s.claimOpen() {
+		t.Error("claim closed after concurrent reset-password")
+	}
+	gotCode, err := h.s.state.ReadFile(fileSetupCode)
+	if err != nil || !bytes.Equal(gotCode, resetCode) {
+		t.Errorf("reset-password's setup code was clobbered")
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == cookieName && c.Value != "" {
+			t.Errorf("unexpected session cookie set on split-brain claim")
+		}
+	}
+}
