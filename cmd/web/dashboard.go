@@ -45,11 +45,15 @@ func dashboardView() view.View[*server] {
 			}}
 	}
 	return view.View[*server]{Name: dashViewName, Params: []string{"range"}, Regions: []view.Region[*server]{
-		region("dash-status", dashStore|view.TopicPending, "dash-status", func(s *server, in view.Input) any {
+		{ID: "dash-tunnel", On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicProgress,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				return s.partial("tunnel-status", s.tunnelView(in.CSRF))
+			}},
+		region("dash-status", dashStore|view.TopicPending|view.TopicProgress, "dash-status", func(s *server, in view.Input) any {
 			cfg, why := s.dashConfig()
 			return s.dashStatus(cfg, why)
 		}),
-		region("map", dashStore, "map", func(s *server, in view.Input) any {
+		region("map", dashStore|view.TopicProgress, "map", func(s *server, in view.Input) any {
 			cfg, _ := s.dashConfig()
 			return s.dashMap(cfg)
 		}),
@@ -154,6 +158,10 @@ func (s *server) hostHref(h string) string { return "/hostname?name=" + url.Quer
 // to their pages.
 // Before setup is done it is neutral: no samples, "Not set up yet" (UX3).
 func (s *server) dashMap(cfg *config.Settings) monitor.MapState {
+	return s.dashMapWith(cfg, s.setupDone() && s.edgeUpdating())
+}
+
+func (s *server) dashMapWith(cfg *config.Settings, updating bool) monitor.MapState {
 	var r monitor.Reader = s.reader()
 	done := s.setupDone()
 	if !done {
@@ -161,7 +169,7 @@ func (s *server) dashMap(cfg *config.Settings) monitor.MapState {
 	}
 	m := monitor.NewMapState(r, monitor.MapInput{
 		Config: cfg, Settings: s.monitorSettings(), Now: s.now(),
-		HostnameHref: s.hostHref,
+		HostnameHref: s.hostHref, EdgeUpdating: done && updating,
 	})
 	if !done {
 		m.Caption = "Not set up yet"
@@ -170,7 +178,8 @@ func (s *server) dashMap(cfg *config.Settings) monitor.MapState {
 }
 
 func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
-	m := s.dashMap(cfg)
+	updating := s.setupDone() && s.edgeUpdating()
+	m := s.dashMapWith(cfg, updating)
 	d := dashStatusData{ConfigErr: why}
 	published := 0
 	if cfg != nil {
@@ -199,6 +208,8 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 		d.State, d.Title, d.Sub = monitor.MapBad, m.Broken.Where+" isn’t working", m.Broken.Message+s.noticeCause(cfg, m.Broken)
 	case m.Warning != nil:
 		d.State, d.Title, d.Sub = monitor.MapWarn, m.Warning.Where+" needs a look", m.Warning.Message+s.noticeCause(cfg, m.Warning)
+	case updating:
+		d.State, d.Title, d.Sub = monitor.MapUnknown, "Updating the edge", "Hearthgate is updating the edge and waiting for the next probe."
 	default:
 		d.State, d.Title = monitor.MapOK, "Everything is reachable"
 		d.Sub = plural(published, "hostname") + " answering through " + cfg.Edge.Address

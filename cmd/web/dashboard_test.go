@@ -15,6 +15,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 // Ticket P5: the dashboard and the hostname page render from a fake store
@@ -162,7 +163,7 @@ func TestDashboardScenarios(t *testing.T) {
 				wantAll(t, sc.Name, body, want[sc.Name]...)
 				wantAll(t, sc.Name, body,
 					`<noscript><meta http-equiv="refresh" content="60"></noscript>`,
-					`id="map" data-live`, `id="dash-status"`, `id="dash-body"`,
+					`id="map" data-live`, `id="dash-status"`, `id="dash-body"`, `id="dash-tunnel" class="wresult" data-live`,
 					`data-live-view="dashboard"`, `data-live-query="range=`+rg.Key+`"`,
 					`href="/?range=`+rg.Key+`" aria-current="page"`,
 					"Reachable through the edge · "+rg.Label,
@@ -256,7 +257,7 @@ func TestDashboardLiveRegions(t *testing.T) {
 	if !ok || len(v.Params) != 1 || v.Params[0] != "range" {
 		t.Fatalf("view %+v", v)
 	}
-	for _, id := range []string{"dash-status", "map", "dash-body"} {
+	for _, id := range []string{"dash-tunnel", "dash-status", "map", "dash-body"} {
 		r, ok := v.Region(id)
 		if !ok {
 			t.Fatalf("no region %s", id)
@@ -268,6 +269,9 @@ func TestDashboardLiveRegions(t *testing.T) {
 		if p := inlineProblems(string(html)); len(p) > 0 {
 			t.Errorf("%s: %v", id, p)
 		}
+	}
+	if r, ok := v.Region("dash-tunnel"); !ok || !r.On.Has(monitor.ChangeGateway) || !r.On.Has(monitor.ChangeEdge) || !r.On.Has(view.TopicProgress) {
+		t.Errorf("dash-tunnel topics = %v", r.On)
 	}
 	r, _ := v.Region("dash-body")
 	html, _ := r.Render(context.Background(), d.s, view.Input{Params: map[string]string{"range": "nonsense"}})
@@ -389,4 +393,148 @@ func TestStaleEdgeCountIsCachedAndFollowsTheFiles(t *testing.T) {
 	if got := e.s.staleEdgeCount(cfg); got != 0 {
 		t.Errorf("after marking copied: %d stale", got)
 	}
+}
+
+// UX17: an Apply sending edge files over SSH opens an "edge updating" window
+// from start until the first gateway sample taken after Apply ends (capped at
+// 60 s). While open, TunnelOldFiles and AgentNotOnEdge show neutral "Updating
+// the edge" / "updating" with no warning banner; copy-by-hand (no SSH) keeps
+// the warning.
+func TestDashboardEdgeUpdatingWindow(t *testing.T) {
+	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
+
+	setup := func(t *testing.T, doc string, withSend bool) (*opsHarness, *fake.Store) {
+		t.Helper()
+		o := newOpsHarness(t)
+		o.s.views.Register(dashboardView())
+		o.s.views.Register(edgeLiveView())
+		st := &fake.Store{}
+		o.s.store, o.s.control = st, &fake.Control{Store: st}
+		o.s.edgeSSH = func() bool { return withSend }
+		setUpS3(t, o.s, doc)
+		if err := os.WriteFile(filepath.Join(o.dir, project.ConfigName), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		now := o.s.now()
+		st.AddProbe(monitor.ProbeSample{Hostname: "photos.example.net", At: now, Up: true, TLS: 20 * time.Millisecond})
+		st.AddEdge(monitor.EdgeSample{At: now, Installed: true, Containers: []monitor.EdgeContainer{
+			{Service: "nginx", Running: true}, {Service: "wireguard", Running: true},
+		}})
+		st.AddGateway(monitor.GatewaySample{
+			At: now, Status: monitor.TunnelOldFiles, AgentsAt: now,
+			Agents: []monitor.AgentPort{
+				{PathProbe: monitor.PathProbe{Port: 45800, At: now}, Status: monitor.AgentUp},
+				{PathProbe: monitor.PathProbe{Port: 45801, At: now}, Status: monitor.AgentNotOnEdge},
+			},
+		})
+		return o, st
+	}
+
+	t.Run("SSH apply neutralises while running and until next gateway sample", func(t *testing.T) {
+		o, st := setup(t, sshDoc, true)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		o.s.ops.apply.sendEdge = func(ctx context.Context, _ *opsState, pd *pending, p project.Progress) (bool, error) {
+			close(entered)
+			<-release
+			return true, nil
+		}
+		updatedDoc := sshDoc + opsTestAgent
+		o.pending.set(updatedDoc)
+		if err := os.WriteFile(filepath.Join(o.dir, project.ConfigName), []byte(updatedDoc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pd, err := o.s.ops.compute()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := o.request("POST", "/apply", o.token, url.Values{csrfField: {o.csrf(o.token)}, "hash": {pd.hash}})
+		wantRedirect(t, w, "/")
+		<-entered
+
+		// While SSH Apply is running: neutral "Updating the edge", no Warning, no tunnel banner.
+		body := o.get("/", o.token).Body.String()
+		wantAll(t, "running dash", body, "Updating the edge", "updating")
+		for _, bad := range []string{"needs a look", "The edge runs older files.", "up, older edge files", "not on the edge"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("dashboard shows %q while edge is updating", bad)
+			}
+		}
+		if tv := o.s.tunnelView(o.csrf(o.token)); tv != nil {
+			t.Errorf("tunnelView while updating = %+v, want nil", tv)
+		}
+
+		// Finish Apply: window stays open before any post-Apply gateway sample arrives.
+		close(release)
+		o.s.ops.wg.Wait()
+		body = o.get("/", o.token).Body.String()
+		wantAll(t, "post-apply before probe", body, "Updating the edge")
+		if strings.Contains(body, "The edge runs older files.") || strings.Contains(body, "needs a look") {
+			t.Errorf("warning returned before post-apply gateway sample")
+		}
+
+		// A fresh gateway sample taken after Apply ended closes the window.
+		o.advance(5 * time.Second)
+		after := o.s.now()
+		st.AddGateway(monitor.GatewaySample{
+			At: after, Status: monitor.TunnelOldFiles, AgentsAt: after,
+			Agents: []monitor.AgentPort{
+				{PathProbe: monitor.PathProbe{Port: 45800, At: after}, Status: monitor.AgentUp},
+				{PathProbe: monitor.PathProbe{Port: 45801, At: after}, Status: monitor.AgentNotOnEdge},
+			},
+		})
+		body = o.get("/", o.token).Body.String()
+		wantAll(t, "after post-apply sample", body, "The edge needs a look", "The edge runs older files.", "up, older edge files")
+		if strings.Contains(body, "Updating the edge") {
+			t.Error("still says Updating the edge after post-apply gateway sample")
+		}
+	})
+
+	t.Run("safety cap closes window after 60s without a gateway sample", func(t *testing.T) {
+		o, _ := setup(t, sshDoc, true)
+		o.useSend()
+		updatedDoc := sshDoc + opsTestAgent
+		o.pending.set(updatedDoc)
+		o.apply()
+		if !o.s.edgeUpdating() {
+			t.Fatal("window not open right after SSH apply")
+		}
+		o.advance(59 * time.Second)
+		if !o.s.edgeUpdating() {
+			t.Fatal("window closed before 60 s")
+		}
+		o.advance(1 * time.Second)
+		if o.s.edgeUpdating() {
+			t.Fatal("window still open at 60 s safety cap")
+		}
+	})
+
+	t.Run("failed SSH apply closes window immediately", func(t *testing.T) {
+		o, _ := setup(t, sshDoc, true)
+		o.useSend()
+		o.sendErr = errors.New("ssh: connection refused")
+		o.pending.set(sshDoc + opsTestAgent)
+		o.apply()
+		if o.s.edgeUpdating() {
+			t.Fatal("window stayed open after failed SSH apply")
+		}
+	})
+
+	t.Run("copy-by-hand (no SSH) keeps the warning", func(t *testing.T) {
+		o, _ := setup(t, opsTestConfig, false)
+		updatedDoc := opsTestConfig + opsTestAgent
+		o.pending.set(updatedDoc)
+		if err := os.WriteFile(filepath.Join(o.dir, project.ConfigName), []byte(updatedDoc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o.apply()
+		if o.s.edgeUpdating() {
+			t.Fatal("edgeUpdating opened without SSH")
+		}
+		body := o.get("/", o.token).Body.String()
+		wantAll(t, "manual apply", body, "The edge needs a look", "The edge runs older files.")
+		if strings.Contains(body, "Updating the edge") {
+			t.Error("manual apply showed Updating the edge")
+		}
+	})
 }

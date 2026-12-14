@@ -52,12 +52,13 @@ type tunnelView struct {
 
 // tunnelInput is what the messages are read from.
 type tunnelInput struct {
-	Gateway monitor.GatewaySample
-	Have    bool // a probe round exists and is fresh
-	SSH     bool
-	Edge    *monitor.EdgeSample // the latest edge poll when SSH is on and it is fresh, else nil
-	WGPort  int
-	Change  *monitor.AddressChange
+	Gateway  monitor.GatewaySample
+	Have     bool // a probe round exists and is fresh
+	SSH      bool
+	Edge     *monitor.EdgeSample // the latest edge poll when SSH is on and it is fresh, else nil
+	WGPort   int
+	Change   *monitor.AddressChange
+	Updating bool // UX17: an SSH Apply is updating the edge; suppress TunnelOldFiles warning
 }
 
 // tunnelMessages is the step 4 table, row by row, plus the changed address.
@@ -76,6 +77,9 @@ func tunnelMessages(in tunnelInput) []tunnelMsg {
 		// Nothing to say: a notice is for something to do or know, and the
 		// status line already says all is well.
 	case monitor.TunnelOldFiles:
+		if in.Updating {
+			break
+		}
 		m := tunnelMsg{Kind: "warn", Title: "The edge runs older files.",
 			More: "The tunnel is up, but the edge's answer on " + probe + " isn't the one for the files Hearthgate last generated."}
 		if in.SSH {
@@ -180,7 +184,7 @@ func (s *server) tunnelView(csrf string) *tunnelView {
 		return nil
 	}
 	rd := s.reader()
-	in := tunnelInput{SSH: s.edgeSSH(), WGPort: config.DefaultWireGuardPort}
+	in := tunnelInput{SSH: s.edgeSSH(), WGPort: config.DefaultWireGuardPort, Updating: s.edgeUpdating()}
 	if cfg, err := readConfig(s.dir); err == nil && cfg.Edge.WireGuardPort != 0 {
 		in.WGPort = cfg.Edge.WireGuardPort
 	}
@@ -216,7 +220,7 @@ func (s *server) startAddressWatch() {
 func (s *server) newAddressWatch() *monitor.AddressWatch {
 	return monitor.NewAddressWatch(monitor.AddressWatchOptions{
 		Name:   s.vpsName,
-		Lookup: s.ops.lookup,
+		Lookup: s.ops.lookupUncached,
 		Latest: func() (monitor.GatewaySample, bool) {
 			if !s.setupDone() { // UX3: no VPS address to watch before setup
 				return monitor.GatewaySample{}, false

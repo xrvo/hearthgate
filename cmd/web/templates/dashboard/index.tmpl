@@ -1,6 +1,7 @@
-{{/* The Dashboard. Data: dashData. Three live regions of the "dashboard"
-view: dash-status, map and dash-body, rendered from the "dash-status", "map"
-and "dash-body" templates below (and the "map" partial). The range control is
+{{/* The Dashboard. Data: dashData. Four live regions of the "dashboard"
+view: dash-tunnel, dash-status, map and dash-body, rendered from the
+"tunnel-status", "dash-status", "map" and "dash-body" templates below (and the
+partials). The range control is
 plain links, so it works
 without JS and the view's parameters follow it. Charts come from
 internal/web/chart and are escaped there. Without JS the page reloads itself
@@ -10,7 +11,7 @@ every minute. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
 {{template "update-notice" $.Update}}{{/* CX4 */}}
 {{template "route-notice" $.Route}}{{/* DK3 */}}
-{{template "tunnel-status" $.Tunnel}}{{/* CR1 */}}
+<div id="dash-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>{{/* CR1 */}}
 <div class="dashhead">
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
 <div class="seg" role="group" aria-label="Time range">

@@ -205,6 +205,10 @@ type MapInput struct {
 	Now      time.Time // from the Clock
 	// HostnameHref returns the page for a hostname, or nil for no links.
 	HostnameHref func(hostname string) string
+	// EdgeUpdating is true while an SSH Apply is pushing new edge files and
+	// before a gateway probe has run since it ended: TunnelOldFiles and
+	// AgentNotOnEdge are shown as neutral "updating" rather than warnings.
+	EdgeUpdating bool
 }
 
 // NewMapState builds the map from r's latest samples at in.Now.
@@ -488,10 +492,14 @@ func (b *mapBuilder) tunnel() MapLink {
 	case TunnelUp:
 		l.State, l.Value = MapOK, value("up")
 	case TunnelOldFiles:
-		l.State, l.Value = MapWarn, value("up, older edge files")
-		problem = &mapProblem{state: MapWarn, hop: project.HopEdge,
-			msg:  "the edge answers through the tunnel, but not with the files Hearthgate last generated",
-			hint: "copy or install the edge files the Edge page shows"}
+		if b.in.EdgeUpdating {
+			l.State, l.Value = MapUnknown, value("updating")
+		} else {
+			l.State, l.Value = MapWarn, value("up, older edge files")
+			problem = &mapProblem{state: MapWarn, hop: project.HopEdge,
+				msg:  "the edge answers through the tunnel, but not with the files Hearthgate last generated",
+				hint: "copy or install the edge files the Edge page shows"}
+		}
 	case TunnelDown, TunnelNoInterface:
 		l.State, l.Value = MapBad, value("down")
 		hint := ""
@@ -658,7 +666,7 @@ func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 	}
 	var out []MapAgent
 	var states []MapStatus
-	answering, failing := 0, 0
+	answering, failing, updating := 0, 0, 0
 	for _, ag := range b.cfg.Agents {
 		a := MapAgent{Name: ag.Name, Target: ag.Target.String(), Port: ag.Port}
 		p, seen := probes[ag.Port]
@@ -676,9 +684,14 @@ func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 		case p.Status == AgentNoTunnel:
 			a.State, a.Value = MapUnknown, b.value("no tunnel", p.At, AgentProbeInterval)
 		case p.Status == AgentNotOnEdge:
-			a.State, a.Value = MapWarn, b.value("not on the edge", p.At, AgentProbeInterval)
-			failing++
-			problem = fmt.Sprintf("edge nginx has no server for agent %s on port %d", ag.Name, ag.Port)
+			if b.in.EdgeUpdating {
+				a.State, a.Value = MapUnknown, b.value("updating", p.At, AgentProbeInterval)
+				updating++
+			} else {
+				a.State, a.Value = MapWarn, b.value("not on the edge", p.At, AgentProbeInterval)
+				failing++
+				problem = fmt.Sprintf("edge nginx has no server for agent %s on port %d", ag.Name, ag.Port)
+			}
 		default: // AgentDown
 			a.State, a.Value = MapBad, b.value("not answering", p.At, AgentProbeInterval)
 			failing++
@@ -701,6 +714,8 @@ func (b *mapBuilder) agents() ([]MapAgent, MapLink) {
 	fresh := b.gwFresh && !at.IsZero() && !Stale(at, b.now, AgentProbeInterval)
 	l.State = worst(states...)
 	switch {
+	case l.State == MapUnknown && updating > 0 && fresh:
+		l.Value = b.value("updating", at, AgentProbeInterval)
 	case l.State == MapUnknown:
 		l.Value = MapValue{Text: "not probed lately"}
 		if !at.IsZero() {

@@ -328,3 +328,70 @@ func TestNoticeSentence(t *testing.T) {
 		}
 	}
 }
+
+func TestMapEdgeUpdatingNeutralisesOldFilesAndNotOnEdge(t *testing.T) {
+	st := &fake.Store{}
+	sc := fake.MapScenarios()[0] // healthy
+	sc.Fill(st, mapNow)
+	cfg := *sc.Config
+	cfg.Agents = []config.EdgeAgent{
+		{Name: "beszel", Target: config.Target{Host: "beszel-agent", Port: 45876}, Port: 45876},
+		{Name: "exporter", Target: config.Target{Host: "node-exporter", Port: 9100}, Port: 45801},
+	}
+	st.AddGateway(monitor.GatewaySample{
+		At:       mapNow.Add(-2 * time.Second),
+		Status:   monitor.TunnelOldFiles,
+		AgentsAt: mapNow.Add(-2 * time.Second),
+		Agents: []monitor.AgentPort{
+			{PathProbe: monitor.PathProbe{Port: 45876, At: mapNow.Add(-2 * time.Second)}, Status: monitor.AgentUp},
+			{PathProbe: monitor.PathProbe{Port: 45801, At: mapNow.Add(-2 * time.Second)}, Status: monitor.AgentNotOnEdge},
+		},
+	})
+
+	// Normal (not updating): both TunnelOldFiles and AgentNotOnEdge warn.
+	norm := monitor.NewMapState(st, monitor.MapInput{Config: &cfg, Settings: monitor.DefaultSettings(), Now: mapNow})
+	if norm.Tunnel.State != monitor.MapWarn || norm.Tunnel.Value.Text != "up, older edge files" {
+		t.Errorf("normal tunnel: %+v", norm.Tunnel)
+	}
+	if norm.Warning == nil || norm.Warning.Hop != project.HopEdge {
+		t.Errorf("normal warning: %+v", norm.Warning)
+	}
+	if norm.Agents[1].State != monitor.MapWarn || norm.Agents[1].Value.Text != "not on the edge" {
+		t.Errorf("normal agent: %+v", norm.Agents[1])
+	}
+	if norm.AgentLink.State != monitor.MapWarn {
+		t.Errorf("normal agent link: %+v", norm.AgentLink)
+	}
+
+	// While EdgeUpdating: TunnelOldFiles and AgentNotOnEdge become neutral "updating" with no Warning.
+	upd := monitor.NewMapState(st, monitor.MapInput{Config: &cfg, Settings: monitor.DefaultSettings(), Now: mapNow, EdgeUpdating: true})
+	if upd.Tunnel.State != monitor.MapUnknown || upd.Tunnel.Value.Text != "updating" {
+		t.Errorf("updating tunnel: %+v", upd.Tunnel)
+	}
+	if upd.Warning != nil || upd.Broken != nil {
+		t.Errorf("updating notices: broken=%+v warning=%+v", upd.Broken, upd.Warning)
+	}
+	if upd.Agents[0].State != monitor.MapOK || upd.Agents[1].State != monitor.MapUnknown || upd.Agents[1].Value.Text != "updating" {
+		t.Errorf("updating agents: %+v", upd.Agents)
+	}
+	if upd.AgentLink.State != monitor.MapUnknown || upd.AgentLink.Value.Text != "updating" {
+		t.Errorf("updating agent link: %+v", upd.AgentLink)
+	}
+
+	// An unrelated warning (certificate not renewing) still shows while EdgeUpdating.
+	st.AddProbe(monitor.ProbeSample{
+		Hostname: "vault.example.com", At: mapNow.Add(-5 * time.Second), Up: true, TLS: 40 * time.Millisecond,
+		Finding: &project.Finding{Status: project.StatusWarn, Hop: project.HopCertificate, Hostname: "vault.example.com", Message: "certificate expires soon"},
+	})
+	withCert := monitor.NewMapState(st, monitor.MapInput{Config: &cfg, Settings: monitor.DefaultSettings(), Now: mapNow, EdgeUpdating: true})
+	if withCert.Warning == nil || withCert.Warning.Hop != project.HopCertificate {
+		t.Errorf("unrelated warning lost during EdgeUpdating: %+v", withCert.Warning)
+	}
+
+	// A real tunnel outage still shows as Broken while EdgeUpdating.
+	st.AddGateway(monitor.GatewaySample{At: mapNow.Add(-1 * time.Second), Status: monitor.TunnelDown})
+	down := monitor.NewMapState(st, monitor.MapInput{Config: &cfg, Settings: monitor.DefaultSettings(), Now: mapNow, EdgeUpdating: true})
+	if down.Broken == nil || down.Broken.Hop != project.HopTunnel || down.Tunnel.State != monitor.MapBad {
+		t.Errorf("real tunnel down suppressed during EdgeUpdating: broken=%+v tunnel=%+v", down.Broken, down.Tunnel)
+	}
+}

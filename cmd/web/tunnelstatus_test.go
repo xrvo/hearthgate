@@ -86,6 +86,14 @@ func TestTunnelMessages(t *testing.T) {
 	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelUnknown)}); len(msgs) != 0 {
 		t.Errorf("an unknown tunnel says %+v", msgs)
 	}
+	// UX17: TunnelOldFiles warning is suppressed while an SSH Apply updates the edge,
+	// whereas a real TunnelDown still warns.
+	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelOldFiles), SSH: true, Updating: true}); len(msgs) != 0 {
+		t.Errorf("old files while edge updating says %+v", msgs)
+	}
+	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelDown), SSH: true, Updating: true}); len(msgs) != 1 {
+		t.Errorf("tunnel down while edge updating: %+v", msgs)
+	}
 
 	// The changed address comes first, with no command: home WireGuard picks
 	// up the rewritten wg0.conf by itself.
@@ -307,5 +315,48 @@ func TestAddressChangeSkipsWhileOpRuns(t *testing.T) {
 	}
 	if !strings.Contains(th.readOut("wireguard/wg0.conf"), "Endpoint = 203.0.113.9:51820") {
 		t.Fatal("wg0.conf not rewritten after ops became idle")
+	}
+}
+
+// TestNewAddressWatchUsesUncachedLookup verifies that newAddressWatch bypasses
+// ops.lookup's 60 s tray cache so IP changes are confirmed across two real DNS
+// lookups without waiting for the cache TTL.
+func TestNewAddressWatchUsesUncachedLookup(t *testing.T) {
+	addr := "198.51.100.7"
+	lookups := 0
+	lookup := func(_ context.Context, name string) ([]string, error) {
+		lookups++
+		return []string{addr}, nil
+	}
+	th := newTunnelHarness(t, tunnelTestConfig, lookup)
+
+	// Warm ops.lookup's 60 s cache with the old IP.
+	if got, err := th.s.ops.lookup(context.Background(), "vps.example.com"); err != nil || len(got) != 1 || got[0] != "198.51.100.7" {
+		t.Fatalf("warm lookup: %v %v", got, err)
+	}
+	warmedCalls := lookups
+
+	// DNS moves to the new IP; ops.lookup still serves the cached old IP.
+	addr = "203.0.113.9"
+	if got, err := th.s.ops.lookup(context.Background(), "vps.example.com"); err != nil || len(got) != 1 || got[0] != "198.51.100.7" {
+		t.Fatalf("expected cached old IP from ops.lookup: %v %v", got, err)
+	}
+	if lookups != warmedCalls {
+		t.Fatalf("ops.lookup did not use cache: %d vs %d", lookups, warmedCalls)
+	}
+
+	// newAddressWatch bypasses the cache: two TunnelDown rounds each query DNS
+	// fresh and rewrite wg0.conf immediately.
+	w := th.s.newAddressWatch()
+	for range 2 {
+		th.advance(monitor.PathTunnelInterval)
+		th.probe(monitor.TunnelDown)
+		w.Step(context.Background())
+	}
+	if lookups-warmedCalls != 2 {
+		t.Errorf("newAddressWatch made %d DNS lookups across 2 down rounds, want 2", lookups-warmedCalls)
+	}
+	if !strings.Contains(th.readOut("wireguard/wg0.conf"), "Endpoint = 203.0.113.9:51820") {
+		t.Fatalf("wg0.conf not rewritten to new IP:\n%s", th.readOut("wireguard/wg0.conf"))
 	}
 }

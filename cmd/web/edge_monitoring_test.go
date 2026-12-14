@@ -302,10 +302,13 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 
 func TestEdgeMonitoringRegionsAreInTheView(t *testing.T) {
 	v := edgeLiveView()
-	for _, id := range []string{"edge-home", "edge-vps", "edge-follow"} {
+	for _, id := range []string{"edge-tunnel", "edge-home", "edge-vps", "edge-follow"} {
 		if _, ok := v.Region(id); !ok {
 			t.Errorf("no region %s", id)
 		}
+	}
+	if r, ok := v.Region("edge-tunnel"); !ok || !r.On.Has(monitor.ChangeGateway) || !r.On.Has(monitor.ChangeEdge) || !r.On.Has(view.TopicProgress) {
+		t.Errorf("edge-tunnel topics = %v", r.On)
 	}
 	re := regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	if !re.MatchString(v.Name) {
@@ -562,4 +565,27 @@ func TestEdgeMonitoringAgentsAndVPSStaleness(t *testing.T) {
 		t.Errorf("stale VPS containers still look green/running:\n%s", staleVPS)
 	}
 	wantAll(t, "stale vps", staleVPS, `<span class="dot d-off"></span>`, `<strong>Last poll is old</strong>`, `class="age stale"`)
+}
+
+func TestEdgeTunnelLiveRegion(t *testing.T) {
+	e, st := newMonHarness(t, true)
+	e.fillHome(st)
+	body := e.page("")
+	wantAll(t, "edge page", body, `<div id="edge-tunnel" class="wresult" data-live></div>`)
+	if got := e.region("edge-tunnel"); got != "" {
+		t.Errorf("healthy edge-tunnel = %q, want empty", got)
+	}
+
+	now := e.s.now()
+	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelOldFiles})
+	wantAll(t, "old files live region", e.region("edge-tunnel"), "The edge runs older files.", e.csrfToken)
+
+	// While an SSH Apply is updating the edge, edge-tunnel suppresses the warning
+	// and edge-home shows neutral "Updating".
+	e.s.ops.beginEdgeUpdate()
+	defer e.s.ops.endEdgeUpdate(false)
+	if got := e.region("edge-tunnel"); got != "" {
+		t.Errorf("edge-tunnel while updating = %q, want empty", got)
+	}
+	wantAll(t, "edge-home while updating", e.region("edge-home"), `<span class="dot d-off"></span><span class="mval">Updating</span>`)
 }
