@@ -46,7 +46,7 @@ hostile "an agent target naming reserved service nginx" /agents/new /agents/add 
 hostile "an agent target naming reserved service wireguard" /agents/new /agents/add --data-urlencode name=evil --data-urlencode 'target=wireguard:51820' --data-urlencode port=45814
 hostile "an agent name with a newline" /agents/new /agents/add --data-urlencode "name=evil${nl}x" --data-urlencode target=e2e-app:80 --data-urlencode port=45811
 hostile "an agent port outside the range" /agents/new /agents/add --data-urlencode name=evil --data-urlencode target=e2e-app:80 --data-urlencode port=22
-hostile "a certificate email with a quote" /settings /settings/tls --data-urlencode ca=letsencrypt --data-urlencode 'email=a@b.example"}'
+hostile "a certificate email with a quote" /settings/certificates /settings/certificates --data-urlencode ca=letsencrypt --data-urlencode 'email=a@b.example"}'
 
 # Oversized public POST to /login (>1 MiB) is refused with 413 without
 # touching the signed-in session cookie jar or tripping login backoff.

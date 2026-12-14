@@ -134,3 +134,14 @@ func TestAppJSButtonsFollowTheOperation(t *testing.T) {
 		t.Error("the strip doesn't mark a running operation for app.js")
 	}
 }
+
+// TestAppJSCertSync (UX18): caSync hides the contact email for self-signed
+// certificates and enables the submit button on either a CA or email change.
+func TestAppJSCertSync(t *testing.T) {
+	code := stripJSComments(appJSSource(t))
+	for _, want := range []string{`function caSync(form)`, `"[data-ca-email]"`, `"data-current-email"`, `["change", "input"]`, `same && !mailChanged`} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+}

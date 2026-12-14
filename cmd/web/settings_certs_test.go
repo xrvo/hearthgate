@@ -60,34 +60,52 @@ func certsHarness(t *testing.T) (*configHarness, func() []string) {
 	}
 }
 
+func applyPending(t *testing.T, c *configHarness) {
+	t.Helper()
+	pd, err := c.s.ops.compute()
+	if err != nil {
+		t.Fatalf("compute: %v", err)
+	}
+	wantRedirect(t, c.post("/apply", url.Values{"hash": {pd.hash}}), "/")
+	c.s.ops.wg.Wait()
+}
+
 func TestSettingsShowsTheCertificatesInUse(t *testing.T) {
 	c, _ := certsHarness(t)
 	body := c.body("/settings")
 	wantContains(t, "/settings", body, "Certificates from", "<strong>Let’s Encrypt</strong>",
-		"Real certificates that every browser trusts.", `<a class="btn2" href="/settings/certificates">Change…</a>`, `name="email"`, "Save the email")
-	if strings.Contains(body, `name="ca"`) {
-		t.Error("/settings still has the certificate radios")
+		"Real certificates that every browser trusts.", `<a class="btn2" href="/settings/certificates">Change…</a>`)
+	for _, not := range []string{`name="ca"`, `name="email"`, "/settings/tls", "Save the email"} {
+		if strings.Contains(body, not) {
+			t.Errorf("/settings still has %s", not)
+		}
 	}
+	wantStatus(t, c.send("/settings/tls", "email", "me@example.net"), http.StatusNotFound)
 }
 
-func TestSettingsCertificatesConfirmPage(t *testing.T) {
+func TestSettingsCertificatesPage(t *testing.T) {
 	c, _ := certsHarness(t)
 	body := c.body("/settings/certificates")
-	wantContains(t, "confirm page", body,
-		`<input type="radio" name="ca" value="letsencrypt" data-label="Let’s Encrypt" data-current checked>`,
+	wantContains(t, "certificates page", body,
+		`<input type="radio" name="ca" value="letsencrypt" data-current checked>`,
 		`<span class="cur">· in use now</span>`,
-		`value="letsencrypt-staging" data-label="Let’s Encrypt (practice)">`,
-		`value="internal" data-label="Self-signed">`,
+		`value="letsencrypt-staging">`,
+		`value="internal">`,
 		"its limits are far higher, so a mistake can’t lock you out.",
 		"Works without any DNS, for trying Hearthgate on your own network.",
 		`data-ca-warn hidden>`, // Let's Encrypt is in use: nothing to warn of
+		`<div class="wnote">`,  // valid HTML around <details>
 		"5 failed tries", "Failed tries: 5 per hostname an hour, one more allowed every 12 minutes.",
 		"New certificates: 5 a week for the same set of hostnames.", "docker compose down -v", "letsencrypt.org/docs/rate-limits",
-		`data-switch>Switch</button>`, `<a class="btn2" href="/settings">Cancel</a>`,
+		`<div data-ca-email>`, `name="email"`, `data-current-email=""`,
+		`data-switch>Add to the changes</button>`, `<a class="btn2" href="/settings">Cancel</a>`,
 		`name="config-hash"`, `name="csrf"`, `data-ca-form`)
+	if strings.Contains(body, `<span class="wnote">`) {
+		t.Error("certificates page still wraps <details> in <span class=\"wnote\">")
+	}
 }
 
-func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
+func TestSettingsCertificatesSavesToPendingAndApplies(t *testing.T) {
 	c, calls := certsHarness(t)
 	before := c.readConfig()
 
@@ -95,22 +113,36 @@ func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
 	wantStatus(t, c.post("/settings/certificates", url.Values{"ca": {"internal"}}), http.StatusConflict)
 	wantStatus(t, c.post("/settings/certificates", url.Values{configHashField: {strings.Repeat("0", 64)}, "ca": {"internal"}}), http.StatusConflict)
 	wantStatus(t, c.send("/settings/certificates", "ca", "bogus"), http.StatusUnprocessableEntity)
+	wantStatus(t, c.send("/settings/certificates", "ca", "letsencrypt", "email", "not-an-email"), http.StatusUnprocessableEntity)
 	if c.readConfig() != before || len(calls()) != 0 {
-		t.Fatal("a refused switch wrote or applied")
+		t.Fatal("a refused save wrote or applied")
 	}
-	// The CA in use: nothing to do.
-	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt"), "/settings")
-	if c.readConfig() != before || len(calls()) != 0 {
-		t.Fatal("switching to the CA in use did something")
+	// Nothing changed (same CA, same email): redirect cleanly without adding an edit.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt", "email", ""), "/settings")
+	if c.readConfig() != before || len(calls()) != 0 || len((configPending{c.s}).Edits()) != 0 {
+		t.Fatal("an unchanged save did something")
 	}
 
-	// Practice: saved, applied at once, and the checks wait for the new certificates.
-	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt-staging"), "/settings?msg=switching")
+	// Practice + contact email: saved as one pending edit, no operation started.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt-staging", "email", "ops@example.net"), "/settings?msg=saved")
+	if len(calls()) != 0 || c.s.ops.cur != nil {
+		t.Fatalf("save started an operation: calls=%q cur=%+v", calls(), c.s.ops.cur)
+	}
+	if cfg := c.cfg(); cfg.TLS.CA != config.CALetsEncryptStaging || cfg.TLS.Email != "ops@example.net" {
+		t.Errorf("tls = %q %q", cfg.TLS.CA, cfg.TLS.Email)
+	}
+	if titles := c.editTitles(); !slices.Equal(titles, []string{"Switch the certificates to Let’s Encrypt (practice)"}) {
+		t.Errorf("edit titles = %q", titles)
+	}
+	wantContains(t, "after save", c.body("/settings?msg=saved"),
+		"Saved. Apply it from the changes in the top bar.",
+		"<strong>Let’s Encrypt (practice)</strong>",
+		"ops@example.net")
+
+	// Apply runs UX16's drop hold and UX13's wait for the new certificates.
+	applyPending(t, c)
 	if got := calls(); !slices.Equal(got, []string{"drop letsencrypt-staging held", "waiting letsencrypt-staging"}) {
 		t.Errorf("checks = %q", got)
-	}
-	if cfg := c.cfg(); cfg.TLS.CA != config.CALetsEncryptStaging {
-		t.Errorf("tls.ca = %q", cfg.TLS.CA)
 	}
 	caddy, err := project.Volumes{Data: c.s.dir, Out: c.s.out}.ReadHome(render.HomeCaddyJSON)
 	if err != nil || !strings.Contains(string(caddy), render.LetsEncryptStagingDir) || strings.Contains(string(caddy), "disable_certificates") {
@@ -124,25 +156,47 @@ func TestSettingsCertificatesSwitchAppliesAtOnce(t *testing.T) {
 	} else if len(run.Steps) < 2 || run.Steps[0].Key != stepDrop || run.Steps[0].Title != dropText || run.Steps[1].Key != project.StepWrite {
 		t.Errorf("steps = %+v", run.Steps) // UX16: Caddy drops the old certificate before the write
 	}
-	wantContains(t, "after", c.body("/settings?msg=switching"), "Switching the certificates", "<strong>Let’s Encrypt (practice)</strong>")
 
-	// With practice in use, the warning shows until another option is chosen.
+	// With practice in use, the warning shows until another option is chosen, and email is pre-filled.
 	body := c.body("/settings/certificates")
-	if strings.Contains(body, "data-ca-warn hidden") || !strings.Contains(body, `data-label="Let’s Encrypt (practice)" data-current checked>`) {
-		t.Errorf("confirm page with practice in use:\n%s", body)
+	if strings.Contains(body, "data-ca-warn hidden") ||
+		!strings.Contains(body, `value="letsencrypt-staging" data-current checked>`) ||
+		!strings.Contains(body, `value="ops@example.net" data-current-email="ops@example.net"`) {
+		t.Errorf("certificates page with practice in use:\n%s", body)
 	}
 
-	// Back to Let's Encrypt: waits again.
-	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt"), "/settings?msg=switching")
-	if got := calls(); !slices.Equal(got[2:], []string{"drop letsencrypt held", "waiting letsencrypt"}) {
-		t.Errorf("checks = %q", got)
+	// Email-only change: saved with the email title, Apply does not trigger a CA switch.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt-staging", "email", "me@example.net"), "/settings?msg=saved")
+	if titles := c.editTitles(); !slices.Equal(titles, []string{"Change the certificate contact email"}) {
+		t.Errorf("email-only edit titles = %q", titles)
 	}
-
-	// The email changes no CA: a later Apply doesn't wait.
-	wantRedirect(t, c.send("/settings/tls", "email", "me@example.net"), "/settings?msg=saved")
 	pd, err := c.s.ops.compute()
 	if err != nil || len(pd.changes) == 0 || c.s.ops.caChanges(pd) {
-		t.Fatalf("after the email: %v, %d changes", err, len(pd.changes))
+		t.Fatalf("after the email: %v, %d changes, caChanges=%v", err, len(pd.changes), c.s.ops.caChanges(pd))
+	}
+	applyPending(t, c)
+	if got := calls(); !slices.Equal(got[2:], []string{"checks letsencrypt-staging"}) {
+		t.Errorf("checks after email-only apply = %q", got[2:])
+	}
+
+	// Self-signed hides the contact email field on /settings/certificates and /settings,
+	// and ignores any hidden email field value.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "internal", "email", "not-an-email"), "/settings?msg=saved")
+	if cfg := c.cfg(); cfg.TLS.CA != config.CAInternal || cfg.TLS.Email != "me@example.net" {
+		t.Errorf("after internal: tls = %q %q", cfg.TLS.CA, cfg.TLS.Email)
+	}
+	wantContains(t, "internal certs page", c.body("/settings/certificates"), `<div data-ca-email hidden>`)
+	if strings.Contains(c.body("/settings"), "me@example.net") {
+		t.Error("/settings showed contact email while Self-signed is in use")
+	}
+	// Unchanged internal is a no-op redirect.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "internal"), "/settings")
+
+	// Back to Let's Encrypt: Apply waits again.
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt", "email", "me@example.net"), "/settings?msg=saved")
+	applyPending(t, c)
+	if got := calls(); !slices.Equal(got[3:], []string{"drop letsencrypt held", "waiting letsencrypt"}) {
+		t.Errorf("checks = %q", got[3:])
 	}
 }
 
@@ -171,8 +225,8 @@ func TestSettingsCertificatesSwitchPutsCaddyBackOnFailure(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	c.send("/settings/certificates", "ca", "letsencrypt-staging")
-	c.s.ops.wg.Wait()
+	wantRedirect(t, c.send("/settings/certificates", "ca", "letsencrypt-staging"), "/settings?msg=saved")
+	applyPending(t, c)
 	after, _ := vol.ReadHome(render.HomeCaddyJSON)
 	if !held || string(after) != string(before) {
 		t.Errorf("held %v; caddy.json after the failure:\n%s", held, after)
@@ -182,17 +236,17 @@ func TestSettingsCertificatesSwitchPutsCaddyBackOnFailure(t *testing.T) {
 	}
 }
 
-func TestSettingsCertificatesSwitchWaitsForAnotherOperation(t *testing.T) {
+func TestSettingsCertificatesSaveAllowedWhileAnotherOperationRuns(t *testing.T) {
 	c, calls := certsHarness(t)
-	before := c.readConfig()
 	c.s.ops.mu.Lock()
 	c.s.ops.busy = true
 	c.s.ops.mu.Unlock()
-	w := c.send("/settings/certificates", "ca", "internal")
-	wantStatus(t, w, http.StatusConflict)
-	wantContains(t, "busy", w.Body.String(), "Another operation is running", `value="internal" data-label="Self-signed" checked>`, "Switch to Self-signed")
-	if c.readConfig() != before || len(calls()) != 0 {
-		t.Error("switched while another operation ran")
+	wantRedirect(t, c.send("/settings/certificates", "ca", "internal"), "/settings?msg=saved")
+	if cfg := c.cfg(); cfg.TLS.CA != config.CAInternal {
+		t.Errorf("tls.ca = %q", cfg.TLS.CA)
+	}
+	if len(calls()) != 0 {
+		t.Error("saving certificates started an operation")
 	}
 }
 

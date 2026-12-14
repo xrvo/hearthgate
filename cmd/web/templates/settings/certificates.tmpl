@@ -1,10 +1,10 @@
-{{/* Settings → Certificates: switch the certificate authority (UX13). Data:
-*certsData. The switch is saved and applied at once. app.js names the button
-after the option chosen and shows the Let's Encrypt warning only for a switch
-to it. */}}
+{{/* Settings → Certificates: choose the certificate authority and contact email
+(UX13, UX18). Data: *certsData. Changes are saved to the pending edits until
+Apply runs. app.js keeps the Let's Encrypt warning, contact email field, and
+submit button in step with the form. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol wsingle">
 <div><p class="crumb"><a href="/settings">Settings</a> / Certificates</p><h1 class="h1">Where certificates come from</h1>
-<p class="ink2">The switch applies at once: Caddy at home loads it, then Hearthgate checks each hostname's new certificate.</p></div>
+<p class="ink2">Your choice is added to the pending changes; Apply switches Caddy over and checks each hostname’s new certificate.</p></div>
 {{- with .Refusal}}
 <p class="notice warn" role="alert">{{.}}</p>
 {{- end}}
@@ -12,22 +12,27 @@ to it. */}}
 {{- if .File.Managed}}
 <section class="card cardp">
 <form method="post" action="/settings/certificates" class="wform" data-ca-form>{{template "csrf" $}}{{template "configedit-hash" .File}}
-{{- range .Errs}}
-<p class="notice bad" role="alert">{{.}}</p>
-{{- end}}
+{{- template "configedit-errors" (.Errs.Except "tls.email")}}
 <fieldset class="opts">
 <legend>Certificates from</legend>
 {{- range .Options}}
-<label class="opt"><input type="radio" name="ca" value="{{.Value}}" data-label="{{.Label}}"{{if .Current}} data-current{{end}}{{if .On}} checked{{end}}> <strong>{{.Label}}{{if .Current}} <span class="cur">· in use now</span>{{end}}</strong><span class="ink2 small">{{.Text}}</span></label>
+<label class="opt"><input type="radio" name="ca" value="{{.Value}}"{{if .Current}} data-current{{end}}{{if .On}} checked{{end}}> <strong>{{.Label}}{{if .Current}} <span class="cur">· in use now</span>{{end}}</strong><span class="ink2 small">{{.Text}}</span></label>
 {{- end}}
 </fieldset>
-<div class="note warn" data-ca-warn{{if .WarnHidden}} hidden{{end}}><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/></svg><span class="wnote"><span><strong>Let’s Encrypt locks a hostname out for about an hour after 5 failed tries</strong>, so switch to it only once DNS points at the VPS.</span>
-{{- template "more" .Limits}}</span></div>
-{{- with .Others}}
-<p class="ink2 small">{{if eq . 1}}The change waiting in the tray is{{else}}The {{.}} changes waiting in the tray are{{end}} applied with it.</p>
-{{- end}}
-<div class="actions"><button class="btn" type="submit" data-switch>{{.Button}}</button><a class="btn2" href="/settings">Cancel</a></div>
+<div class="note warn" data-ca-warn{{if .WarnHidden}} hidden{{end}}><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/></svg><div class="wnote"><div><strong>Let’s Encrypt locks a hostname out for about an hour after 5 failed tries</strong>, so switch to it only once DNS points at the VPS.</div>
+{{- template "more" .Limits}}</div></div>
+<div data-ca-email{{if .EmailHidden}} hidden{{end}}>
+<div class="fld">
+<label for="email">Contact email (optional)</label>
+<input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.Email}}" data-current-email="{{.CurrentEmail}}">
+<p class="ink2 small">Rarely needed: Let’s Encrypt stopped sending expiry emails in 2025, and Caddy renews by itself.</p>
+{{- template "configedit-errors" (.Errs.For "tls.email")}}
+</div>
+</div>
+<div class="actions"><button class="btn" type="submit" data-switch>Add to the changes</button><a class="btn2" href="/settings">Cancel</a></div>
 </form>
 </section>
+{{- else if .File.Err}}
+<section class="card cardp"><p>hearthgate.yml can’t be read as it is. See <a href="/config">hearthgate.yml</a>.</p></section>
 {{- end}}
 </div>{{end}}{{end}}

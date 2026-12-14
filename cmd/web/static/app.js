@@ -277,23 +277,22 @@ document.addEventListener("click", (e) => {
   pressed();
 });
 
-// ---- Certificate switch (UX13) ------------------------------------------
-
-// The confirm page's button names the option chosen (data-label), the one in
-// use (data-current) can't be switched to, and the [data-ca-warn] note shows
-// only for a switch to Let's Encrypt.
+// ---- Certificate switch (UX13, UX18) ------------------------------------
+// Sync the Let's Encrypt note, contact email, and submit button with the form.
 function caSync(form) {
   const picked = form.querySelector("input[name=ca]:checked");
   const btn = form.querySelector("[data-switch]");
-  const warn = form.querySelector("[data-ca-warn]");
   if (!picked || !btn) return;
-  const same = picked.hasAttribute("data-current");
-  btn.disabled = same;
-  btn.textContent = same ? "Already in use" : "Switch to " + picked.getAttribute("data-label");
+  const same = picked.hasAttribute("data-current"), le = picked.value !== "internal";
+  const warn = form.querySelector("[data-ca-warn]"), box = form.querySelector("[data-ca-email]");
+  const mail = form.querySelector("input[name=email]");
+  const mailChanged = le && !!mail && mail.value.trim() !== (mail.getAttribute("data-current-email") || "");
   if (warn) warn.hidden = same || picked.value !== "letsencrypt";
+  if (box) box.hidden = !le;
+  btn.disabled = same && !mailChanged;
 }
 document.querySelectorAll("[data-ca-form]").forEach(caSync);
-document.addEventListener("change", (e) => {
+for (const ev of ["change", "input"]) document.addEventListener(ev, (e) => {
   const form = e.target instanceof Element && e.target.closest("[data-ca-form]");
   if (form) caSync(form);
 });

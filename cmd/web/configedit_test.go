@@ -246,9 +246,9 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	}
 	hash := c.hash()
 
-	wantRedirect(t, c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"internal"}, "email": {"me@example.net"}}), "/settings?msg=saved")
+	wantRedirect(t, c.post("/settings/certificates", url.Values{configHashField: {hash}, "ca": {"letsencrypt"}, "email": {"me@example.net"}}), "/settings?msg=saved")
 	doc := c.readConfig()
-	if !strings.HasPrefix(doc, configHeader) || !strings.Contains(doc, "tls:\n  email: me@example.net\n") || strings.Contains(doc, "internal") { // UX13: the CA changes only from /settings/certificates
+	if !strings.HasPrefix(doc, configHeader) || !strings.Contains(doc, "tls:\n  email: me@example.net\n") {
 		t.Errorf("saved:\n%s", doc)
 	}
 	after, err := os.Stat(c.path())
@@ -265,7 +265,7 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	}
 
 	// The form from before the save is stale now.
-	w := c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"letsencrypt"}, "email": {"other@example.net"}})
+	w := c.post("/settings/certificates", url.Values{configHashField: {hash}, "ca": {"letsencrypt"}, "email": {"other@example.net"}})
 	wantStatus(t, w, http.StatusConflict)
 	if !strings.Contains(w.Body.String(), "changed since this page was shown") {
 		t.Errorf("stale save:\n%s", w.Body)
@@ -274,10 +274,10 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 		t.Errorf("a stale save wrote:\n%s", c.readConfig())
 	}
 	// So is a form without a hash.
-	wantStatus(t, c.post("/settings/tls", url.Values{"ca": {"letsencrypt"}}), http.StatusConflict)
+	wantStatus(t, c.post("/settings/certificates", url.Values{"ca": {"letsencrypt"}}), http.StatusConflict)
 
 	// Problems come back by field, and nothing is written.
-	w = c.post("/settings/tls", url.Values{configHashField: {c.hash()}, "ca": {"letsencrypt"}, "email": {"not-an-email"}})
+	w = c.post("/settings/certificates", url.Values{configHashField: {c.hash()}, "ca": {"letsencrypt"}, "email": {"not-an-email"}})
 	wantStatus(t, w, http.StatusUnprocessableEntity)
 	if !strings.Contains(w.Body.String(), `tls.email &#34;not-an-email&#34; is not a valid email address`) ||
 		!strings.Contains(w.Body.String(), `value="not-an-email"`) {
@@ -300,9 +300,10 @@ func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 	if m := configHashInput.FindStringSubmatch(body); m == nil || m[1] != hash {
 		t.Fatalf("adopt form config-hash = %v, want %s", m, hash)
 	}
-	// POST /config/tls is removed (Certificates lives on /settings via /settings/tls).
+	// POST /config/tls and POST /settings/tls are removed (Certificates lives on /settings/certificates).
 	wantStatus(t, c.post("/config/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusNotFound)
-	wantStatus(t, c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
+	wantStatus(t, c.post("/settings/tls", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusNotFound)
+	wantStatus(t, c.post("/settings/certificates", url.Values{configHashField: {hash}, "ca": {"internal"}}), http.StatusConflict)
 	if c.readConfig() != configTestDoc {
 		t.Fatal("saved over a file changed outside")
 	}
@@ -383,7 +384,7 @@ func TestConfigHostileValuesRenderInert(t *testing.T) {
 
 	c.writeConfig(configTestDoc)
 	c.adopt()
-	w := c.post("/settings/tls", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
+	w := c.post("/settings/certificates", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
 	wantStatus(t, w, http.StatusUnprocessableEntity)
 	// UX1: the layout's theme toggle draws its icons with <svg>, so look for the injected one.
 	if b := w.Body.String(); strings.Contains(b, evil) || strings.Contains(b, "<svg onload") {
