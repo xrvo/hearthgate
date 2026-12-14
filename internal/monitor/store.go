@@ -61,6 +61,7 @@ type HistoryStore struct {
 	loadErr   error
 
 	probes  map[string]*tier[probeSlot]
+	everUp  map[string]bool // hostnames that have had at least one Up probe
 	gateway tier[gatewaySlot]
 	edge    tier[edgeSlot]
 	events  []Event
@@ -113,6 +114,7 @@ func (s *HistoryStore) SetHistoryDays(days int) {
 // reset empties every series. Call with mu held, or before sharing s.
 func (s *HistoryStore) reset() {
 	s.probes = map[string]*tier[probeSlot]{}
+	s.everUp = map[string]bool{}
 	s.gateway = tier[gatewaySlot]{}
 	s.edge = tier[edgeSlot]{}
 	s.events = nil
@@ -140,6 +142,7 @@ func (s *HistoryStore) pruneLocked(now time.Time, force bool) {
 		t.prune(minCut, hourCut)
 		if t.empty() {
 			delete(s.probes, h)
+			delete(s.everUp, h)
 		}
 	}
 	s.gateway.prune(minCut, hourCut)
@@ -174,7 +177,9 @@ func validHostname(h string) bool { return h != "" && len(h) <= maxHostnameLen }
 // Recorder
 
 // AddProbe keeps smp as the latest for its hostname and adds it to the
-// hostname's series.
+// hostname's series. A failed probe before the hostname's first success is
+// not counted in availability, so setup-time failures don't pull uptime
+// down; latency, certificate expiry and LatestProbe still record it.
 func (s *HistoryStore) AddProbe(smp ProbeSample) {
 	now := s.clock.Now()
 	smp = cloneProbe(smp)
@@ -183,30 +188,40 @@ func (s *HistoryStore) AddProbe(smp ProbeSample) {
 	if _, known := s.latestProbe[smp.Hostname]; validHostname(smp.Hostname) && (known || len(s.latestProbe) < maxStoreHostnames) {
 		s.latestProbe[smp.Hostname] = smp
 		if !s.tooFuture(now, smp.At) {
-			tr := s.probes[smp.Hostname]
-			if tr == nil {
-				tr = &tier[probeSlot]{}
-				s.probes[smp.Hostname] = tr
+			if smp.Up {
+				s.everUp[smp.Hostname] = true
 			}
-			update(s, now, tr, smp.At, func(sl *probeSlot) {
-				inc16(&sl.N)
-				if smp.Up {
-					inc16(&sl.Up)
+			countAvail := s.everUp[smp.Hostname]
+			certUnix := smp.CertExpiry.Unix()
+			hasCert := !smp.CertExpiry.IsZero() && certUnix > 0 && certUnix <= math.MaxUint32
+			if countAvail || smp.Connect > 0 || smp.TLS > 0 || hasCert {
+				tr := s.probes[smp.Hostname]
+				if tr == nil {
+					tr = &tier[probeSlot]{}
+					s.probes[smp.Hostname] = tr
 				}
-				if smp.Connect > 0 {
-					inc16(&sl.ConnN)
-					sl.Conn += float32(smp.Connect.Seconds())
-				}
-				if smp.TLS > 0 {
-					inc16(&sl.TLSN)
-					sl.TLS += float32(smp.TLS.Seconds())
-					inc16(&sl.Hist[LatencyBucket(smp.TLS)])
-				}
-				if u := smp.CertExpiry.Unix(); !smp.CertExpiry.IsZero() && u > 0 && u <= math.MaxUint32 {
-					sl.Cert = uint32(u)
-					inc16(&sl.CertN)
-				}
-			})
+				update(s, now, tr, smp.At, func(sl *probeSlot) {
+					if countAvail {
+						inc16(&sl.N)
+						if smp.Up {
+							inc16(&sl.Up)
+						}
+					}
+					if smp.Connect > 0 {
+						inc16(&sl.ConnN)
+						sl.Conn += float32(smp.Connect.Seconds())
+					}
+					if smp.TLS > 0 {
+						inc16(&sl.TLSN)
+						sl.TLS += float32(smp.TLS.Seconds())
+						inc16(&sl.Hist[LatencyBucket(smp.TLS)])
+					}
+					if hasCert {
+						sl.Cert = uint32(certUnix)
+						inc16(&sl.CertN)
+					}
+				})
+			}
 		}
 	}
 	s.dirty = true

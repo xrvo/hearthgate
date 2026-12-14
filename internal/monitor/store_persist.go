@@ -300,7 +300,33 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 	s.events = snap.Events
 	s.dropFutureLocked(now)
 	s.pruneLocked(now, true)
+	s.deriveEverUpLocked()
 	return nil
+}
+
+// deriveEverUpLocked marks every hostname whose stored slots hold at least
+// one successful probe, so a restart keeps counting later failures.
+func (s *HistoryStore) deriveEverUpLocked() {
+	s.everUp = map[string]bool{}
+	for h, t := range s.probes {
+		if tierHasUp(t) {
+			s.everUp[h] = true
+		}
+	}
+}
+
+func tierHasUp(t *tier[probeSlot]) bool {
+	for _, sl := range t.Min.V {
+		if sl.Up > 0 {
+			return true
+		}
+	}
+	for _, sl := range t.Hour.V {
+		if sl.Up > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // dropFutureLocked removes slots and events ahead of the clock (it was set
@@ -369,9 +395,11 @@ func validEvents(ev []Event) error {
 // Each slot type's ok reports whether its numbers are consistent: counts
 // within their totals, sums and ratios non-negative and finite.
 
+// probeSlot's latency and certificate counts are not capped by N: failed
+// probes before a hostname's first success record them without counting
+// toward availability.
 func (sl probeSlot) ok() bool {
-	return sl.Up <= sl.N && sl.ConnN <= sl.N && sl.TLSN <= sl.N && sl.CertN <= sl.N &&
-		nonNeg(float64(sl.Conn)) && nonNeg(float64(sl.TLS))
+	return sl.Up <= sl.N && nonNeg(float64(sl.Conn)) && nonNeg(float64(sl.TLS))
 }
 
 func (sl gatewaySlot) ok() bool {
