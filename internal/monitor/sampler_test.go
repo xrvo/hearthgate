@@ -14,6 +14,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 var dayStart = time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
@@ -446,6 +447,122 @@ func TestSamplerNotSetUp(t *testing.T) {
 	if _, ok := r.store.LatestGateway(); ok {
 		t.Error("recorded a failed read")
 	}
+}
+
+func TestSamplerResetHistoryResetsDetector(t *testing.T) {
+	skipTestTiming(t)
+	r := newRig(t, false)
+	r.probe.Set(monitor.ProbeSample{
+		Hostname: "a.example.com", Up: false,
+		Finding: &project.Finding{Hop: project.HopApp, Status: project.StatusFail, Message: "a.example.com: 502"},
+	})
+	r.gw.down.Store(true)
+	r.start(3)
+
+	// Confirm both ongoing incidents are recorded (2 probe minutes, 2 gateway ticks).
+	for range 6 {
+		r.step(3)
+	}
+	if len(eventsOf(r.store, monitor.EventHostnameDown)) != 1 {
+		t.Fatalf("before reset: hostname.down = %+v", eventsOf(r.store, monitor.EventHostnameDown))
+	}
+	if len(eventsOf(r.store, monitor.EventTunnelDown)) != 1 {
+		t.Fatalf("before reset: tunnel.down = %+v", eventsOf(r.store, monitor.EventTunnelDown))
+	}
+
+	if err := r.smp.ResetHistory(); err != nil {
+		t.Fatal(err)
+	}
+	if ev := r.store.Events(time.Time{}, dayStart.Add(48*time.Hour)); len(ev) != 0 {
+		t.Fatalf("events left after ResetHistory: %+v", ev)
+	}
+
+	// Ongoing outages must be emitted into the fresh history once debounced again.
+	for range 12 {
+		r.step(3)
+	}
+	r.finish()
+	if len(eventsOf(r.store, monitor.EventHostnameDown)) != 1 {
+		t.Errorf("after reset: hostname.down = %+v, want 1", eventsOf(r.store, monitor.EventHostnameDown))
+	}
+	if len(eventsOf(r.store, monitor.EventTunnelDown)) != 1 {
+		t.Errorf("after reset: tunnel.down = %+v, want 1", eventsOf(r.store, monitor.EventTunnelDown))
+	}
+}
+
+func TestSamplerKickGatewayInvalidatesAgents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	clk := fake.NewClock(dayStart)
+	store := monitor.NewHistoryStore(monitor.StoreOptions{Clock: clk, Logf: t.Logf})
+	hash := strings.Repeat("cd", 32)
+	dialer := &fake.Dialer{}
+	dialer.Set(45899, fake.Answer{Result: monitor.PathData, Data: render.EdgeAnswer(hash)})
+	dialer.Set(45800, fake.Answer{Result: monitor.PathOpen})
+
+	pp := monitor.NewPathProber(monitor.PathProberOptions{
+		Dialer:     dialer,
+		Clock:      clk,
+		AgentPorts: func() []int { return []int{45800} },
+		EdgeHash:   func() string { return hash },
+	})
+	pp.SetTimings(50*time.Millisecond, 50*time.Millisecond)
+
+	smp, err := monitor.NewSampler(monitor.SamplerOptions{
+		Store:   store,
+		Config:  func() (*config.Settings, error) { return testConfig("", "a.example.com"), nil },
+		Gateway: pp,
+		Clock:   clk,
+		Logf:    t.Logf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { smp.Run(runCtx); close(done) }()
+	settle := func() {
+		t.Helper()
+		for !monitor.SamplerSettled(smp, 1) || !clk.BlockUntil(ctx, 1) {
+			if ctx.Err() != nil {
+				t.Fatal("sampler never settled")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	settle()
+
+	agentCalls := func() int {
+		n := 0
+		for _, c := range dialer.Calls() {
+			if c == "gateway:45800" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Initial run probed the agent once.
+	if got := agentCalls(); got != 1 {
+		t.Fatalf("initial agent calls = %d, want 1", got)
+	}
+	// Normal 10 s tick does NOT re-probe a healthy agent.
+	clk.Advance(monitor.PathTunnelInterval)
+	settle()
+	if got := agentCalls(); got != 1 {
+		t.Fatalf("healthy agent re-probed on 10 s tick: calls = %d", got)
+	}
+
+	// Kicking SourceGateway invalidates the agent cache so the kicked run re-probes immediately.
+	smp.Kick(monitor.SourceGateway)
+	settle()
+	clk.Advance(monitor.KickMinGap)
+	waitFor(t, func() bool { return agentCalls() == 2 })
+	settle()
+
+	stop()
+	<-done
 }
 
 func waitFor(t *testing.T, ok func() bool) {

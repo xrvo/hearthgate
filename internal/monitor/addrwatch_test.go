@@ -109,11 +109,11 @@ func TestAddressWatchRemembersWhileUpAndRewritesWhenDown(t *testing.T) {
 	for range 4 {
 		h.round(TunnelDown)
 	}
-	if len(h.rewrites) != 2 || h.rewrites[1] != [2]netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("198.51.100.200")} {
+	if len(h.rewrites) != 2 || h.rewrites[1] != [2]netip.Addr{netip.MustParseAddr("198.51.100.100"), netip.MustParseAddr("198.51.100.200")} {
 		t.Fatalf("rewrites = %v", h.rewrites)
 	}
 	c, ok := h.w.Change()
-	if !ok || !c.Rewritten || c.From.String() != "192.0.2.9" || c.To.String() != "198.51.100.200" || c.Name != "vps.example.com" {
+	if !ok || !c.Rewritten || c.From.String() != "198.51.100.100" || c.To.String() != "198.51.100.200" || c.Name != "vps.example.com" {
 		t.Fatalf("Change = %+v, %v", c, ok)
 	}
 	// Back up: the message goes.
@@ -268,5 +268,64 @@ func TestAddressWatchFlappingDNSThrottled(t *testing.T) {
 	h.round(TunnelDown) // 60s == AddressRetry
 	if len(h.rewrites) != 2 || h.rewrites[1][1] != netip.MustParseAddr("198.51.100.20") {
 		t.Fatalf("expected rewrite to B after cooldown, got %v", h.rewrites)
+	}
+}
+
+// TestAddressWatchFlipABARecovery checks that an A -> B -> A DNS flip while
+// the tunnel stays down rewrites back to A instead of staying wedged on B.
+func TestAddressWatchFlipABARecovery(t *testing.T) {
+	h := newAddrHarness(t)
+	addrA := netip.MustParseAddr("203.0.113.5")
+	addrB := netip.MustParseAddr("198.51.100.10")
+
+	h.round(TunnelUp)
+	if got := h.w.knownAddr(); got != addrA {
+		t.Fatalf("known = %v, want %v", got, addrA)
+	}
+
+	// DNS moves A -> B while tunnel is down: rewrites A -> B.
+	h.addr = addrB.String()
+	h.round(TunnelDown)
+	h.round(TunnelDown)
+	if len(h.rewrites) != 1 || h.rewrites[0] != [2]netip.Addr{addrA, addrB} {
+		t.Fatalf("first rewrite = %v, want [%v -> %v]", h.rewrites, addrA, addrB)
+	}
+	if got := h.w.knownAddr(); got != addrB {
+		t.Fatalf("known after rewrite to B = %v, want %v", got, addrB)
+	}
+
+	// DNS flips back B -> A while tunnel is still down: after AddressRetry,
+	// rewrites B -> A instead of comparing A == A and staying wedged on B.
+	h.addr = addrA.String()
+	for range 6 { // 60s == AddressRetry
+		h.round(TunnelDown)
+	}
+	if len(h.rewrites) != 2 || h.rewrites[1] != [2]netip.Addr{addrB, addrA} {
+		t.Fatalf("second rewrite = %v, want [%v -> %v]", h.rewrites, addrB, addrA)
+	}
+	if h.applied != addrA || h.w.knownAddr() != addrA {
+		t.Fatalf("after A->B->A: applied=%v known=%v, want %v", h.applied, h.w.knownAddr(), addrA)
+	}
+	c, ok := h.w.Change()
+	if !ok || !c.Rewritten || c.From != addrB || c.To != addrA {
+		t.Fatalf("Change = %+v, %v", c, ok)
+	}
+}
+
+// TestAddressWatchBackwardClockReResolves checks that a backward clock jump
+// does not stall DNS re-resolution behind AddressKeep.
+func TestAddressWatchBackwardClockReResolves(t *testing.T) {
+	h := newAddrHarness(t)
+	h.round(TunnelUp)
+	if got := h.w.knownAddr(); got.String() != "203.0.113.5" {
+		t.Fatalf("known = %v", got)
+	}
+
+	// Clock jumps backward 5 minutes while DNS moves to a new IP.
+	h.now = h.now.Add(-5 * time.Minute)
+	h.addr = "198.51.100.77"
+	h.round(TunnelUp)
+	if got := h.w.knownAddr(); got.String() != "198.51.100.77" {
+		t.Fatalf("known after backward clock jump = %v, want 198.51.100.77", got)
 	}
 }

@@ -112,6 +112,16 @@ func (d *EventDetector) Retain(published []string) {
 	}
 }
 
+// Reset forgets all tracked state so ongoing incidents and baselines are
+// re-established into a fresh history.
+func (d *EventDetector) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	clear(d.hosts)
+	d.tunnel = debounce[bool]{}
+	d.tunAt = time.Time{}
+}
+
 // Probe feeds one probe of one hostname; cfg is the config it was probed
 // with (only tls.ca is read).
 func (d *EventDetector) Probe(cfg *config.Settings, s ProbeSample) {

@@ -149,7 +149,7 @@ func (w *AddressWatch) Step(ctx context.Context) {
 		w.change = nil // the tunnel is back: the message goes
 		w.downCount, w.pendingTo = 0, netip.Addr{}
 		w.mu.Unlock()
-		if known.IsValid() && now.Sub(resolvedAt) < AddressKeep {
+		if known.IsValid() && !now.Before(resolvedAt) && now.Sub(resolvedAt) < AddressKeep {
 			return
 		}
 		r, err := project.ResolveEndpoint(ctx, w.o.Lookup, name)
@@ -233,6 +233,11 @@ func (w *AddressWatch) down(ctx context.Context, name string, known netip.Addr, 
 	if w.name == name {
 		w.lastRewrite = now
 		w.change = c
+		if err == nil {
+			w.known = to
+			w.resolvedAt = now
+			w.downCount, w.pendingTo = 0, netip.Addr{}
+		}
 	}
 	w.mu.Unlock()
 }

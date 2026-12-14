@@ -188,6 +188,11 @@ func (s *Sampler) applyHistoryDays(days int) {
 
 // Kick implements Control.
 func (s *Sampler) Kick(src Source) {
+	if src == SourceGateway {
+		if inv, ok := s.o.Gateway.(interface{ InvalidateAgents() }); ok {
+			inv.InvalidateAgents()
+		}
+	}
 	if ch, ok := s.kicks[src]; ok {
 		select {
 		case ch <- struct{}{}:
@@ -199,6 +204,7 @@ func (s *Sampler) Kick(src Source) {
 // ResetHistory implements Control.
 func (s *Sampler) ResetHistory() error {
 	s.o.Store.Reset()
+	s.events.Reset()
 	return nil
 }
 
