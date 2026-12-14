@@ -3,6 +3,8 @@ package render
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -469,15 +471,20 @@ func watcherProblems(text string) []string {
 	}
 	script := wg.Command[2]
 	for _, want := range []string{"[hearthgate-watch]", "POLL=2", `while sleep "$$POLL"`, `"$$h" = "$$seen"`,
-		`wg syncconf wg0 /dev/stdin`, "exit 0", `-newer /tmp ! -newer "$$RUN/scanned"`, `read_in() { [ -f "$$1" ] && [ ! -L "$$1" ] && timeout 5 head -c "$$MAX_BYTES"`} {
+		`wg syncconf wg0 /dev/stdin`, "exit 0", `-newer /tmp ! -newer "$$RUN/scanned"`,
+		`[ -f "$$1" ] && [ ! -L "$$1" ]`, `wc -c`, `-gt "$$MAX_BYTES"`, `skipping $$oversize: exceeds $$MAX_BYTES bytes`,
+		`rm -f "$$RUN/wg0.conf"`, `printf '%s\n' "$$rest"`} {
 		if !strings.Contains(script, want) {
 			bad("the watcher lacks %q", want)
 		}
 	}
-	// Data only: nothing from the volume is sourced, evaluated or run.
+	if strings.Contains(strings.ReplaceAll(script, "$$", ""), "$") {
+		bad("the watcher has a single unescaped $ (Compose would interpolate it)")
+	}
+	// Data only: nothing from the volume is sourced, evaluated or run; POSIX printf instead of echo.
 	for _, line := range strings.Split(script, "\n") {
 		code, _, _ := strings.Cut(strings.TrimSpace(line), "# ")
-		for _, no := range []string{"eval", "source ", ". /", ". \"", "sh /", "bash", "wg-quick up", "wg-quick down", "iptables", "curl", "wget"} {
+		for _, no := range []string{"eval", "source ", ". /", ". \"", "sh /", "bash", "wg-quick up", "wg-quick down", "iptables", "curl", "wget", "echo "} {
 			if strings.HasPrefix(code, no) || strings.Contains(code, " "+no) || strings.Contains(code, "|"+no) {
 				bad("the watcher runs %q: %s", no, strings.TrimSpace(line))
 			}
@@ -490,8 +497,98 @@ func watcherProblems(text string) []string {
 }
 
 func TestWireGuardWatcher(t *testing.T) {
-	for _, p := range watcherProblems(homeComposeText(t)) {
+	home := homeComposeText(t)
+	for _, p := range watcherProblems(home) {
 		t.Error(p)
+	}
+	script := strings.ReplaceAll(parseCompose(t, home).Services["wireguard"].Command[2], "$$", "$")
+	cmd := exec.Command("/bin/sh", "-n")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sh -n on watcher script failed: %v\n%s", err, out)
+	}
+}
+
+// TestWireGuardWatcherBehavior runs the watcher's functions in /bin/sh to check
+// that oversized files fail closed (without truncation) and strip_conf removes
+// its temporary wg0.conf copy on both success and failure.
+func TestWireGuardWatcherBehavior(t *testing.T) {
+	script := strings.ReplaceAll(parseCompose(t, homeComposeText(t)).Services["wireguard"].Command[2], "$$", "$")
+	defs, _, ok := strings.Cut(script, "\nmkdir -p \"$RUN\"\n")
+	if !ok {
+		t.Fatal("watcher script lacks the expected setup marker")
+	}
+	dir := t.TempDir()
+	inDir := filepath.Join(dir, "in")
+	runDir := filepath.Join(dir, "run")
+	binDir := filepath.Join(dir, "bin")
+	for _, d := range []string{inDir, runDir, binDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := "#!/bin/sh\nif [ \"$STRIP_FAIL\" = \"1\" ]; then exit 1; fi\nprintf 'stripped\\n'\n"
+	if err := os.WriteFile(filepath.Join(binDir, "wg-quick"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Exact MAX_BYTES (65536) succeeds; MAX_BYTES+1 (65537) fails closed.
+	exact := strings.Repeat("a", 65536)
+	over := strings.Repeat("a", 65537)
+	if err := os.WriteFile(filepath.Join(inDir, "wg0.conf"), []byte(exact), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	harness := defs + fmt.Sprintf(`
+PATH=%q:"$PATH"
+IN=%q
+RUN=%q
+scan
+[ -z "$oversize" ] || { echo "exact size flagged oversize: $oversize" >&2; exit 1; }
+[ -n "$conf" ] || { echo "exact size returned empty conf" >&2; exit 1; }
+export STRIP_FAIL=0
+out=$(strip_conf) || { echo "strip_conf failed on success stub" >&2; exit 1; }
+[ "$out" = "stripped" ] || { echo "unexpected strip_conf output: $out" >&2; exit 1; }
+[ ! -e "$RUN/wg0.conf" ] || { echo "temp wg0.conf left after strip_conf success" >&2; exit 1; }
+export STRIP_FAIL=1
+if out=$(strip_conf 2>/dev/null); then echo "strip_conf succeeded on failing stub" >&2; exit 1; fi
+[ ! -e "$RUN/wg0.conf" ] || { echo "temp wg0.conf left after strip_conf failure" >&2; exit 1; }
+`, binDir, inDir, runDir)
+	cmd := exec.Command("/bin/sh", "-c", harness)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("exact/strip_conf check failed: %v\n%s", err, out)
+	}
+
+	if err := os.WriteFile(filepath.Join(inDir, "wg0.conf"), []byte(over), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overHarness := defs + fmt.Sprintf(`
+IN=%q
+RUN=%q
+scan
+[ "$oversize" = "$IN/wg0.conf" ] || { echo "oversize wg0.conf not detected: [$oversize]" >&2; exit 1; }
+[ -z "$conf" ] || { echo "oversize wg0.conf did not clear conf" >&2; exit 1; }
+`, inDir, runDir)
+	cmd = exec.Command("/bin/sh", "-c", overHarness)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("oversize wg0.conf check failed: %v\n%s", err, out)
+	}
+
+	// Normal wg0.conf + oversized sidecar file also fails closed.
+	if err := os.WriteFile(filepath.Join(inDir, "wg0.conf"), []byte("[Interface]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inDir, "rules.v4"), []byte(over), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecarHarness := defs + fmt.Sprintf(`
+IN=%q
+RUN=%q
+scan
+[ "$oversize" = "$IN/rules.v4" ] || { echo "oversize sidecar not detected: [$oversize]" >&2; exit 1; }
+[ -z "$conf" ] || { echo "oversize sidecar did not clear conf" >&2; exit 1; }
+`, inDir, runDir)
+	cmd = exec.Command("/bin/sh", "-c", sidecarHarness)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("oversize sidecar check failed: %v\n%s", err, out)
 	}
 }
 
@@ -506,6 +603,10 @@ func TestWireGuardWatcherCatchesBreaks(t *testing.T) {
 		{"from the volume", "      - /bin/sh\n      - -c\n", "      - /bin/sh\n      - /config/wg_confs/watch.sh\n", "want [/bin/sh -c"},
 		{"runs a file", "        mkdir -p \"$$RUN\"\n", "        mkdir -p \"$$RUN\"\n        . /config/wg_confs/extra\n", "runs \". /\""},
 		{"evaluates", "        mkdir -p \"$$RUN\"\n", "        mkdir -p \"$$RUN\"\n        eval \"$$conf\"\n", "runs \"eval\""},
+		{"uses echo", `printf '%s\n' "$$rest"`, `echo "$$rest"`, `runs "echo "`},
+		{"no temp cleanup", "          rm -f \"$$RUN/wg0.conf\"\n          return \"$$rc\"", "          return \"$$rc\"", `the watcher lacks "rm -f`},
+		{"no oversize guard", `-gt "$$MAX_BYTES"`, `-lt 0`, `the watcher lacks "-gt`},
+		{"unescaped dollar", `POLL=2`, `POLL=$2`, "single unescaped $"},
 		{"no start guard", `-newer /tmp ! -newer "$$RUN/scanned"`, `-newer /run ! -newer "$$RUN/scanned"`, "the watcher lacks"},
 		{"no /tmp", `tmpfs: ["/run:exec", /tmp]`, `tmpfs: ["/run:exec"]`, "dates the container's start"},
 		{"no stopgap note", "# A stopgap, and an ugly one", "# A watcher", "stopgap"},
