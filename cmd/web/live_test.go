@@ -440,9 +440,13 @@ func TestLiveReturnsWhenTheClientCancels(t *testing.T) {
 // tried would be dropped from the stream.
 func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	o := newOpsHarness(t)
+	o.useSend()
 	doc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
 	o.pending.set(doc + opsTestAgent)
 	o.apply()
+	if r := o.run(); r == nil || !r.OK {
+		t.Fatalf("apply did not succeed: %+v", r)
+	}
 
 	st, err := (&project.Project{Dir: o.dir}).LoadState()
 	if err != nil || st == nil {

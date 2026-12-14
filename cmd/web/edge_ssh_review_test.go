@@ -422,3 +422,55 @@ func TestTrustTestSerializedWithCancel(t *testing.T) {
 		}
 	}
 }
+
+// SC4: ensureDeployKey verifies id_ed25519 is a regular file before accepting
+// an existing id_ed25519.pub.
+func TestEnsureDeployKeyRequiresRegularPrivateKey(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	if _, err := e.s.ensureDeployKey(); err != nil {
+		t.Fatalf("initial ensureDeployKey: %v", err)
+	}
+	// Removing the private key while .pub stays must return an error.
+	if err := e.s.state.Remove(fileDeployKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.ensureDeployKey(); err == nil || !strings.Contains(err.Error(), fileDeployKey) {
+		t.Fatalf("ensureDeployKey without private key = %v, want error naming %s", err, fileDeployKey)
+	}
+	// A non-regular id_ed25519 (directory) must also be rejected.
+	if err := e.s.state.Mkdir(fileDeployKey, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.ensureDeployKey(); err == nil || !strings.Contains(err.Error(), fileDeployKey) {
+		t.Fatalf("ensureDeployKey with directory private key = %v, want error", err)
+	}
+}
+
+// SC4: sshOn refuses a cached test whose implicit host (Host == "") no longer
+// matches edge.address, while still accepting a test with an explicit Host.
+func TestSSHOnRejectsStaleEdgeAddress(t *testing.T) {
+	e := newEdgeHarness(t, false)
+	e.preflight = func(*remote.Client) []project.Finding {
+		return []project.Finding{{Status: project.StatusOK, Message: "ok"}}
+	}
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}}); !r.OK {
+		t.Fatalf("test: %+v", r.Result)
+	}
+	// Change edge.address in hearthgate.yml after the test passed.
+	doc := strings.Replace(edgeTestConfig, "198.51.100.7", "203.0.113.9", 1)
+	writeTestFile(t, e.dir+"/"+project.SettingsFile, doc)
+
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
+	if cfg, err := readConfig(e.dir); err != nil || cfg.Edge.SSH != nil {
+		t.Fatalf("sshOn enabled SSH after edge.address changed: err=%v ssh=%+v", err, cfg.Edge.SSH)
+	}
+
+	// An explicit Host override is unaffected by edge.address changes.
+	if r := e.postOp("/edge/ssh/test", url.Values{"user": {"ubuntu"}, "host": {"198.51.100.7"}}); !r.OK {
+		t.Fatalf("explicit host test: %+v", r.Result)
+	}
+	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?msg=ssh-on")
+	if cfg, err := readConfig(e.dir); err != nil || cfg.Edge.SSH == nil || cfg.Edge.SSH.Host != "198.51.100.7" {
+		t.Fatalf("explicit host sshOn: err=%v ssh=%+v", err, cfg.Edge.SSH)
+	}
+}

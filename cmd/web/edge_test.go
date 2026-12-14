@@ -417,15 +417,27 @@ func TestEdgeSSHNeedsAPassedTest(t *testing.T) {
 		t.Errorf("the setup doesn't show the authorized_keys command and the defaults:\n%s", body)
 	}
 
-	// A user, host or port outside the grammar never reaches SSH or the file.
-	for _, bad := range []url.Values{
-		{"user": {"root -oProxyCommand=x"}}, {"user": {"ubuntu@203.0.113.9"}}, {"user": {"a\nb"}}, {"user": {""}},
-		{"user": {"ubuntu"}, "host": {"-oProxyCommand=x"}}, {"user": {"ubuntu"}, "host": {"vps example"}},
-		{"user": {"ubuntu"}, "host": {"fe80::1%eth0"}}, {"user": {"ubuntu"}, "port": {"0"}},
-		{"user": {"ubuntu"}, "port": {"70000"}}, {"user": {"ubuntu"}, "port": {"22 -v"}},
+	// A user, host or port outside the grammar never reaches SSH or the file,
+	// and each reports the field that failed.
+	for _, tc := range []struct {
+		form url.Values
+		msg  string
+	}{
+		{url.Values{"user": {"root -oProxyCommand=x"}}, "bad-user"},
+		{url.Values{"user": {"ubuntu@203.0.113.9"}}, "bad-user"},
+		{url.Values{"user": {"a\nb"}}, "bad-user"},
+		{url.Values{"user": {""}}, "bad-user"},
+		{url.Values{"user": {"ubuntu"}, "host": {"-oProxyCommand=x"}}, "bad-host"},
+		{url.Values{"user": {"ubuntu"}, "host": {"vps example"}}, "bad-host"},
+		{url.Values{"user": {"ubuntu"}, "host": {"fe80::1%eth0"}}, "bad-host"},
+		{url.Values{"user": {"ubuntu"}, "port": {"0"}}, "bad-port"},
+		{url.Values{"user": {"ubuntu"}, "port": {"70000"}}, "bad-port"},
+		{url.Values{"user": {"ubuntu"}, "port": {"22 -v"}}, "bad-port"},
 	} {
-		wantRedirect(t, e.post("/edge/ssh/test", bad), "/edge?setup=1&msg=bad-user")
+		wantRedirect(t, e.post("/edge/ssh/test", tc.form), "/edge?setup=1&msg="+tc.msg)
 	}
+	wantAll(t, "bad-host note", e.page("?setup=1&msg=bad-host"), "isn’t an address SSH can reach")
+	wantAll(t, "bad-port note", e.page("?setup=1&msg=bad-port"), "isn’t an SSH port")
 	if len(e.callList()) > 0 {
 		t.Fatalf("ssh ran: %v", e.callList())
 	}

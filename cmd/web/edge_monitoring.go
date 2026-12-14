@@ -149,13 +149,10 @@ func (s *server) monAge(at time.Time, cadence time.Duration) monAge {
 		StaleAfter: int(monitor.StaleAfter * cadence / time.Second), Stale: monitor.Stale(at, s.now(), cadence)}
 }
 
-// edgePollCadence is how often the edge is polled; "only when asked" has no
-// cadence, so a poll goes grey after a day.
+// edgePollCadence is how often the edge is polled; "only when asked" uses
+// monitor.EdgeAskedCadence so it agrees with the rest of monitoring.
 func edgePollCadence(st monitor.Settings) time.Duration {
-	if st.EdgePollInterval <= 0 {
-		return monitor.Scaled(8 * time.Hour)
-	}
-	return monitor.Scaled(st.EdgePollInterval)
+	return st.Cadence(monitor.SourceEdge)
 }
 
 // shortSpan writes d as "42 s", "7 minutes", "3 hours".
@@ -267,11 +264,14 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 
 	// The agents' ports.
 	ag := monTile{Label: "Agents", Dot: "d-off", Src: "Probed from home every 30 s"}
+	agFresh := gwFresh && !gw.AgentsAt.IsZero() && !monitor.Stale(gw.AgentsAt, now, monitor.AgentProbeInterval)
 	switch {
 	case len(cfg.Agents) == 0:
 		ag.Value, ag.Sub = "None", "Add one on the Agents page"
 	case !haveGW || gw.AgentsAt.IsZero():
 		ag.Value, ag.Sub = "Not probed yet", plural(len(cfg.Agents), "agent")+" configured"
+	case !agFresh:
+		ag.Value, ag.Sub = "Last probe is old", "Hearthgate's monitoring may have stopped"
 	default:
 		status := map[int]monitor.AgentStatus{}
 		for _, p := range gw.Agents {
@@ -291,6 +291,8 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 			ag.Dot = "d-bad"
 		}
 		ag.Sub = strings.Join(names, " · ")
+	}
+	if haveGW && !gw.AgentsAt.IsZero() && len(cfg.Agents) > 0 {
 		ag.Age = s.monAge(gw.AgentsAt, monitor.AgentProbeInterval)
 	}
 	h.Tiles = append(h.Tiles, ag)
@@ -354,11 +356,12 @@ func (s *server) monVPS(cfg *config.Settings) *monVPS {
 		v.Empty = "Not polled yet. Hearthgate polls the edge every few minutes, and right after each operation."
 		return v
 	}
-	v.Age = s.monAge(e.At, edgePollCadence(st))
+	v.Age = s.monAge(e.At, st.Cadence(monitor.SourceEdge))
 	if !e.Installed {
 		v.Empty = "The edge directory " + edgeDirShown(cfg.SSHDir()) + " has no compose.yml yet: install the edge files first."
 		return v
 	}
+	stale := v.Age.Stale
 	want := map[string]string{}
 	if img, err := project.EdgeImages(); err == nil {
 		want["wireguard"], want["nginx"] = img.WireGuard, img.Nginx
@@ -372,12 +375,18 @@ func (s *server) monVPS(cfg *config.Settings) *monVPS {
 		if c, ok := byName[name]; ok {
 			row.Restarts = fmt.Sprintf("restarts %d", c.Restarts)
 			row.Image = c.Image
-			if c.Running {
+			switch {
+			case stale:
+				row.Dot, row.State, row.Since = "d-off", "Last poll is old", "was stopped"
+				if c.Running {
+					row.Since = "was running"
+				}
+			case c.Running:
 				row.Dot, row.State, row.Since = "d-ok", "Running", "up"
 				if !c.Started.IsZero() {
 					row.Since = "up " + shortSpan(now.Sub(c.Started))
 				}
-			} else {
+			default:
 				row.Dot, row.State, row.Since = "d-bad", "Stopped", "not running"
 			}
 			switch {
@@ -387,6 +396,9 @@ func (s *server) monVPS(cfg *config.Settings) *monVPS {
 				row.ImgPill, row.ImgText = "p-ok", "matches home"
 			default:
 				row.ImgPill, row.ImgText = "p-info", "differs from home"
+			}
+			if stale {
+				row.ImgPill = "p-off"
 			}
 		}
 		v.Containers = append(v.Containers, row)
@@ -403,7 +415,11 @@ func (s *server) monVPS(cfg *config.Settings) *monVPS {
 			return monMeter{Sub: "no reading", Meter: chart.Meter(label, 0, 1, chart.UnitBytes, chart.StatusNone, size)}
 		}
 		used := total - min(avail, total)
-		return monMeter{Sub: sub, Meter: chart.Meter(label, float64(used), float64(total), chart.UnitBytes, meterStatus(float64(used)/float64(total)), size)}
+		ms := meterStatus(float64(used) / float64(total))
+		if stale {
+			ms = chart.StatusNone
+		}
+		return monMeter{Sub: sub, Meter: chart.Meter(label, float64(used), float64(total), chart.UnitBytes, ms, size)}
 	}
 	v.Meters = []monMeter{
 		meter("Memory", e.MemTotal, e.MemAvailable, "in use, Docker included"),
@@ -539,6 +555,18 @@ func (f *followState) stop(session view.SessionID) bool {
 	}
 	cur.cancel(errFollowStopped)
 	return true
+}
+
+// reset stops any active run and clears its lines (on backup restore).
+func (f *followState) reset() {
+	f.mu.Lock()
+	cur := f.cur
+	f.cur = nil
+	f.mu.Unlock()
+	if cur != nil {
+		cur.cancel(errFollowStopped)
+	}
+	topics.Notify(view.TopicEdgeLog)
 }
 
 func (s *server) followLoop(ctx context.Context, run *followRun) {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
@@ -186,11 +187,14 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	c := newConfigHarness(t, doc)
 	c.adopt()
 	st := &fake.Store{}
-	st.AddGateway(monitor.GatewaySample{At: c.s.now(), Status: monitor.TunnelUp, Agents: []monitor.AgentPort{
-		{PathProbe: monitor.PathProbe{Port: 45801}, Status: monitor.AgentDown},
-		{PathProbe: monitor.PathProbe{Port: 45802}, Status: monitor.AgentUp},
-		{PathProbe: monitor.PathProbe{Port: 45876}, Status: monitor.AgentDown},
-	}})
+	addSample := func(now time.Time) {
+		st.AddGateway(monitor.GatewaySample{At: now, AgentsAt: now, Status: monitor.TunnelUp, Agents: []monitor.AgentPort{
+			{PathProbe: monitor.PathProbe{Port: 45801, At: now}, Status: monitor.AgentDown},
+			{PathProbe: monitor.PathProbe{Port: 45802, At: now}, Status: monitor.AgentUp},
+			{PathProbe: monitor.PathProbe{Port: 45876, At: now}, Status: monitor.AgentDown},
+		}})
+	}
+	addSample(c.s.now())
 	c.s.store = st
 	f := &agentCheckRemote{out: "45876 noname\n45801 timeout\n45802 open\n"}
 	c.s.agentEdge().remote = func(*config.Settings) (project.CheckRemote, func()) { return f, func() {} }
@@ -206,12 +210,14 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	}
 	// Within a minute nothing runs again; after it, one more check.
 	c.advance(30 * time.Second)
+	addSample(c.s.now())
 	c.body("/agents")
 	time.Sleep(50 * time.Millisecond)
 	if n := f.count(); n != 1 {
 		t.Errorf("checked %d times within a minute", n)
 	}
 	c.advance(31 * time.Second)
+	addSample(c.s.now())
 	c.body("/agents")
 	waitChecked(t, c, f, 2)
 
@@ -219,6 +225,8 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	c2 := newConfigHarness(t, configTestDoc)
 	c2.adopt()
 	c2.s.store = st
+	st2Now := c2.s.now()
+	addSample(st2Now)
 	f2 := &agentCheckRemote{}
 	c2.s.agentEdge().remote = func(*config.Settings) (project.CheckRemote, func()) { return f2, func() {} }
 	body = c2.body("/agents")
@@ -226,4 +234,62 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	if f2.count() != 0 || strings.Contains(body, "Asking the edge") || !strings.Contains(body, "Down") {
 		t.Errorf("without SSH: %d checks", f2.count())
 	}
+}
+
+// SC4: /agents gates status on monitor.Stale (so a stalled sampler never looks
+// green) and registers a live view whose agents-list region updates on
+// monitor.ChangeGateway.
+func TestAgentsStalenessAndLiveView(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	c.adopt()
+	c.s.views.Register(agentsLiveView())
+	st := &fake.Store{}
+	c.s.store = st
+
+	// Fresh sample: Answering (d-ok) and page wires up the agents live view.
+	now := c.s.now()
+	st.AddGateway(monitor.GatewaySample{
+		At:       now,
+		AgentsAt: now,
+		Status:   monitor.TunnelUp,
+		Agents:   []monitor.AgentPort{{PathProbe: monitor.PathProbe{Port: 45876, At: now}, Status: monitor.AgentUp}},
+	})
+	body := c.body("/agents")
+	wantContains(t, "/agents fresh", body,
+		`data-live-view="agents"`, `<div id="agents-list" data-live>`,
+		`<span class="dot d-ok" aria-hidden="true"></span> Answering`,
+	)
+
+	// Stalled sampler: status turns grey ("Last probe is old"), never green.
+	c.advance(5 * time.Minute)
+	staleBody := c.body("/agents")
+	wantContains(t, "/agents stale", staleBody, `<span class="dot d-off" aria-hidden="true"></span> Last probe is old`)
+	if strings.Contains(staleBody, "d-ok") || strings.Contains(staleBody, ">Answering") {
+		t.Errorf("stale agent still renders green:\n%s", staleBody)
+	}
+
+	// Live view region subscribes to ChangeGateway and reflects updated status.
+	v, ok := c.s.views.Lookup(agentsLiveName)
+	if !ok {
+		t.Fatal("agents live view not registered")
+	}
+	reg, ok := v.Region("agents-list")
+	if !ok || !reg.On.Has(monitor.ChangeGateway) {
+		t.Fatalf("agents-list region = %+v, want subscription to ChangeGateway", reg)
+	}
+	now2 := c.s.now()
+	st.AddGateway(monitor.GatewaySample{
+		At:       now2,
+		AgentsAt: now2,
+		Status:   monitor.TunnelUp,
+		Agents:   []monitor.AgentPort{{PathProbe: monitor.PathProbe{Port: 45876, At: now2}, Status: monitor.AgentUp}},
+	})
+	frag, err := reg.Render(context.Background(), c.s, view.Input{CSRF: c.csrfToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := inlineProblems(string(frag)); len(p) > 0 {
+		t.Errorf("agents-list CSP: %v", p)
+	}
+	wantContains(t, "agents-list live", string(frag), `<span class="dot d-ok" aria-hidden="true"></span> Answering`, c.csrfToken)
 }

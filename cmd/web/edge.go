@@ -346,6 +346,16 @@ var (
 	staleCountCache = map[string]staleCount{} // by data directory
 )
 
+// reset drops cached test, status and log results (on backup restore) while
+// keeping steps (which tests may override).
+func (es *edgeState) reset() {
+	es.mu.Lock()
+	es.test = nil
+	es.status = nil
+	es.logs = nil
+	es.mu.Unlock()
+}
+
 // edgeSignature is the size and mtime of what staleEdgeCount depends on.
 func (s *server) edgeSignature() string {
 	var b strings.Builder
@@ -377,6 +387,8 @@ var edgeMessages = map[string]struct{ Class, Text string }{
 	"test-first":   {"warn", "Test the connection first, then turn SSH access on."},
 	"stale-test":   {"warn", "The key you were shown isn’t the one from the latest test, so nothing was trusted: compare the key shown now."},
 	"bad-user":     {"warn", "That isn’t a user name the VPS can have: letters, digits, “.”, “_” and “-”, starting with a letter or “_”."},
+	"bad-host":     {"warn", "That isn’t an address SSH can reach: use a hostname or IP address without a port."},
+	"bad-port":     {"warn", "That isn’t an SSH port: use a number from 1 to 65535."},
 	"stop-first":   {"warn", "Confirm stopping the edge first. Nothing was changed."},
 	"follow-other": {"warn", "Another session is following the edge’s logs, for 10 minutes at most."},
 	"no-service":   {"warn", "Pick the wireguard or the nginx container."},

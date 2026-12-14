@@ -342,8 +342,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An SSE stream is not activity: the idle timeout keeps running.
-	sess, ok := s.authenticate(r, r.URL.Path != "/live")
+	// An SSE stream or static asset (such as app.js's session probe) is not
+	// activity: the idle timeout keeps running.
+	touch := r.URL.Path != "/live" && !strings.HasPrefix(r.URL.Path, "/static/")
+	sess, ok := s.authenticate(r, touch)
 	if !ok {
 		s.needSignIn(w, r)
 		return

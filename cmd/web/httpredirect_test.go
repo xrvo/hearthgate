@@ -163,3 +163,75 @@ func TestValidHostHeader(t *testing.T) {
 		}
 	}
 }
+
+type deadlineSpyConn struct {
+	net.Conn
+	mu       sync.Mutex
+	lastRead time.Time
+	inRead   chan struct{}
+	unblock  chan struct{}
+	once     sync.Once
+}
+
+func (d *deadlineSpyConn) Read(p []byte) (int, error) {
+	d.once.Do(func() {
+		close(d.inRead)
+		<-d.unblock
+	})
+	if len(p) == 0 {
+		return 0, nil
+	}
+	p[0] = tlsHandshakeRec
+	return 1, nil
+}
+
+func (d *deadlineSpyConn) SetDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.lastRead = t
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *deadlineSpyConn) SetReadDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.lastRead = t
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *deadlineSpyConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// SC4: a concurrent SetDeadline/SetReadDeadline (such as HandshakeContext
+// cancelling) during sniff must not be overwritten when TLS byte 0x16 restores
+// the read deadline.
+func TestSniffConnDeadlineRestoreRace(t *testing.T) {
+	spy := &deadlineSpyConn{
+		inRead:  make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	sc := &sniffConn{Conn: spy}
+	initial := time.Now().Add(time.Minute)
+	sc.SetReadDeadline(initial)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var b [1]byte
+		if n, err := sc.Read(b[:]); err != nil || n != 1 || b[0] != tlsHandshakeRec {
+			t.Errorf("Read = (%d, %v, %x)", n, err, b[0])
+		}
+	}()
+
+	<-spy.inRead
+	cancelled := time.Now().Add(-time.Second)
+	sc.SetDeadline(cancelled)
+	close(spy.unblock)
+	<-done
+
+	spy.mu.Lock()
+	got := spy.lastRead
+	spy.mu.Unlock()
+	if !got.Equal(cancelled) {
+		t.Fatalf("restored read deadline = %v, want cancelled %v (initial was %v)", got, cancelled, initial)
+	}
+}

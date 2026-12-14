@@ -107,9 +107,17 @@ func (s *server) ensureDeployKey() (deployKey, error) {
 	deployKeyMu.Lock()
 	defer deployKeyMu.Unlock()
 	if k, err := s.readDeployKey(); err == nil {
-		return k, nil
+		info, err := s.state.Lstat(fileDeployKey)
+		if err == nil && info.Mode().IsRegular() {
+			return k, nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return deployKey{}, err
+		}
+		return deployKey{}, errors.New("the data folder holds " + fileDeployPublic + " without a regular " + fileDeployKey +
+			"; remove both to make a new key")
 	}
-	if _, err := s.state.Stat(fileDeployKey); err == nil {
+	if _, err := s.state.Lstat(fileDeployKey); err == nil {
 		return deployKey{}, errors.New("the data folder holds " + fileDeployKey + " without a readable " + fileDeployPublic +
 			"; remove both to make a new key")
 	}
@@ -478,7 +486,16 @@ func (s *server) sshTestPost(w http.ResponseWriter, r *http.Request) {
 		cand, err = s.candidate(user, host, port, "")
 	}
 	if !ok || err != nil || cand.Edge.SSH == nil {
-		http.Redirect(w, r, "/edge?setup=1&msg=bad-user", http.StatusSeeOther)
+		msg := "bad-user"
+		switch {
+		case !config.ValidSSHUser(strings.TrimSpace(user)):
+			msg = "bad-user"
+		case strings.TrimSpace(host) != "" && !config.ValidAddress(strings.TrimSpace(host)):
+			msg = "bad-host"
+		case !ok:
+			msg = "bad-port"
+		}
+		http.Redirect(w, r, "/edge?setup=1&msg="+msg, http.StatusSeeOther)
 		return
 	}
 	if _, err := s.ensureDeployKey(); err != nil {
@@ -700,6 +717,12 @@ func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
 		return
 	}
+	if t.Host == "" {
+		if cfg, err := readConfig(s.dir); err == nil && hostOf(t.Target) != cfg.Edge.Address {
+			http.Redirect(w, r, "/edge?setup=1&msg=test-first", http.StatusSeeOther)
+			return
+		}
+	}
 	if err := s.setEdgeSSH(&config.SSHSettings{Host: t.Host, Port: t.Port, User: t.User, Dir: t.Dir}); err != nil {
 		s.log.Printf("writing edge.ssh: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "SSH access is still off", sentence("hearthgate.yml couldn't be written: "+err.Error()))
@@ -806,7 +829,7 @@ func (s *server) setupView(cfg *config.Settings, q url.Values) *setupView {
 		v.Test = t
 		v.Running = !t.Done
 		v.TestedFor = t.Target == target && t.Port == port
-		v.Ready = v.TestedFor && t.ready(s.now())
+		v.Ready = v.TestedFor && t.ready(s.now()) && (t.Host != "" || hostOf(t.Target) == cfg.Edge.Address)
 	}
 	return v
 }

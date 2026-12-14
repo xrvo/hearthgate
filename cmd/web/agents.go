@@ -18,15 +18,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"html/template"
 	"net/http"
 	"strconv"
 	"sync"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 )
+
+const agentsLiveName = "agents"
 
 func init() {
 	addRoute("GET", "/agents", (*server).agentsPage)
@@ -35,6 +40,25 @@ func init() {
 	addRoute("POST", "/agents/add", (*server).agentAdd)
 	addRoute("POST", "/agents/edit", (*server).agentEdit)
 	addRoute("POST", "/agents/remove", (*server).agentRemove)
+	views.Register(agentsLiveView())
+}
+
+func agentsLiveView() view.View[*server] {
+	return view.View[*server]{Name: agentsLiveName, Regions: []view.Region[*server]{
+		{ID: "agents-list", On: monitor.ChangeGateway | view.TopicProgress | view.TopicPending,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				f, err := s.configEdit().load()
+				if err != nil || f.Err != nil {
+					return "", nil
+				}
+				d := &agentsData{File: f, Fixed: agentConsts, CSRF: in.CSRF}
+				for _, a := range f.Doc.Agents {
+					d.Agents = append(d.Agents, agentRowOf(a))
+				}
+				s.agentStatuses(d.Agents)
+				return s.fragment("agents/index", "agents-list", d)
+			}},
+	}}
 }
 
 var agentMessages = map[string]string{
@@ -59,6 +83,7 @@ type agentsData struct {
 	File    *configFile
 	Agents  []agentRow
 	Fixed   agentFixed
+	CSRF    string
 	Msg     string
 	Refusal string
 	Errs    []string
@@ -132,13 +157,13 @@ func (s *server) renderAgents(w http.ResponseWriter, r *http.Request, status int
 	if !ok {
 		return
 	}
-	d.File, d.Fixed = f, agentConsts
+	d.File, d.Fixed, d.CSRF = f, agentConsts, mustSession(r).csrf
 	d.Agents = nil
 	for _, a := range f.Doc.Agents {
 		d.Agents = append(d.Agents, agentRowOf(a))
 	}
 	s.agentStatuses(d.Agents) // CM3
-	s.render(w, r, status, "agents/index", page{Title: "Agents", Nav: "agents", Data: d})
+	s.render(w, r, status, "agents/index", page{Title: "Agents", Nav: "agents", Data: d, Live: s.liveOn(agentsLiveName, nil)})
 }
 
 func (s *server) renderAgentForm(w http.ResponseWriter, r *http.Request, status int, d *agentFormData) {
@@ -347,11 +372,13 @@ func (s *server) agentEdge() *agentEdge {
 // down, it shows the edge check's reason, and starts a check in the
 // background when one is due; the page shows its answer on the next load.
 func (s *server) agentStatuses(rows []agentRow) {
+	now := s.now()
 	gw, haveGW := s.reader().LatestGateway()
-	probed := map[int]monitor.AgentStatus{}
+	gwFresh := haveGW && !monitor.Stale(gw.At, now, monitor.GatewayStatusInterval)
+	probed := map[int]monitor.AgentPort{}
 	if haveGW {
 		for _, p := range gw.Agents {
-			probed[p.Port] = p.Status
+			probed[p.Port] = p
 		}
 	}
 	cfg, err := readConfig(s.dir)
@@ -361,15 +388,22 @@ func (s *server) agentStatuses(rows []agentRow) {
 	anyDown := false
 	for i := range rows {
 		r := &rows[i]
-		st, ok := probed[r.Port]
+		p, ok := probed[r.Port]
+		at := p.At
+		if at.IsZero() {
+			at = gw.AgentsAt
+		}
+		stale := !gwFresh || monitor.Stale(at, now, monitor.AgentProbeInterval)
 		switch {
-		case !ok || st == monitor.AgentUnknown:
+		case !ok || p.Status == monitor.AgentUnknown:
 			r.Status = agentStatus{Text: "Not probed yet", Dot: "d-off"}
-		case st == monitor.AgentUp:
+		case stale:
+			r.Status = agentStatus{Text: "Last probe is old", Dot: "d-off"}
+		case p.Status == monitor.AgentUp:
 			r.Status = agentStatus{Text: "Answering", Dot: "d-ok"}
-		case st == monitor.AgentNoTunnel:
+		case p.Status == monitor.AgentNoTunnel:
 			r.Status = agentStatus{Text: "No tunnel", Dot: "d-off"}
-		case st == monitor.AgentNotOnEdge:
+		case p.Status == monitor.AgentNotOnEdge:
 			r.Status = agentStatus{Text: "Not on the edge yet: apply it", Dot: "d-warn"}
 		default:
 			r.Status = agentStatus{Text: "Down", Dot: "d-bad", Down: true}
@@ -418,5 +452,6 @@ func (s *server) kickAgentCheck(e *agentEdge, cfg *config.Settings) {
 		}
 		defer done()
 		e.checker.Run(s.ctx, c, cfg, s.now())
+		topics.Notify(view.TopicProgress)
 	}()
 }

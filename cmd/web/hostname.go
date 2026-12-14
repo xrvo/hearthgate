@@ -137,9 +137,11 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusNotFound, hostPage, page{Title: "Hostname", Nav: "hostnames", Data: d})
 		return
 	}
+	name = d.Status.Name
+	d.Name = name
 	d.Method = hostMethod{HandshakeOnly: slices.Contains(s.monitorSettings().HandshakeOnly, name), Can: s.control != nil}
 	d.Remove = s.hostRemove()
-	d.Retry = s.hostRetry(cfg, d.Status.Name)
+	d.Retry = s.hostRetry(cfg, name)
 	s.render(w, r, http.StatusOK, hostPage, page{
 		Title: name, Nav: "hostnames", Data: d,
 		Live: s.liveOn(hostViewName, map[string]string{"name": name, "range": rg.Key}),
@@ -166,14 +168,19 @@ func (s *server) hostnameMethod(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusConflict, "Monitoring isn’t running", "The probe method is a monitoring setting, and monitoring hasn’t started.")
 		return
 	}
-	if cfg == nil || hostEntry(cfg, name) < 0 || (method != "http" && method != "tls") {
+	idx := -1
+	if cfg != nil {
+		idx = hostEntry(cfg, name)
+	}
+	if idx < 0 || (method != "http" && method != "tls") {
 		s.message(w, r, http.StatusNotFound, "No such hostname", "That hostname isn’t published, so there is nothing to change.")
 		return
 	}
+	canon := cfg.Publish[idx].Hostname
 	err := s.control.Update(func(set *monitor.Settings) error {
-		set.HandshakeOnly = slices.DeleteFunc(slices.Clone(set.HandshakeOnly), func(h string) bool { return strings.EqualFold(h, name) })
+		set.HandshakeOnly = slices.DeleteFunc(slices.Clone(set.HandshakeOnly), func(h string) bool { return strings.EqualFold(h, canon) })
 		if method == "tls" {
-			set.HandshakeOnly = append(set.HandshakeOnly, strings.ToLower(name))
+			set.HandshakeOnly = append(set.HandshakeOnly, strings.ToLower(canon))
 		}
 		return nil
 	})
@@ -183,7 +190,7 @@ func (s *server) hostnameMethod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.control.Kick(monitor.SourceProbe)
-	http.Redirect(w, r, "/hostname?name="+url.QueryEscape(name)+"&msg=method", http.StatusSeeOther)
+	http.Redirect(w, r, "/hostname?name="+url.QueryEscape(canon)+"&msg=method", http.StatusSeeOther)
 }
 
 func hostEntry(cfg *config.Settings, name string) int {
@@ -279,6 +286,12 @@ func hopRows(cfg *config.Settings, p monitor.ProbeSample, have, stale, handshake
 		rows[0].Sub = "resolves to " + strings.Join(p.DNSAddrs, ", ")
 	case p.DNS == monitor.DNSEdge:
 		rows[0].Sub = "resolves to the edge"
+	case p.DNS == monitor.DNSMissing:
+		rows[0].State, rows[0].Sub = monitor.MapWarn, "no DNS record found"
+	case p.DNS == monitor.DNSElsewhere && len(p.DNSAddrs) > 0:
+		rows[0].State, rows[0].Sub = monitor.MapWarn, "resolves to "+strings.Join(p.DNSAddrs, ", ")+" instead of the edge"
+	case p.DNS == monitor.DNSElsewhere:
+		rows[0].State, rows[0].Sub = monitor.MapWarn, "does not point to the edge"
 	default:
 		rows[0].Sub = "not compared with the edge"
 	}

@@ -22,7 +22,9 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/xrvo/hearthgate/internal/backup"
+	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
@@ -467,5 +469,146 @@ func TestCheckRestoreRejectsInvalidContents(t *testing.T) {
 		if _, err := checkRestore(c); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// SC4: a restore whose Prepare fails leaves an active wizard's caddy-hold
+// intact; a succeeding restore renders caddy.json without the hold and drops
+// caddy-hold only after Prepare/ApplyPlan succeed.
+func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
+	st, err := newTestState(t).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsBackup, err := backup.Seal(backup.Contents{
+		Created: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
+		Hearth:  "dev",
+		Files: map[string][]byte{
+			project.SettingsFile: []byte("edge:\n  address: vps.example.net\npublish:\n  photos.example.net: immich-server:2283\n"),
+			project.StateFile:    st,
+		},
+	}, backupPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b := newBackupHarness(t)
+	writeTestFile(t, filepath.Join(b.s.state.Name(), fileWizardRun), "1\n")
+	if err := b.s.ops.project().HoldCaddy(); err != nil {
+		t.Fatal(err)
+	}
+
+	failDNS := true
+	b.s.wizard().lookup = func(context.Context, string) ([]string, error) {
+		if failDNS {
+			return nil, errors.New("dns down")
+		}
+		return []string{"198.51.100.7"}, nil
+	}
+	w := b.upload(dnsBackup, backupPass, false)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("failed Prepare: status %d, want 409\n%s", w.Code, w.Body)
+	}
+	if _, err := os.Lstat(filepath.Join(b.s.dir, project.CaddyHoldFile)); err != nil {
+		t.Fatalf("caddy-hold was removed before Prepare succeeded: %v", err)
+	}
+	if !b.s.ops.project().CaddyHeld() {
+		t.Fatal("CaddyHeld() = false after failed Prepare")
+	}
+	if _, err := b.s.state.Lstat(fileWizardRun); err != nil {
+		t.Fatalf("wizard-run was removed before Prepare succeeded: %v", err)
+	}
+
+	// Once Prepare succeeds, caddy.json is rendered without the hold and both
+	// caddy-hold and wizard-run are gone.
+	failDNS = false
+	resolveCaches.Delete(b.s.ops)
+	if w := b.upload(dnsBackup, backupPass, false); w.Code != http.StatusOK {
+		t.Fatalf("succeeding restore: %d\n%s", w.Code, w.Body)
+	}
+	if _, err := os.Lstat(filepath.Join(b.s.dir, project.CaddyHoldFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("caddy-hold survived restore: %v", err)
+	}
+	if _, err := b.s.state.Lstat(fileWizardRun); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("wizard-run survived restore: %v", err)
+	}
+	caddyData, err := os.ReadFile(filepath.Join(b.out, filepath.FromSlash(strings.TrimPrefix(render.HomeCaddyJSON, render.HomePrefix))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(caddyData, []byte(`"disable_certificates": true`)) {
+		t.Errorf("restored caddy.json still holds certificates back")
+	}
+}
+
+// SC4: restore clears caddy-kick (and renders caddy.json without the old kick
+// @id), kickStates, wizards, cached edge status/logs, and stops/clears any
+// active Follow run.
+func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
+	file, _ := makeBackup(t)
+	b := newBackupHarness(t)
+	b.setUp()
+
+	// Seed every pre-restore piece of state.
+	writeTestFile(t, filepath.Join(b.s.dir, project.CaddyKickFile), "1797162699\n")
+	k := b.s.kicks()
+	k.mu.Lock()
+	k.lastAuto = b.s.now()
+	k.mu.Unlock()
+	b.s.wizard().d.Addr = "203.0.113.99"
+	b.s.edge().setStatus(&edgeStatus{At: b.s.now(), Running: map[string]bool{"nginx": true}})
+	b.s.edge().mu.Lock()
+	b.s.edge().logs = &edgeLogs{Service: "nginx", Lines: []string{"old line"}}
+	b.s.edge().mu.Unlock()
+
+	// Start an active follow loop (with a blocked/fast fake logs step).
+	fastFollow(t)
+	b.s.edge().steps.logs = func(ctx context.Context, _ *remote.Client, _ *config.Settings, _ string, _ int, p project.Progress) error {
+		p.Emit(project.Event{Kind: project.EventLog, Edge: true, Text: "pre-restore log"})
+		return nil
+	}
+	if !b.s.follow().start(b.s, "nginx", idOf(b.token)) {
+		t.Fatal("follow().start returned false")
+	}
+
+	if w := b.upload(file, backupPass, true); w.Code != http.StatusOK {
+		t.Fatalf("restore: %d\n%s", w.Code, w.Body)
+	}
+	// Follow goroutine must stop promptly and its kept lines be cleared.
+	done := make(chan struct{})
+	go func() {
+		b.s.follow().wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("followLoop did not stop on restore")
+	}
+	if v := b.s.follow().view(b.s, ""); v.Active || len(v.Lines) != 0 {
+		t.Errorf("follow state survived restore: %+v", v)
+	}
+	if _, err := os.Lstat(filepath.Join(b.s.dir, project.CaddyKickFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("caddy-kick survived restore: %v", err)
+	}
+	caddyData, err := os.ReadFile(filepath.Join(b.out, filepath.FromSlash(strings.TrimPrefix(render.HomeCaddyJSON, render.HomePrefix))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(caddyData, []byte(render.CaddyKickPrefix)) {
+		t.Errorf("restored caddy.json still carries pre-restore kick @id")
+	}
+	if _, loaded := kickStates.Load(b.s); loaded {
+		t.Error("kickStates entry survived restore")
+	}
+	if _, loaded := wizards.Load(b.s); loaded {
+		t.Error("wizards entry survived restore")
+	}
+	es := b.s.edge()
+	es.mu.Lock()
+	hasStatus, hasLogs, hasTest := es.status != nil, es.logs != nil, es.test != nil
+	es.mu.Unlock()
+	if hasStatus || hasLogs || hasTest {
+		t.Errorf("edge state survived restore: status=%v logs=%v test=%v", hasStatus, hasLogs, hasTest)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"runtime"
 	"slices"
@@ -447,4 +448,97 @@ func TestEdgeMarksSavedBaselineHasNoKeys(t *testing.T) {
 	h.gateway(2*time.Second, 0)
 	h.m.check()
 	h.wantSeen(seenByHandshake, pathWG)
+}
+
+// SC4: resetEdgeMarks clears the running edgeMarker's in-memory baseline so
+// pre-restore entries are neither re-persisted nor used to auto-mark restored
+// files.
+func TestEdgeMarksResetOnRestore(t *testing.T) {
+	h := newMarksHarness(t)
+	if len(h.m.onEdge) == 0 {
+		t.Fatal("expected seeded onEdge baseline")
+	}
+	if err := h.s.resetEdgeMarks(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.s.state.Lstat(fileEdgeOnEdge); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("edge-onedge.json still exists: %v", err)
+	}
+	// Simulate a restored bundle where all edge files are uncopied (waiting)
+	// and wg0.conf keys differ from the pre-restore baseline.
+	if err := h.s.state.Remove(fileEdgeCopied); err != nil {
+		t.Fatal(err)
+	}
+	h.edit(pathWG, swapKey)
+	h.m.check()
+	if len(h.m.onEdge) != 0 {
+		t.Errorf("pre-restore onEdge survived reset: %v", h.m.onEdge)
+	}
+	if _, err := h.s.state.Lstat(fileEdgeOnEdge); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("edge-onedge.json was re-persisted after reset: %v", err)
+	}
+	// Even with a fresh tunnel handshake after the restore, nothing is falsely
+	// marked because there is no baseline from before the restore.
+	h.advance(10 * time.Second)
+	h.gateway(time.Second, 0)
+	h.m.check()
+	h.wantNoSeen()
+}
+
+// SC4: byAgent checks each newly added port's individual probe timestamp
+// rather than g.AgentsAt (the oldest agent's timestamp), so adding a 2nd agent
+// marks nginx.conf as soon as the new agent answers.
+func TestEdgeMarksByAgentPerAgentFreshness(t *testing.T) {
+	h := newMarksHarness(t)
+	h.addAgent("9000")
+	h.m.check()
+	h.advance(10 * time.Second)
+	h.gateway(time.Second, time.Second, agentPort(9000, true))
+	h.m.check()
+	h.wantSeen(seenByAgent, pathNginx)
+
+	// Add a 2nd agent later; agent 9000's last probe is old (before this
+	// change and even stale), while the new agent 9001 was probed fresh after
+	// the change.
+	h.advance(10 * time.Minute)
+	h.addAgent("9001")
+	h.m.check()
+	wantStrings(t, "2nd agent waiting", h.stale(), []string{pathNginx})
+
+	h.advance(10 * time.Second)
+	oldAt := h.now().Add(-5 * time.Minute) // stale and before change
+	freshAt := h.now().Add(-time.Second)   // fresh and after change
+	a1 := agentPort(9000, true)
+	a1.At = oldAt
+	a2 := agentPort(9001, true)
+	a2.At = freshAt
+	h.fs.AddGateway(monitor.GatewaySample{
+		At:       h.now().Add(-time.Second),
+		Status:   monitor.TunnelUp,
+		AgentsAt: oldAt,
+		Agents:   []monitor.AgentPort{a1, a2},
+	})
+	h.m.check()
+	wantStrings(t, "marked by 2nd agent's own fresh probe", h.stale(), nil)
+	if ev := h.seen(); len(ev) != 2 || ev[1].By != seenByAgent {
+		t.Fatalf("events = %+v, want 2 seenByAgent events", ev)
+	}
+
+	// Conversely, if a newly added 3rd agent's own probe is stale or predates
+	// the change, nginx.conf stays waiting.
+	h.advance(10 * time.Minute)
+	h.addAgent("9002")
+	h.m.check()
+	h.advance(10 * time.Second)
+	a3 := agentPort(9002, true)
+	a3.At = h.now().Add(-time.Minute) // before the change
+	a1.At = h.now().Add(-time.Second)
+	h.fs.AddGateway(monitor.GatewaySample{
+		At:       h.now().Add(-time.Second),
+		Status:   monitor.TunnelUp,
+		AgentsAt: a3.At,
+		Agents:   []monitor.AgentPort{a1, a3},
+	})
+	h.m.check()
+	wantStrings(t, "3rd agent predates change", h.stale(), []string{pathNginx})
 }
