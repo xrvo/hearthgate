@@ -216,11 +216,11 @@ func TestLiveNeedsASessionAndStartsWithEveryRegion(t *testing.T) {
 	if got["a"] != "a=0 host=&lt;b&gt;" || got["b"] != "b" {
 		t.Errorf("regions %q", got)
 	}
-	if _, ok := got[regionStrip]; !ok {
-		t.Errorf("no strip in %q", got)
+	if _, ok := got[regionControl]; !ok {
+		t.Errorf("no control in %q", got)
 	}
-	if _, ok := got[regionTray]; !ok {
-		t.Errorf("no tray in %q", got)
+	if _, ok := got[regionPanel]; !ok {
+		t.Errorf("no panel in %q", got)
 	}
 
 	// A wrapper that hides SetWriteDeadline (here the recorder) is refused.
@@ -519,6 +519,17 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	const k = "abc+def/ghi="
 	if !holdsSecret("<p>abc&#43;def/ghi&#61;</p>", []string{k}) || !holdsSecret("x"+k, []string{k}) || holdsSecret("abc def", []string{k}) {
 		t.Error("holdsSecret is wrong")
+	}
+	// UX21a: diff.Redact's WireGuard placeholder in ops-panel diffs isn't
+	// dropped as a false positive, while real keys or tampered lines still are.
+	if holdsSecret(`<span class="dl same">  PrivateKey = &lt;redacted 0123abcd&gt;</span>`, nil) {
+		t.Error("holdsSecret falsely dropped diff.Redact placeholder")
+	}
+	if !holdsSecret(`<span class="dl same">  PrivateKey = &lt;redacted 0123abcd&gt;REALKEY</span>`, nil) {
+		t.Error("holdsSecret missed tampered redacted line")
+	}
+	if !holdsSecret(`<span class="dl same">  PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</span>`, nil) {
+		t.Error("holdsSecret missed raw WireGuard key")
 	}
 }
 

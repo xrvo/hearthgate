@@ -48,8 +48,8 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 
 	// An agent: nginx.conf alone, a reload, no wait for the tunnel.
 	o.pending.set(sshDoc + opsTestAgent)
-	if body := o.get("/review", o.token).Body.String(); !strings.Contains(body, "Apply sends the files that differ to the VPS over SSH") || strings.Contains(body, "can’t send") {
-		t.Errorf("review:\n%s", body)
+	if body := o.get("/changes", o.token).Body.String(); !strings.Contains(body, "Apply sends 1 file over SSH and reloads nginx.") || strings.Contains(body, "can’t send") {
+		t.Errorf("changes:\n%s", body)
 	}
 	result = &project.EdgeSend{Same: []string{"compose.yml", "wireguard/wg0.conf", "wireguard/edge-noflush.rules"},
 		Sent: []string{"nginx/nginx.conf"}, Actions: []render.Action{render.ActionEdgeNginxReload}, Copied: true}
@@ -73,8 +73,8 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 		t.Errorf("run: %+v", r)
 	}
 
-	// nginx -t refuses: Apply fails, says so, and only what the edge has is
-	// marked.
+	// nginx -t refuses: Apply fails, rolls back home and edge-applied.json,
+	// says so, and leaves the pending edit ready to fix or retry (UX21a).
 	o.calls = nil
 	o.pending.set(sshDoc + strings.Replace(opsTestAgent, "45801", "45803", 1))
 	result = &project.EdgeSend{Same: []string{"compose.yml"}, Sent: []string{"nginx/nginx.conf"},
@@ -83,10 +83,16 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 	o.apply()
 	wantStrings(t, "calls", o.callList(), []string{"send edge deploy@198.51.100.7"})
 	r = o.run()
-	if r.OK || !strings.Contains(r.Result.Text, "The home files are written, but nginx -t refused the new nginx.conf") || r.Result.Link != "/edge" {
+	if r.OK || !strings.Contains(r.Result.Text, "Nginx -t refused the new nginx.conf") ||
+		!strings.Contains(r.Result.Rollback, "Home kept its previous files") || r.Result.Link != "/edge" {
 		t.Errorf("run: %+v", r.Result)
 	}
-	wantStrings(t, "stale after a refused nginx -t", stale(), []string{"nginx/nginx.conf"})
+	// edge-applied.json was restored to the previous version, so nothing is stale
+	// on the edge, while the pending change stays in Changes for retry.
+	wantStrings(t, "stale after rollback", stale(), nil)
+	if pd, err := o.s.ops.compute(); err != nil || len(pd.changes) == 0 {
+		t.Errorf("pending after rollback: %v %v", pd, err)
+	}
 }
 
 func TestEdgePageOffersUpdateOnDrift(t *testing.T) {

@@ -28,12 +28,12 @@ echo "== The Edge page's operations, SSH access, and the edit flows"
 if [ "${SSH_OK:-0}" != 1 ] || [ "$(docker inspect -f '{{.State.Running}}' e2e-agent 2>/dev/null)" != true ]; then
 	skip "the Edge page's operations and the edit flows (needs case 70's SSH-installed edge and case 72's agent)"
 else
-	# op_wait [seconds]: until the operation in the page's strip ends; prints
+	# op_wait [seconds]: until the operation on /ops ends; prints
 	# ok, fail, or running when it didn't end in time.
 	op_wait() {
 		local html _
 		for _ in $(seq 1 "$(( ${1:-120} / 2 ))"); do
-			html=$(ui_get /settings)
+			html=$(ui_get /ops)
 			case $html in
 			*'class="op op-ok"'*) echo ok; return 0 ;;
 			*'class="op op-fail"'*) echo fail; return 0 ;;
@@ -81,9 +81,9 @@ else
 	# WireGuard, and the edge's 443 is on this host, not at the VPS's address.
 	apply() {
 		local review rc
-		review=$(ui_get /review)
-		rc=$(ui_post /review /apply --data-urlencode "hash=$(ui_field "$review" hash)")
-		[ "$rc" = 303 ] && [ "$(op_wait 240)" != running ] && grep -q 'Update the edge done' <<<"$(ui_text /settings)" && rc="$rc sent"
+		review=$(ui_get /changes)
+		rc=$(ui_post /changes /apply --data-urlencode "hash=$(ui_field "$review" hash)")
+		[ "$rc" = 303 ] && [ "$(op_wait 240)" != running ] && grep -q 'Update the edge done' <<<"$(ui_text /ops)" && rc="$rc sent"
 		echo "$rc"
 	}
 
@@ -196,7 +196,7 @@ else
 	if [ "$rc" = 303 ] && grep -qE '^[[:space:]]*user:[[:space:]]*hearthgate$' <<<"$cfg_yml"; then pass "Turn on SSH access writes edge.ssh again"; else fail "Turn on SSH access writes edge.ssh again ($rc)"; fi
 	out=$(op_run /edge /edge/status)
 	if [ "$out" = "303 ok" ]; then pass "Ask the edge works again over SSH"; else fail "Ask the edge works again over SSH ($out)"; ui_text /ops | tail -c 400; fi
-	if ui_wait 20 /review 'Nothing to apply'; then pass "turning SSH access off and on leaves nothing to apply"; else fail "turning SSH access off and on leaves nothing to apply"; fi
+	if ui_wait 20 /changes 'Nothing to apply'; then pass "turning SSH access off and on leaves nothing to apply"; else fail "turning SSH access off and on leaves nothing to apply"; fi
 
 	echo "-- Undo and Discard"
 	docker rm -f e2e-alt >/dev/null 2>&1 || true
@@ -207,23 +207,23 @@ else
 	app=$(docker inspect -f '{{.Config.Hostname}}' e2e-app)
 	edit_agent() { ui_post "/agents/edit?name=whoami" /agents/edit --data-urlencode name=whoami --data-urlencode new-name=whoami --data-urlencode "target=$1" --data-urlencode port=45800; }
 	edit_host() { ui_post "/hostnames/edit?name=app.e2e.test" /hostnames/edit --data-urlencode hostname=app.e2e.test --data-urlencode new-hostname=app.e2e.test --data-urlencode "target=$1"; }
-	# revert <action>: the Undo or Discard button on Review, with its own hash.
+	# revert <action>: the Undo or Discard button on Changes, with its own hash.
 	revert() {
 		local h
-		h=$(ui_get /review)
-		ui_post_loc /review "$1" --data-urlencode "config-hash=$(ui_field "<${h#*action=\"$1\"}" config-hash)" --data-urlencode back=/review
+		h=$(ui_get /changes)
+		ui_post_loc /changes "$1" --data-urlencode "config-hash=$(ui_field "<${h#*action=\"$1\"}" config-hash)" --data-urlencode back=/changes
 	}
 	sum0=$(cfg_sum)
 	r1=$(edit_agent e2e-alt:80)
 	sum1=$(cfg_sum)
 	r2=$(edit_host e2e-alt:80)
 	sum2=$(cfg_sum)
-	if [ "$r1 $r2" = "303 303" ] && [ "$sum0" != "$sum1" ] && [ "$sum1" != "$sum2" ] && ui_wait 10 /review 'action="/config/undo"'; then pass "two edits are pending, with Undo on Review"; else fail "two edits are pending, with Undo on Review ($r1 $r2)"; fi
+	if [ "$r1 $r2" = "303 303" ] && [ "$sum0" != "$sum1" ] && [ "$sum1" != "$sum2" ] && ui_wait 10 /changes 'action="/config/undo"'; then pass "two edits are pending, with Undo on Changes"; else fail "two edits are pending, with Undo on Changes ($r1 $r2)"; fi
 	out=$(revert /config/undo)
-	if [ "$out" = "303 /review" ] && [ "$(cfg_sum)" = "$sum1" ]; then pass "Undo the last change puts hearthgate.yml back as it was before it, byte for byte"; else fail "Undo the last change puts hearthgate.yml back ($out)"; fi
+	if [ "$out" = "303 /changes" ] && [ "$(cfg_sum)" = "$sum1" ]; then pass "Undo the last change puts hearthgate.yml back as it was before it, byte for byte"; else fail "Undo the last change puts hearthgate.yml back ($out)"; fi
 	r3=$(edit_host e2e-alt:80)
 	out=$(revert /config/discard)
-	if [ "$r3" = 303 ] && [ "$out" = "303 /review" ] && [ "$(cfg_sum)" = "$sum0" ] && ui_wait 10 /review 'Nothing to apply'; then pass "Discard these changes puts hearthgate.yml back as last applied: nothing to apply"; else fail "Discard these changes puts hearthgate.yml back as last applied ($r3 $out)"; fi
+	if [ "$r3" = 303 ] && [ "$out" = "303 /changes" ] && [ "$(cfg_sum)" = "$sum0" ] && ui_wait 10 /changes 'Nothing to apply'; then pass "Undo all puts hearthgate.yml back as last applied: nothing to apply"; else fail "Undo all puts hearthgate.yml back as last applied ($r3 $out)"; fi
 
 	echo "-- Edit, remove and add back an agent and a hostname, each applied"
 	r1=$(edit_agent e2e-alt:80)
@@ -249,7 +249,7 @@ else
 	if [ "$r1 $r2 $out" = "303 303 303 sent" ]; then pass "adding them back as they were is applied"; else fail "adding them back as they were is applied ($r1 $r2 $out)"; ui_text /ops | tail -c 400; fi
 	if grep -q 'e2e-agent:80' <<<"$(nginx_conf)" && [ "$(hub_by)" = "$agent" ]; then pass "the agent is back: nginx.conf relays e2e-agent:80, and a hub reaches it"; else fail "the agent is back (hub reached '$(hub_by)')"; fi
 	if served_wait 60 app.e2e.test "$app"; then pass "app.e2e.test is served by e2e-app again"; else fail "app.e2e.test is served by e2e-app again (got '$(served_by app.e2e.test)')"; fi
-	if ui_wait 20 /review 'Nothing to apply'; then pass "nothing is pending"; else fail "nothing is pending"; fi
+	if ui_wait 20 /changes 'Nothing to apply'; then pass "nothing is pending"; else fail "nothing is pending"; fi
 	docker rm -f e2e-alt >/dev/null 2>&1 || true
 
 	echo "-- Settings: monitoring, sessions, the update check, the support bundle"

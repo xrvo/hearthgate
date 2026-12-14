@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -747,34 +746,33 @@ func TestWithEdgeSSH(t *testing.T) {
 	}
 }
 
-func TestNavBadgeStaleEdgeFiles(t *testing.T) {
+func TestTopBarControlStaleEdgeFiles(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	e.s.store = nil
 	body := e.get("/hostnames", e.token).Body.String()
 	n := len(edgeFiles)
-	wantAll(t, "badge", body, `<span class="badge" aria-hidden="true">`+strconv.Itoa(n)+`</span>`,
-		`<span class="sr">`+strconv.Itoa(n)+` edge files to copy</span>`)
-	if strings.Count(body, `class="badge"`) != 1 {
-		t.Errorf("badge count in %q", body)
+	// UX21a: the Edge nav badge is gone; the amber top-bar control is the only signal.
+	if strings.Contains(body, `class="badge"`) {
+		t.Errorf("Edge nav badge should be removed: %q", body)
 	}
+	wantAll(t, "copy control", body, `class="sync sync-copy"`, `<span>`+plural(n, "file")+` to copy</span>`)
 
 	bundle, err := e.s.readEdgeFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.s.markEdgeCopied(bundle, bundle.Paths()[:1], markedByPush)
-	want := strconv.Itoa(n - 1)
-	wantAll(t, "one copied", e.get("/hostnames", e.token).Body.String(), `aria-hidden="true">`+want+`</span>`)
+	wantAll(t, "one copied", e.get("/hostnames", e.token).Body.String(), `<span>`+plural(n-1, "file")+` to copy</span>`)
 
 	e.s.markEdgeCopied(bundle, bundle.Paths(), markedByPush)
-	if body := e.get("/hostnames", e.token).Body.String(); strings.Contains(body, `class="badge"`) {
-		t.Errorf("badge with nothing to copy: %q", body)
+	if body := e.get("/hostnames", e.token).Body.String(); strings.Contains(body, `sync-copy`) {
+		t.Errorf("copy control with nothing to copy: %q", body)
 	}
 
-	// With SSH on, a push installs the files: no badge.
+	// With SSH on, a push installs the files: no copy control.
 	s := newEdgeHarness(t, true)
 	s.s.store = nil
-	if body := s.get("/hostnames", s.token).Body.String(); strings.Contains(body, `class="badge"`) {
-		t.Error("badge with edge.ssh set")
+	if body := s.get("/hostnames", s.token).Body.String(); strings.Contains(body, `sync-copy`) || strings.Contains(body, `class="badge"`) {
+		t.Error("copy control or badge with edge.ssh set")
 	}
 }

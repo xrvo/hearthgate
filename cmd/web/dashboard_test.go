@@ -244,11 +244,15 @@ func TestDashboardWaitingAndStalled(t *testing.T) {
 	wantAll(t, "stalled", d.page("/"), "No recent samples", "The monitor may have stopped")
 }
 
-func TestDashboardStaleFilesBanner(t *testing.T) {
+func TestDashboardStaleFilesShownInTopBarControl(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	e.s.store = nil // pages read through noStore
 	body := e.get("/", e.token).Body.String()
-	wantAll(t, "banner", body, "edge files changed.", `href="/edge"`, "Show the edge files")
+	// UX21a: the stale-files banner moved into the amber top-bar control and panel.
+	wantAll(t, "control and panel", body, `class="sync sync-copy"`, "files to copy", `href="/edge/bundle"`, `href="/edge"`)
+	if strings.Contains(body, "Show the edge files") {
+		t.Error("removed dashboard stale-files banner still present")
+	}
 }
 
 func TestDashboardLiveRegions(t *testing.T) {

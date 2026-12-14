@@ -55,7 +55,7 @@ func TestWriteSnapshots(t *testing.T) {
 	for name, path := range map[string]string{
 		"hostnames": "/hostnames", "agents": "/agents", "settings": "/settings",
 		"settings-monitoring": "/settings/monitoring", "activity": "/activity",
-		"config": "/config", "review": "/review",
+		"config": "/config", "changes": "/changes",
 	} {
 		w := healthy.get(path, healthy.token)
 		if w.Code != 200 {

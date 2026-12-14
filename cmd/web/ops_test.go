@@ -361,13 +361,13 @@ func TestRunnerCapsItsOutput(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// The strip and /ops
+// The top-bar control, Changes panel and /ops
 
-func TestProgressStripOnEveryPage(t *testing.T) {
+func TestTopBarControlAndPanelOnEveryPage(t *testing.T) {
 	o := newOpsHarness(t)
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-strip" data-live></div>`) ||
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-control" class="syncslot" data-live></div>`) ||
 		strings.Contains(body, "http-equiv") || !strings.Contains(body, `data-live-view="ops-bar"`) {
-		t.Errorf("idle page: no empty strip region, or a refresh:\n%s", body)
+		t.Errorf("idle page: no empty control region, or a refresh:\n%s", body)
 	}
 
 	release := make(chan struct{})
@@ -383,13 +383,12 @@ func TestProgressStripOnEveryPage(t *testing.T) {
 		}})
 	<-logged
 
-	for _, path := range []string{"/password", "/review", "/ops", "/"} {
+	for _, path := range []string{"/password", "/changes", "/ops", "/"} {
 		body := o.get(path, o.token).Body.String()
 		for _, want := range []string{
 			`<noscript><meta http-equiv="refresh" content="3"></noscript>`,
-			`<h2 id="op-title">Testing things</h2>`,
-			`<li class="stp run"><span class="sl">Step one</span> <span class="sr">running</span></li>`,
-			`<li class="stp wait"><span class="sl">Step two</span> <span class="sr">waiting</span></li>`,
+			`class="sync sync-run"`, `data-running`, `step 1 of 2`,
+			`Step one`, `Step two`,
 			`&lt;script&gt;alert(1)&lt;/script&gt;`,
 		} {
 			if !strings.Contains(body, want) {
@@ -397,7 +396,7 @@ func TestProgressStripOnEveryPage(t *testing.T) {
 			}
 		}
 		if strings.Contains(body, `<script>alert`) || strings.Contains(body, `action="/ops/close"`) {
-			t.Errorf("%s: the edge's line unescaped, or Close while running", path)
+			t.Errorf("%s: the edge's line unescaped, or Dismiss while running", path)
 		}
 		if len(inlineProblems(body)) > 0 {
 			t.Errorf("%s: %v", path, inlineProblems(body))
@@ -410,37 +409,59 @@ func TestProgressStripOnEveryPage(t *testing.T) {
 
 	close(release)
 	o.s.ops.wg.Wait()
+	// UX21a: after a successful op, the top-bar control goes quiet and nothing stays on the page.
 	body := o.get("/password", o.token).Body.String()
 	if strings.Contains(body, "http-equiv") {
 		t.Error("a page still refreshes itself after the operation ended")
 	}
+	if !strings.Contains(body, `<div id="ops-control" class="syncslot" data-live></div>`) {
+		t.Errorf("control stayed visible after success:\n%s", body)
+	}
+	// /ops keeps the finished operation's result, steps and output.
+	opsBody := o.get("/ops", o.token).Body.String()
 	for _, want := range []string{`<h2 id="op-title">Tested things</h2>`, `<p class="op-result">All good.</p>`,
 		`<p class="op-next">At home, in the folder with Hearthgate’s compose file, run <code>docker compose pull</code>, then <code>docker compose up -d</code>.</p>`,
-		`<input type="hidden" name="back" value="/password">`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("after: no %s in\n%s", want, body)
+		"edge | &lt;script&gt;"} {
+		if !strings.Contains(opsBody, want) {
+			t.Errorf("/ops after success: no %s in\n%s", want, opsBody)
 		}
 	}
 
-	// Close hides it, and goes back only to a page of this UI.
+	// A failed operation stays red in the top-bar control until dismissed.
+	o.s.ops.start(opSpec{Kind: "test", Title: "Testing fail", Done: "Tested fail",
+		Steps: []opStep{{Key: "one", Title: "Step one"}},
+		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
+			p(project.Event{Kind: project.EventStep, Step: "one"})
+			return opResult{}, errors.New("something broke\nmore detail")
+		}})
+	o.s.ops.wg.Wait()
 	id := o.run().ID
+	body = o.get("/password", o.token).Body.String()
+	for _, want := range []string{`class="sync sync-fail"`, "Something broke.", "more detail",
+		`action="/ops/close"`, `<input type="hidden" name="back" value="/password">`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("after failure: no %s in\n%s", want, body)
+		}
+	}
+
+	// Dismiss hides it, and goes back only to a page of this UI.
 	for back, to := range map[string]string{"https://evil.example/": "/", "//evil.example": "/", "/password": "/password", "/nope": "/"} {
 		w := o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {"wrong"}, "back": {back}})
 		wantRedirect(t, w, to)
 	}
-	if !strings.Contains(o.get("/password", o.token).Body.String(), "Tested things") {
-		t.Error("a wrong id closed the strip")
+	if !strings.Contains(o.get("/password", o.token).Body.String(), `class="sync sync-fail"`) {
+		t.Error("a wrong id dismissed the failed operation")
 	}
 	wantRedirect(t, o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {id}}), "/")
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-strip" data-live></div>`) {
-		t.Errorf("the strip stayed after Close:\n%s", body)
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-control" class="syncslot" data-live></div>`) {
+		t.Errorf("the control stayed after Dismiss:\n%s", body)
 	}
-	if !strings.Contains(o.get("/ops", o.token).Body.String(), "edge | &lt;script&gt;") {
-		t.Error("/ops lost the output of a closed operation")
+	if !strings.Contains(o.get("/ops", o.token).Body.String(), "Something broke.") {
+		t.Error("/ops lost a dismissed operation")
 	}
 }
 
-func TestEveryLiveViewCarriesTheStripAndTray(t *testing.T) {
+func TestEveryLiveViewCarriesControlAndPanel(t *testing.T) {
 	o := newOpsHarness(t)
 	o.s.views.Register(testView())
 	saved := serveLive
@@ -452,38 +473,49 @@ func TestEveryLiveViewCarriesTheStripAndTray(t *testing.T) {
 	for _, r := range got.Regions {
 		ids = append(ids, r.ID)
 	}
-	wantStrings(t, "w2-test regions", ids, []string{"r", regionStrip, regionTray})
+	wantStrings(t, "w2-test regions", ids, []string{"r", regionControl, regionPanel})
 	if v := withOps(opsPageView()); len(v.Regions) != 3 {
 		t.Errorf("withOps added to a view that has them: %d regions", len(v.Regions))
 	}
 
 	// A region renders what the page shows.
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80"), PendingEdit{Title: "Publish wiki.example.net"})
-	tray, _ := got.Region(regionTray)
-	html, err := tray.Render(context.Background(), o.s, view.Input{})
-	if err != nil || !strings.Contains(string(html), `1 change not applied`) {
-		t.Errorf("tray region: %q %v", html, err)
+	ctrl, _ := got.Region(regionControl)
+	html, err := ctrl.Render(context.Background(), o.s, view.Input{})
+	if err != nil || !strings.Contains(string(html), `1 change to apply`) {
+		t.Errorf("control region: %q %v", html, err)
 	}
 	page := o.get("/password", o.token).Body.String()
-	if !strings.Contains(page, `<div id="ops-tray" class="tray" data-live>`+string(html)+`</div>`) {
-		t.Errorf("the page's tray differs from the region's %q:\n%s", html, page)
+	if !strings.Contains(page, `<div id="ops-control" class="syncslot" data-live>`+string(html)+`</div>`) {
+		t.Errorf("the page's control differs from the region's %q:\n%s", html, page)
 	}
-	strip, _ := got.Region(regionStrip)
-	if html, err := strip.Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || html != "" {
-		t.Errorf("idle strip region: %q %v", html, err)
+	panel, _ := got.Region(regionPanel)
+	if phtml, err := panel.Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || !strings.Contains(string(phtml), "Publish wiki.example.net") {
+		t.Errorf("panel region: %q %v", phtml, err)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// The tray and Review
+// The top-bar control and /changes (legacy /review redirects)
 
-func TestTrayAndReview(t *testing.T) {
+func TestControlAndChanges(t *testing.T) {
 	o := newOpsHarness(t)
-	if body := o.get("/password", o.token).Body.String(); strings.Contains(body, `href="/review"`) {
-		t.Errorf("a tray with nothing pending:\n%s", body)
+	wantRedirect(t, o.get("/review", o.token), "/changes")
+	wantRedirect(t, o.get("/review?moved=1", o.token), "/changes?moved=1")
+	// Before edge files are marked copied (no SSH), /changes shows the copy state.
+	if body := o.get("/changes", o.token).Body.String(); !strings.Contains(body, "files to copy to the VPS") || strings.Contains(body, `action="/apply"`) {
+		t.Errorf("changes with uncopied edge files:\n%s", body)
 	}
-	if body := o.get("/review", o.token).Body.String(); !strings.Contains(body, "Nothing to apply") || strings.Contains(body, `action="/apply"`) {
-		t.Errorf("review with nothing pending:\n%s", body)
+	if files, err := o.s.readEdgeFiles(); err != nil {
+		t.Fatal(err)
+	} else {
+		o.s.markEdgeCopied(files, files.Paths(), markedByUser)
+	}
+	if body := o.get("/password", o.token).Body.String(); strings.Contains(body, `class="sync `) {
+		t.Errorf("a control with nothing pending:\n%s", body)
+	}
+	if body := o.get("/changes", o.token).Body.String(); !strings.Contains(body, "Nothing to apply") || strings.Contains(body, `action="/apply"`) {
+		t.Errorf("changes with nothing pending:\n%s", body)
 	}
 
 	// A hostname changes home's caddy.json, an agent the edge's nginx.conf;
@@ -491,8 +523,10 @@ func TestTrayAndReview(t *testing.T) {
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80")+opsTestAgent,
 		PendingEdit{Title: "Publish wiki.example.net"}, PendingEdit{Title: "Add the agent <exporter>"})
 	body := o.get("/password", o.token).Body.String()
-	if !strings.Contains(body, `<a class="btn2" href="/review">2 changes not applied <span class="pill p-acc">Review</span></a>`) {
-		t.Errorf("no tray:\n%s", body)
+	for _, want := range []string{`class="sync sync-pending"`, `href="/changes"`, `data-panel-open`, `<span>2 changes to apply</span>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no pending control %s:\n%s", want, body)
+		}
 	}
 	pd, err := o.s.ops.compute()
 	if err != nil {
@@ -503,57 +537,58 @@ func TestTrayAndReview(t *testing.T) {
 		paths = append(paths, c.Path)
 	}
 	wantStrings(t, "pending", paths, []string{render.EdgeNginxConf, render.HomeCaddyJSON})
-	body = o.get("/review", o.token).Body.String()
+	body = o.get("/changes", o.token).Body.String()
 	for _, want := range []string{
-		"<li>Add the agent &lt;exporter&gt;</li>",
+		"<span>Add the agent &lt;exporter&gt;</span>",
 		`<input type="hidden" name="hash" value="` + pd.hash + `">`,
 		`<span class="mono small">caddy/caddy.json</span>`, "Caddy loads it by itself",
 		`<span class="mono small">nginx/nginx.conf</span>`,
 		"<code>docker compose exec -T nginx nginx -t</code>, then <code>docker compose exec -T nginx nginx -s reload</code>",
-		"SSH access is off", "copy them to the VPS from the Edge page",
+		"SSH access is off", "copy 1 file to the VPS from the Edge page",
 		`<span class="dl add">&#43; `,
+		"Apply 2 changes",
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("review: no %s in\n%s", want, body)
+			t.Errorf("changes: no %s in\n%s", want, body)
 		}
 	}
 	// CZ2: one diff line per line, in the terminal style that colours them.
 	if !strings.Contains(body, `<pre class="term diff"><span class="dl `) || strings.Contains(body, "</span>\n\n<span class=\"dl ") {
-		t.Errorf("review: diff lines not one per line in a .term pre:\n%s", body)
+		t.Errorf("changes: diff lines not one per line in a .term pre:\n%s", body)
 	}
 	if strings.Contains(body, "drops the tunnel") {
-		t.Error("review warns of a tunnel restart for a hostname and an agent")
+		t.Error("changes warns of a tunnel restart for a hostname and an agent")
 	}
 
-	// The tunnel port changes both WireGuard sides: Review warns.
+	// The tunnel port changes both WireGuard sides: Changes warns.
 	o.pending.set(strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  wireguard_port: 51821\n", 1))
-	body = o.get("/review", o.token).Body.String()
+	body = o.get("/changes", o.token).Body.String()
 	for _, want := range []string{"drops the tunnel", `<span class="mono small">wireguard/wg0.conf</span>`,
 		"Home’s WireGuard picks it up by itself", "<code>docker compose up -d --remove-orphans</code>"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("review of a port change: no %s in\n%s", want, body)
+			t.Errorf("changes of a port change: no %s in\n%s", want, body)
 		}
 	}
 	if strings.Contains(body, "<code>docker compose restart wireguard</code>") {
-		t.Errorf("review of a port change asks for a restart at home:\n%s", body)
+		t.Errorf("changes of a port change asks for a restart at home:\n%s", body)
 	}
 	if strings.Contains(body, "PrivateKey = ") && !strings.Contains(body, "redacted") {
-		t.Error("review shows a key")
+		t.Error("changes shows a key")
 	}
 
-	// Without P0's list, the tray counts files.
+	// Without P0's list, the control counts files.
 	o.pending.set(opsTestConfig + opsTestAgent)
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, "1 file not applied") {
-		t.Errorf("tray without edits, want 1 file:\n%s", body)
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, "1 file to apply") {
+		t.Errorf("control without edits, want 1 file:\n%s", body)
 	}
 
-	// Broken config: no tray, and Review says why.
+	// Broken config: no control, and /changes says why.
 	o.pending.set("edge: [")
-	if body := o.get("/password", o.token).Body.String(); strings.Contains(body, `href="/review"`) {
-		t.Error("a tray for a broken config")
+	if body := o.get("/password", o.token).Body.String(); strings.Contains(body, `class="sync `) {
+		t.Error("a control for a broken config")
 	}
-	if body := o.get("/review", o.token).Body.String(); !strings.Contains(body, "The saved hearthgate.yml can&#39;t be applied") {
-		t.Errorf("review of a broken config:\n%s", body)
+	if body := o.get("/changes", o.token).Body.String(); !strings.Contains(body, "The saved hearthgate.yml can&#39;t be applied") {
+		t.Errorf("changes of a broken config:\n%s", body)
 	}
 }
 
@@ -655,19 +690,25 @@ func TestApplyEdgeChangeHandsOverTheFiles(t *testing.T) {
 	if after, _ := o.s.ops.compute(); len(after.changes) != 0 {
 		t.Errorf("still pending after Apply: %v", after.changes)
 	}
-	body := o.get("/password", o.token).Body.String()
+	body := o.get("/ops", o.token).Body.String()
 	for _, want := range []string{`<a href="/edge">Go to the Edge page</a>`, "In <code>~/hearthgate</code>, run <code>docker compose exec -T nginx nginx -t</code>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("result: no %s in\n%s", want, body)
 		}
 	}
-
 	// The Edge page: the edge needs updating, nginx.conf only, until marked.
 	if err := os.WriteFile(filepath.Join(o.dir, "hearthgate.yml"), []byte(opsTestConfig+opsTestAgent), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	o.s.markEdgeCopied(files, []string{"compose.yml", "wireguard/wg0.conf", "wireguard/edge-noflush.rules"}, markedByUser)
 	wantStrings(t, "stale", o.s.edgeStale(files), []string{"nginx/nginx.conf"})
+	// UX21a: top-bar control turns amber ("1 file to copy") and panel lists the file and commands.
+	pwBody := o.get("/password", o.token).Body.String()
+	for _, want := range []string{`class="sync sync-copy"`, `1 file to copy`, `nginx/nginx.conf`, `href="/edge/bundle"`, `In <code>~/hearthgate</code>, run <code>docker compose exec -T nginx nginx -t</code>`} {
+		if !strings.Contains(pwBody, want) {
+			t.Errorf("copy control/panel: no %s in\n%s", want, pwBody)
+		}
+	}
 	body = o.get("/edge", o.token).Body.String()
 	for _, want := range []string{"The edge needs updating", "docker compose exec -T nginx nginx -s reload", "Mark it done"} {
 		if !strings.Contains(body, want) {
@@ -700,7 +741,7 @@ func TestApplyHomeWireGuardChangeNeedsNoRestart(t *testing.T) {
 	if !strings.Contains(o.readOut("wireguard/wg0.conf"), "Endpoint = 198.51.100.9:51820") {
 		t.Error("home's wg0.conf wasn't written")
 	}
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, homeWireGuardText) || strings.Contains(body, "restart wireguard") {
+	if body := o.get("/ops", o.token).Body.String(); !strings.Contains(body, homeWireGuardText) || strings.Contains(body, "restart wireguard") {
 		t.Errorf("the result should say home's WireGuard picks it up by itself:\n%s", body)
 	}
 }
@@ -739,8 +780,8 @@ func TestApplyIgnoresEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80"))
-	if body := o.get("/review", o.token).Body.String(); strings.Contains(body, ".env") || strings.Contains(body, "ctl apply") {
-		t.Errorf("review mentions .env:\n%s", body)
+	if body := o.get("/changes", o.token).Body.String(); strings.Contains(body, ".env") || strings.Contains(body, "ctl apply") {
+		t.Errorf("changes mentions .env:\n%s", body)
 	}
 	o.apply()
 	r := o.run()
@@ -770,12 +811,12 @@ func TestApplyRefusesWhatReviewDidntShow(t *testing.T) {
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:81"))
 	before := o.readOut("caddy/caddy.json")
 	w := o.request("POST", "/apply", o.token, url.Values{csrfField: {o.csrf(o.token)}, "hash": {pd.hash}})
-	wantRedirect(t, w, "/review?moved=1")
+	wantRedirect(t, w, "/changes?moved=1")
 	o.s.ops.wg.Wait()
 	if o.readOut("caddy/caddy.json") != before || len(o.callList()) != 0 {
 		t.Error("Apply wrote changes Review didn't show")
 	}
-	if body := o.get("/review?moved=1", o.token).Body.String(); !strings.Contains(body, "The changes moved") {
+	if body := o.get("/changes?moved=1", o.token).Body.String(); !strings.Contains(body, "The changes moved") {
 		t.Errorf("no word that the changes moved:\n%s", body)
 	}
 	// Without the form's token, nothing happens either (W2's CSRF check).
@@ -791,8 +832,8 @@ func TestApplyRefusedWhileAnotherOperationRuns(t *testing.T) {
 	for !slices.Contains(o.callList(), "checks") {
 		time.Sleep(time.Millisecond)
 	}
-	if body := o.get("/review", o.token).Body.String(); strings.Contains(body, `action="/apply"`) {
-		t.Error("Review offers Apply while an operation runs")
+	if body := o.get("/changes", o.token).Body.String(); strings.Contains(body, `action="/apply"`) {
+		t.Error("Changes offers Apply while an operation runs")
 	}
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:81"))
 	pd, _ = o.s.ops.compute()

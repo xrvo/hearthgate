@@ -400,19 +400,29 @@ func (s *server) liveSecrets() []string {
 	return expandSupportNeedles(raw, pemNeedles)
 }
 
+// reRedactedWGKey matches diff.Redact's exact WireGuard key placeholder so
+// redacted wg0.conf diffs in the Changes panel aren't falsely flagged by
+// supportKeyValue. Real secrets are still checked against raw frag and plain.
+var reRedactedWGKey = regexp.MustCompile(`(?i)\b(?:Private|Preshared)Key[ \t]*=[ \t]*(?:&lt;|<)redacted [0-9a-f]{8}(?:&gt;|>)(?:[\s<]|$)`)
+
 // holdsSecret reports whether frag holds a secret, either matching a secret
 // pattern (PEM private key block or truncated header, WireGuard key line,
 // JSON key field, password hash) or containing one of secrets, as written or
 // behind HTML escapes (html/template writes '+' as &#43;).
 func holdsSecret(frag string, secrets []string) bool {
 	plain := html.UnescapeString(frag)
-	for _, re := range liveSecretPatterns {
-		if re.MatchString(frag) || (plain != frag && re.MatchString(plain)) {
+	for _, k := range secrets {
+		if k != "" && (strings.Contains(frag, k) || (plain != frag && strings.Contains(plain, k))) {
 			return true
 		}
 	}
-	for _, k := range secrets {
-		if k != "" && (strings.Contains(frag, k) || (plain != frag && strings.Contains(plain, k))) {
+	patFrag := reRedactedWGKey.ReplaceAllString(frag, "")
+	patPlain := patFrag
+	if plain != frag {
+		patPlain = reRedactedWGKey.ReplaceAllString(plain, "")
+	}
+	for _, re := range liveSecretPatterns {
+		if re.MatchString(patFrag) || (patPlain != patFrag && re.MatchString(patPlain)) {
 			return true
 		}
 	}

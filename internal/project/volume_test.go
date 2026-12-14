@@ -247,3 +247,35 @@ func TestNothingWrittenOutsideTheVolumes(t *testing.T) {
 		t.Error("SaveState kept the replaced keys as state.json.bak")
 	}
 }
+
+func TestRemoveHomeAndData(t *testing.T) {
+	v, _ := testVolumes(t)
+	if err := v.WriteHome(render.HomeCaddyJSON, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RemoveHome(render.HomeCaddyJSON); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.ReadHome(render.HomeCaddyJSON); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("still exists after RemoveHome: %v", err)
+	}
+	if err := v.RemoveHome(render.HomeCaddyJSON); err != nil {
+		t.Errorf("RemoveHome on missing file: %v", err)
+	}
+	if err := v.RemoveHome("home/../../etc/passwd"); err == nil {
+		t.Error("RemoveHome allowed traversal")
+	}
+
+	if err := v.WriteData(ResolvedEdgeFile, []byte("{}"), DataFileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RemoveData(ResolvedEdgeFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.RemoveData(ResolvedEdgeFile); err != nil {
+		t.Errorf("RemoveData on missing file: %v", err)
+	}
+	if err := v.RemoveData("../outside"); err == nil {
+		t.Error("RemoveData allowed traversal")
+	}
+}

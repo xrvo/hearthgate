@@ -37,6 +37,7 @@ func init() {
 	addRoute("POST", "/ops/close", (*server).opsClose)
 	views.Register(opsBarView())
 	views.Register(opsPageView())
+	views.Register(changesPageView())
 }
 
 // Limits on what an operation keeps of its output. Lines from the edge are
@@ -110,6 +111,8 @@ type opResult struct {
 	// error, with FailTitle as its heading (checks that failed).
 	Failed    bool
 	FailTitle string
+	// Rollback says what was put back after a stopped Apply (UX21a), or "".
+	Rollback string
 }
 
 // opRun is one operation, running or finished. Guarded by opsState.mu.
@@ -120,13 +123,14 @@ type opRun struct {
 	Started time.Time
 	Ended   time.Time // zero while it runs
 	OK      bool
+	Wizard  bool // started while the setup wizard was open (UX21a)
 	Steps   []opStep
 	Lines   []opLine
 	Dropped int    // lines dropped from the front
 	Fails   int    // failed checks
 	Fail1   string // the first failed check, as one sentence
 	Result  opResult
-	closed  bool   // the user closed the strip
+	closed  bool   // the user dismissed the failed operation
 	done    string // spec.Done, for settleTunnelWait (CX6)
 }
 
@@ -211,7 +215,7 @@ func (o *opsState) start(spec opSpec) (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now(), done: spec.Done}
+	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now(), Wizard: !o.s.setupDone(), done: spec.Done}
 	for _, st := range spec.Steps {
 		st.State, st.failed = stepWait, false
 		run.Steps = append(run.Steps, st)
@@ -490,12 +494,14 @@ func (o *opsState) close(id string) {
 // ---------------------------------------------------------------------------
 // What the templates see
 
-// opsView is the strip, and on /ops the whole output.
+// opsView is one operation's progress and result, for the panel and /ops.
 type opsView struct {
 	Show    bool // an operation runs, or ended and is not closed
 	Running bool
 	OK      bool
+	Wizard  bool
 	ID      string
+	Kind    string
 	Title   string
 	Started string // RFC 3339, for data-since
 	Ago     string // "12 s ago"
@@ -506,7 +512,7 @@ type opsView struct {
 	Lines   []opLine // /ops only
 	Dropped int
 	CSRF    string
-	Back    string // where Close returns to
+	Back    string // where Dismiss returns to
 }
 
 type stepView struct{ Title, State, Word string }
@@ -523,7 +529,7 @@ func (o *opsState) view(csrf, back string, lines bool) opsView {
 		return opsView{CSRF: csrf, Back: back}
 	}
 	v := opsView{
-		Show: true, Running: run.Ended.IsZero(), OK: run.OK, ID: run.ID, Title: run.Title,
+		Show: true, Running: run.Ended.IsZero(), OK: run.OK, Wizard: run.Wizard, ID: run.ID, Kind: run.Kind, Title: run.Title,
 		Started: run.Started.UTC().Format(time.RFC3339), Ago: ago(o.now().Sub(run.Started)),
 		Result: run.Result, Fails: run.Fails, CSRF: csrf, Back: back,
 	}
@@ -550,37 +556,216 @@ func ago(d time.Duration) string {
 	return fmt.Sprintf("%d h ago", int(d/time.Hour))
 }
 
-// opsBar is what the layout shows on every signed-in page: the tray in the
-// top bar and the strip above the page.
+// controlView is the one top-bar control for change state (UX21a):
+// running, failed, pending changes, edge files to copy, or empty when idle.
+type controlView struct {
+	State   string // "", "run", "fail", "pending", "copy"
+	Running bool   // sets data-running for app.js busy()
+	Label   string
+	Sub     string // "step 3 of 5", while running
+}
+
+// control computes the top-bar control's current state. Hidden while the
+// wizard runs (!setupDone) or when idle.
+func (o *opsState) control() controlView {
+	if !o.s.setupDone() {
+		return controlView{}
+	}
+	o.mu.Lock()
+	var run *opRun
+	if o.cur != nil {
+		cp := *o.cur
+		cp.Steps = append([]opStep(nil), o.cur.Steps...)
+		run = &cp
+	}
+	o.mu.Unlock()
+
+	if run != nil && run.Ended.IsZero() {
+		label := run.Title
+		if run.Kind == "apply" {
+			label = "Applying"
+		}
+		return controlView{State: "run", Running: true, Label: label, Sub: stepProgress(run.Steps)}
+	}
+	if run != nil && !run.OK && !run.closed && !run.Wizard {
+		return controlView{State: "fail", Label: opStoppedLabel(run)}
+	}
+	if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
+		n, word := len(pd.edits), "change"
+		if n == 0 {
+			n, word = len(pd.changes), "file"
+		}
+		return controlView{State: "pending", Label: plural(n, word) + " to apply"}
+	}
+	if o.s.dir != "" {
+		if cfg, err := readConfig(o.s.dir); err == nil {
+			if n := o.s.staleEdgeCount(cfg); n > 0 {
+				return controlView{State: "copy", Label: plural(n, "file") + " to copy"}
+			}
+		}
+	}
+	return controlView{}
+}
+
+func stepProgress(steps []opStep) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	cur := 1
+	for i, st := range steps {
+		if st.State == stepRun {
+			cur = i + 1
+			break
+		}
+		if st.State == stepDone || st.State == stepFail {
+			cur = i + 1
+		}
+	}
+	return fmt.Sprintf("step %d of %d", cur, len(steps))
+}
+
+func opStoppedLabel(r *opRun) string {
+	if r.Kind == "apply" {
+		if r.Result.Failed {
+			return "Apply checks failed"
+		}
+		return "Apply stopped"
+	}
+	if r.Result.Failed && r.Title != "" {
+		return r.Title
+	}
+	switch r.Kind {
+	case "edge-push":
+		return "Edge install stopped"
+	case "edge-update":
+		return "Edge update stopped"
+	case "edge-restart":
+		return "Edge restart stopped"
+	case "edge-up":
+		return "Edge start stopped"
+	case "edge-down":
+		return "Edge stop stopped"
+	case "edge-status":
+		return "Edge check stopped"
+	case "edge-logs":
+		return "Edge logs stopped"
+	case "check":
+		return "Checks stopped"
+	}
+	if r.Title != "" {
+		return r.Title
+	}
+	return "Operation stopped"
+}
+
+// copyData is the "files to copy to the VPS" view (no SSH, stale edge files).
+type copyData struct {
+	Files    []string
+	Commands edgeCommands
+}
+
+// panelView is the slide-over Changes panel and standalone /changes page.
+type panelView struct {
+	Mode       string // "", "run", "fail", "pending", "copy", "err", "empty"
+	Title      string
+	Standalone bool
+	CSRF       string
+	Back       string
+	Moved      bool
+	Err        string
+	Op         *opsView
+	Pending    *reviewData
+	Copy       *copyData
+	RetryHash  string // non-empty in fail mode when a rolled-back Apply can be retried
+}
+
+// panel builds the Changes panel data for the drawer (standalone=false) or
+// /changes (standalone=true).
+func (o *opsState) panel(csrf, back string, moved, standalone bool) panelView {
+	if !o.s.setupDone() && !standalone {
+		return panelView{}
+	}
+	v := panelView{Standalone: standalone, CSRF: csrf, Back: back, Moved: moved, Title: "Changes"}
+	op := o.view(csrf, back, false)
+	if op.Show && op.Running {
+		v.Mode, v.Title, v.Op = "run", op.Title, &op
+		return v
+	}
+	if op.Show && !op.OK && !op.Wizard {
+		v.Mode, v.Op = "fail", &op
+		if op.Kind == "apply" && !op.Result.Failed {
+			v.Title = "Apply stopped"
+		} else {
+			v.Title = op.Title
+		}
+		if op.Kind == "apply" {
+			if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
+				v.RetryHash = pd.hash
+			}
+		}
+		return v
+	}
+	pd, err := o.compute()
+	if err != nil {
+		v.Mode, v.Err = "err", reviewError(err)
+		return v
+	}
+	if len(pd.changes) > 0 {
+		rev := o.buildReviewData(pd, csrf, back, moved)
+		n, word := len(pd.edits), "change"
+		if n == 0 {
+			n, word = len(pd.changes), "file"
+		}
+		v.Mode, v.Title, v.Pending = "pending", plural(n, word)+" to apply", &rev
+		return v
+	}
+	if pd.cfg != nil && pd.cfg.Edge.SSH == nil {
+		if bundle, err := o.s.readEdgeFiles(); err == nil {
+			if stale := o.s.edgeStale(bundle); len(stale) > 0 {
+				v.Mode = "copy"
+				v.Title = plural(len(stale), "file") + " to copy to the VPS"
+				v.Copy = &copyData{Files: stale, Commands: manualCommands(pd.cfg.SSHDir(), stale)}
+				return v
+			}
+		}
+	}
+	v.Mode = "empty"
+	return v
+}
+
+// opsBar is what the layout shows on every signed-in page: the top-bar control
+// and the slide-over Changes panel.
 type opsBar struct {
-	Tray    trayView
-	Strip   opsView
-	Refresh int // seconds; non-zero while an operation runs, for <noscript>
+	Control  controlView
+	Panel    panelView
+	Refresh  int  // seconds; non-zero while an operation runs, for <noscript>
+	NoDrawer bool // true on /changes, which renders the panel directly as its body
 }
 
 // bar returns the layout's opsBar for a page at path back.
-func (o *opsState) bar(csrf, back string) *opsBar {
-	b := &opsBar{Tray: o.tray(), Strip: o.view(csrf, back, false)}
-	if b.Strip.Running {
+func (o *opsState) bar(csrf, back string, noDrawer bool) *opsBar {
+	b := &opsBar{
+		Control:  o.control(),
+		NoDrawer: noDrawer,
+	}
+	if !noDrawer {
+		b.Panel = o.panel(csrf, back, false, false)
+	}
+	if o.running() {
 		b.Refresh = opRefreshSeconds
 	}
 	return b
 }
 
-// decorate fills the layout's part of p for a signed-in request: the tray,
-// the strip, and, on a page without a live view of its own, the "ops-bar"
-// view, so the strip and the tray update there too.
+// decorate fills the layout's part of p for a signed-in request: the top-bar
+// control, the slide-over panel, and, on a page without a live view of its
+// own, the "ops-bar" view, so the control and panel update there too.
 func (s *server) decorate(r *http.Request, p *page) {
 	back := ""
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		back = r.URL.Path
 	}
-	p.Ops = s.ops.bar(p.CSRF, back)
-	if s.dir != "" { // le: the Edge item's badge
-		if cfg, err := readConfig(s.dir); err == nil {
-			p.EdgeStale = s.staleEdgeCount(cfg)
-		}
-	}
+	p.Ops = s.ops.bar(p.CSRF, back, r.URL.Path == "/changes")
 	if p.Live == nil {
 		p.Live = s.liveOn(opsBarViewName, nil)
 	}
@@ -591,46 +776,58 @@ func (s *server) decorate(r *http.Request, p *page) {
 
 // The ids of the operations regions. Every view carries the first two (withOps).
 const (
-	regionStrip = "ops-strip"
-	regionTray  = "ops-tray"
-	regionLog   = "ops-log"
+	regionControl = "ops-control"
+	regionPanel   = "ops-panel"
+	regionLog     = "ops-log"
+	regionChanges = "changes-body"
 
 	opsBarViewName  = "ops-bar" // pages without a view of their own
 	opsPageViewName = "ops"     // /ops
+	changesViewName = "changes" // /changes
+
+	opsLiveTopics = view.TopicProgress | view.TopicPending | monitor.ChangeGateway | monitor.ChangeEdge
 )
 
-func stripRegion() view.Region[*server] {
-	return view.Region[*server]{ID: regionStrip, On: view.TopicProgress,
-		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-			return s.partial("ops-strip", s.ops.view(in.CSRF, "", false))
+func controlRegion() view.Region[*server] {
+	return view.Region[*server]{ID: regionControl, On: opsLiveTopics,
+		Render: func(_ context.Context, s *server, _ view.Input) (template.HTML, error) {
+			return s.partial("ops-control", s.ops.control())
 		}}
 }
 
-func trayRegion() view.Region[*server] {
-	return view.Region[*server]{ID: regionTray, On: view.TopicPending | view.TopicProgress,
-		Render: func(_ context.Context, s *server, _ view.Input) (template.HTML, error) {
-			return s.partial("ops-tray", s.ops.tray())
+func panelRegion() view.Region[*server] {
+	return view.Region[*server]{ID: regionPanel, On: opsLiveTopics,
+		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+			return s.partial("ops-panel", s.ops.panel(in.CSRF, "", false, false))
 		}}
 }
 
 func opsBarView() view.View[*server] {
-	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{stripRegion(), trayRegion()}}
+	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion()}}
 }
 
 func opsPageView() view.View[*server] {
-	return view.View[*server]{Name: opsPageViewName, Regions: []view.Region[*server]{stripRegion(), trayRegion(),
+	return view.View[*server]{Name: opsPageViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(),
 		{ID: regionLog, On: view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-				return s.partial("ops-log", s.ops.view(in.CSRF, "", true))
+				return s.partial("ops-log", s.ops.view(in.CSRF, "/ops", true))
 			}}}}
 }
 
-// withOps returns v with the strip and tray regions added when it lacks
+func changesPageView() view.View[*server] {
+	return view.View[*server]{Name: changesViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(),
+		{ID: regionChanges, On: opsLiveTopics,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				return s.partial("ops-panel", s.ops.panel(in.CSRF, "/changes", false, true))
+			}}}}
+}
+
+// withOps returns v with the control and panel regions added when it lacks
 // them: they are in the layout of every page, so every page's stream
 // carries them. /live applies it to whichever view it serves.
 func withOps(v view.View[*server]) view.View[*server] {
 	regions := append([]view.Region[*server](nil), v.Regions...)
-	for _, r := range []view.Region[*server]{stripRegion(), trayRegion()} {
+	for _, r := range []view.Region[*server]{controlRegion(), panelRegion()} {
 		if _, ok := v.Region(r.ID); !ok {
 			regions = append(regions, r)
 		}

@@ -987,6 +987,8 @@ func (w *wizHarness) timedOutInstall(pushFails bool) *opRun {
 // still down, keeps the failure.
 func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
 	w := newGeneratedHarness(t)
+	w.hostKey = wizHostKey
+	w.testSSH("ubuntu", nil)
 	cfg := parseOK(t, w.configText())
 	// install is the install as the Install sub-step shows it, after the
 	// watch read the store (which settles the wait when home connected).
@@ -1006,7 +1008,7 @@ func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
 	if it := install(); it.OK {
 		t.Fatalf("install with the tunnel down: %+v", it)
 	}
-	if body := w.page("/install"); !strings.Contains(body, "Home has not connected") { // UX3: / is the wizard until it closes
+	if body := w.page("/install/install"); !strings.Contains(body, "Home has not connected") { // UX12/UX21a: wizard ops live in the wizard's Install page
 		t.Errorf("the wizard hides a real failure:\n%s", body)
 	}
 

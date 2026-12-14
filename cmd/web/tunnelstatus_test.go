@@ -105,7 +105,7 @@ func TestTunnelMessages(t *testing.T) {
 		t.Errorf("changed address: %+v", msgs)
 	}
 	c.Rewritten, c.Err = false, errAddressPending
-	if m := tunnelMessages(tunnelInput{Change: c})[0]; m.Link != "/review" || !strings.Contains(m.More, "waiting to be applied") {
+	if m := tunnelMessages(tunnelInput{Change: c})[0]; m.Link != "/changes" || !strings.Contains(m.More, "waiting to be applied") {
 		t.Errorf("pending: %+v", m)
 	}
 }

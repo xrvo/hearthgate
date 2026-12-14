@@ -400,6 +400,8 @@ func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Settings, c *re
 // the edge the files Apply just kept and runs what they need, then waits
 // for home to connect when the tunnel restarted. A tunnel that doesn't come
 // back is left to the checks after it. Without SSH it is the manual path.
+// On error, the bool reports whether files were copied onto the edge and not
+// already restored there (so Apply knows whether to roll back the edge).
 func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Progress) (bool, error) {
 	if pd.cfg.Edge.SSH == nil {
 		return false, nil
@@ -408,12 +410,25 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 	c := s.client(pd.cfg)
 	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), false, stepEdge, p)
 	if err != nil {
-		return false, err
+		edgeModified := res != nil && res.Copied && !(res.Restored && len(res.Sent) == 1 && res.Sent[0] == "nginx/nginx.conf")
+		return edgeModified, err
 	}
 	if res.RestartsTunnel() && s.waitEdgeTunnel(ctx, pd.cfg, c, p) != nil && ctx.Err() == nil {
 		p.Emit(project.Event{Kind: project.EventLog, Step: stepWaitTunnel, Text: "Home hasn't connected yet; the checks below say more."})
 	}
 	return true, ctx.Err()
+}
+
+// rollbackEdgeOverSSH sends prev (the previous edge files from before Apply)
+// back to the edge over SSH after a stopped Apply (UX21a).
+func rollbackEdgeOverSSH(ctx context.Context, o *opsState, cfg *config.Settings, prev render.Files, p project.Progress) error {
+	if cfg.Edge.SSH == nil {
+		return nil
+	}
+	s := o.s
+	c := s.client(cfg)
+	_, err := s.sendEdgeFiles(ctx, cfg, c, prev, false, stepEdge, p)
+	return err
 }
 
 // edgePushPost installs the edge files; confirm=replace is the answer to

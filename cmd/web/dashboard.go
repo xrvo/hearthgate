@@ -96,7 +96,6 @@ type dashStatusData struct {
 	Title, Sub string
 	Setup      bool   // no hearthgate.yml yet: link to the wizard
 	ConfigErr  string // why hearthgate.yml can't be read, or ""
-	StaleFiles int    // edge files changed since they were copied (SSH off)
 }
 
 // dashBodyData is everything under the range control.
@@ -217,9 +216,6 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 			d.Sub += " · probed " + agoSince(s.now(), latest)
 		}
 	}
-	// Stale-files banner: without SSH the user copies the edge files
-	// themselves, so a changed file waits on them.
-	d.StaleFiles = s.staleEdgeCount(cfg)
 	return d
 }
 

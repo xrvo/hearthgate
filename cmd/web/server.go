@@ -577,15 +577,12 @@ type page struct {
 	Live *liveMain
 	Data any // the page's own data, for its "content" template
 
-	CSRF     string  // the session's token; {{template "csrf" .}} writes the hidden field
-	SignedIn bool    // a session: show the navigation and load app.js
-	Ops      *opsBar // the pending tray and the progress strip
-	// EdgeStale is the count on the Edge nav item's badge (edge files the VPS
-	// doesn't have yet), set by decorate: as fresh as the page load.
-	EdgeStale int
-	Update    *updateView // update check, for the Dashboard's and Settings' notice
-	Route     *routeView  // DK3: Hearthgate's default route is wrong (routecheck.go)
-	Tunnel    *tunnelView // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
+	CSRF     string      // the session's token; {{template "csrf" .}} writes the hidden field
+	SignedIn bool        // a session: show the navigation and load app.js
+	Ops      *opsBar     // the top-bar control and slide-over Changes panel
+	Update   *updateView // update check, for the Dashboard's and Settings' notice
+	Route    *routeView  // DK3: Hearthgate's default route is wrong (routecheck.go)
+	Tunnel   *tunnelView // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
 	// NotSetUp: setup isn't done, so the navigation lists only the pages
 	// that answer before it (UX3, setupgate.go).
 	NotSetUp bool
