@@ -23,6 +23,8 @@
 #   tests/e2e/run.sh              run every case and clean up
 #   KEEP=1 tests/e2e/run.sh       leave everything running for inspection
 #   CASES='10-*' tests/e2e/run.sh run only the cases matching the glob
+#   E2E_LIVE_ACME=1 tests/e2e/run.sh  also switch case 90's certificates to Let's Encrypt's
+#                                  staging CA and back (Caddy reaches the internet; about 4 min)
 #
 # The cases are tests/e2e/cases/*.sh, sourced in name order into this shell,
 # so each one sees what the earlier ones set up (lib.sh lists the helpers).

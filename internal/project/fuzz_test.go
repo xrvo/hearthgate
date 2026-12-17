@@ -1,10 +1,13 @@
 package project
 
 import (
+	"bytes"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/xrvo/hearthgate/internal/config"
 )
@@ -179,6 +182,67 @@ Filesystem 1024-blocks Used Available Capacity Mounted
 		hp := ParseHomeProbe(out)
 		if hp == nil {
 			t.Fatal("ParseHomeProbe returned nil map")
+		}
+	})
+}
+
+// Caddy's TLS log is written by a process that serves the internet: whatever
+// it holds, the parser keeps only configured names, and what it keeps is
+// cleaned and capped.
+func FuzzParseCaddyTLSLog(f *testing.F) {
+	for _, s := range []string{
+		`{"level":"error","ts":1797162907.5,"logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"a.hgspike.test","error":"HTTP 429 urn:ietf:params:acme:error:rateLimited - too many certificates, retry after 2026-12-18 10:00:00 UTC"}`,
+		`{"level":"info","ts":1797163400,"logger":"tls.obtain","msg":"certificate obtained successfully","identifier":"a.hgspike.test","issuer":"x"}`,
+		`{"logger":"tls.obtain","msg":"will retry","ts":1797162908,"error":"[b.hgspike.test] Obtain: HTTP 400 urn:ietf:params:acme:error:connection - x (ca=https://acme)","retrying_in":60}`,
+		"{\"logger\":\"tls.obtain\",\"msg\":\"could not get certificate from issuer\",\"ts\":1797162907,\"identifier\":\"a.hgspike.test\",\"error\":\"\\u001b[31m\\u202e\\tbad\"}\nnot json\n",
+		`{"logger":"tls.obtain","msg":"will retry","ts":1e300,"error":"[a.hgspike.test] x","retrying_in":-1}`,
+	} {
+		f.Add([]byte(s))
+	}
+	hosts := []string{"a.hgspike.test", "b.hgspike.test"}
+	acmeType := regexp.MustCompile(`^[A-Za-z]{0,40}$`)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		for h, c := range ParseCaddyTLSLog(data, hosts) {
+			if !slices.Contains(hosts, h) {
+				t.Fatalf("kept an unconfigured name %q", h)
+			}
+			if !utf8.ValidString(c.ErrDetail) || utf8.RuneCountInString(c.ErrDetail) > maxACMEDetailRune {
+				t.Fatalf("detail not cleaned or capped: %q", c.ErrDetail)
+			}
+			if strings.ContainsAny(c.ErrDetail, "\x00\x1b\n\r\t") {
+				t.Fatalf("detail holds control characters: %q", c.ErrDetail)
+			}
+			if !acmeType.MatchString(c.ErrType) || c.ErrStatus < 0 || c.ErrStatus > 999 {
+				t.Fatalf("bad ACME problem: %d %q", c.ErrStatus, c.ErrType)
+			}
+		}
+	})
+}
+
+// The edge's directory listing comes back over SSH from a machine that may
+// be someone else's: parseEdgeDir must not panic and keeps at most
+// edgeListMax non-empty names.
+func FuzzParseEdgeDir(f *testing.F) {
+	for _, s := range []string{
+		"name:wg0.conf\x00name:Caddyfile\x00total:2\x00owner:SHA256:abc+/\x00",
+		"total:-1\x00name:\x00owner:\x00",
+		"total:99999999999999999999\x00garbage\x00name:a\x00",
+		strings.Repeat("name:x\x00", 30) + "total:3\x00",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, out []byte) {
+		d := parseEdgeDir(out)
+		if len(d.Names) > edgeListMax || d.Total < len(d.Names) {
+			t.Fatalf("names %d, total %d", len(d.Names), d.Total)
+		}
+		for _, n := range d.Names {
+			if n == "" || strings.Contains(n, "\x00") {
+				t.Fatalf("bad name %q", n)
+			}
+		}
+		if !d.HasOwner && d.Owner != "" || !d.HasOwner && bytes.Contains(out, []byte("\x00owner:")) {
+			t.Fatalf("owner %q without HasOwner", d.Owner)
 		}
 	})
 }
