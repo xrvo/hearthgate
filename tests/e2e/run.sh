@@ -16,6 +16,10 @@
 # coreutils and grep are not needed. Desktop's VM hides the engine's /proc,
 # so case 20's capability check skips there.
 #
+# On Windows (Docker Desktop, WSL 2): run it from Git Bash. If UDP 51820
+# can't be published ("forbidden by its access permissions"), Windows has
+# reserved it: `net stop winnat` and `net start winnat` as administrator.
+#
 #   tests/e2e/run.sh              run every case and clean up
 #   KEEP=1 tests/e2e/run.sh       leave everything running for inspection
 #   CASES='10-*' tests/e2e/run.sh run only the cases matching the glob

@@ -26,10 +26,14 @@ while read -r id svc side; do
 	docker inspect -f '{{join .HostConfig.SecurityOpt " "}}' "$id" | grep -qE '(^| )no-new-privileges(:true)?( |$)' || bad_nnp="$bad_nnp $name"
 	[ "$name" = home/hearthgate ] && continue
 	# Mounts of what Hearthgate writes: home's wireguard and caddy volumes,
-	# and the edge directory's files.
+	# and the edge directory's files. Docker Desktop on Windows reports bind
+	# sources as C:\... (Compose) or C:/..., not Git Bash's /c/...: compare
+	# with forward slashes against hostpath's form too.
+	edge_src=$(hostpath "$EDGE_DIR")
 	while read -r type src dst rw; do
+		src=${src//\\//}
 		case "$type:$src" in
-			volume:"$HOME_VOL_WG" | volume:"$HOME_VOL_CADDY" | bind:"$EDGE_DIR"/*)
+			volume:"$HOME_VOL_WG" | volume:"$HOME_VOL_CADDY" | bind:"$EDGE_DIR"/* | bind:"$edge_src"/*)
 				consumers="$consumers $name"
 				[ "$rw" = false ] || bad_vol="$bad_vol $name:$dst"
 				;;
