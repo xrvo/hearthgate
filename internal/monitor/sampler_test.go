@@ -45,13 +45,15 @@ func (g *testGateway) Read(ctx context.Context) (monitor.GatewaySample, error) {
 // lock, with a Close like *EdgePoller's.
 type testEdge struct {
 	fake.EdgePoll
-	clk    monitor.Clock
-	ats    []time.Time
-	closes atomic.Int64
-	mu     sync.Mutex
+	clk     monitor.Clock
+	ats     []time.Time
+	entered atomic.Int64 // polls started, the lock taken or not
+	closes  atomic.Int64
+	mu      sync.Mutex
 }
 
 func (e *testEdge) Poll(ctx context.Context, cfg *config.Settings, paths []string) (monitor.EdgeSample, error) {
+	e.entered.Add(1)
 	s, err := e.EdgePoll.Poll(ctx, cfg, paths)
 	if err == nil {
 		s.At = e.clk.Now()
@@ -205,6 +207,7 @@ func TestSamplerDay(t *testing.T) {
 	r.start(3)
 
 	waiting := 3
+	var polls int64 // the edge polls started by 03:00
 	for r.clk.Now().Before(dayStart.Add(24 * time.Hour)) {
 		if r.clk.Now().Add(10 * time.Second).Equal(at(3, 5)) {
 			// The 03:05 poll will wait for the lock, not for the clock.
@@ -217,6 +220,13 @@ func TestSamplerDay(t *testing.T) {
 			if !r.lock.TryLock() {
 				t.Fatal("the OpLock is held between polls")
 			}
+			polls = r.edge.entered.Load()
+		case now.Equal(at(3, 5)):
+			// settle counts only the loops waiting on the clock: wait too
+			// for the edge loop to take its 03:05 tick and block on the
+			// lock, or it could wake only at 03:10, when its tick is a
+			// whole cadence late and it polls once instead of twice.
+			waitFor(t, func() bool { return r.edge.entered.Load() > polls })
 		case now.Equal(at(3, 10)):
 			r.lock.Unlock()
 			waiting = 3

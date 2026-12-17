@@ -255,7 +255,7 @@ func TestEdgeFollowLifecycle(t *testing.T) {
 	}
 	sess1, sess2 := e.newSession(), e.newSession()
 	e.s.follow().start(e.s, "wireguard", sess1)
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(5 * followEvery) // five rounds
 	if n := len(e.callList()); n != 0 {
 		t.Errorf("SSH ran %d times while an operation held the lock: %v", n, e.callList())
 	}
