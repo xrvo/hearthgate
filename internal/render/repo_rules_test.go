@@ -1,7 +1,7 @@
 package render_test
 
 // Guard tests for the repo-wide rules (no outside program, no
-// new dependency) and for README's commands matching what the UI shows.
+// new dependency, no ctl) and for README's commands matching what the UI shows.
 
 import (
 	"go/parser"
@@ -96,6 +96,56 @@ func TestNoOsExec(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestNoCtl: ctl is gone and the UI is the only way in. cmd/ holds only the
+// web program, the Dockerfile builds one binary, and no ctl command is left in
+// the code, templates, compose file, Dockerfile or the e2e. Compose's services
+// and the final image stage are held by TestComposeServicesAndLeftovers and
+// TestDockerfileIsScratch.
+func TestNoCtl(t *testing.T) {
+	root := repoRoot(t)
+	ents, err := os.ReadDir(filepath.Join(root, "cmd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if e.Name() != "web" {
+			t.Errorf("cmd/%s: the repo has one program, cmd/web", e.Name())
+		}
+	}
+	if n := strings.Count(readRepoFile(t, "Dockerfile"), "go build "); n != 1 {
+		t.Errorf("the Dockerfile runs go build %d times, want once (hearthgate only)", n)
+	}
+	c := "ctl" // kept apart so this file doesn't match its own search
+	cmdRe := regexp.MustCompile(`(run --rm( -T)? ` + c + `\b|--entrypoint ` + c + `\b|\b` + c + ` (init|apply|push|deploy|bundle|edge|status|check|rotate)\b)`)
+	exts := map[string]bool{".go": true, ".tmpl": true, ".js": true, ".css": true, ".sh": true, ".yml": true}
+	check := func(path string) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if cmdRe.MatchString(line) {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("%s:%d still runs %s: %s", rel, i+1, c, strings.TrimSpace(line))
+			}
+		}
+	}
+	check(filepath.Join(root, "docker-compose.yml"))
+	check(filepath.Join(root, "Dockerfile"))
+	for _, dir := range []string{"cmd", "internal", "tests/e2e"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") || !exts[filepath.Ext(path)] {
+				return err
+			}
+			check(path)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
