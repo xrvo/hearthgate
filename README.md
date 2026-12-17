@@ -93,7 +93,7 @@ networks:
   hearthgate-dmz: { external: true }
 ```
 
-Then add the hostname on the **Hostnames** page, with the container's name and port (`immich-server:2283`). Changes wait in a tray until you open **Review**, which lists the files each change writes; **Apply** writes them. Publishing needs no restart and no change on the VPS.
+Then add the hostname on the **Hostnames** page, with the container's name and port (`immich-server:2283`). Changes wait until you apply them: the control in the top bar counts them and opens the **Changes** panel, which lists them with an undo for each and the files they write; **Apply** writes them. Publishing needs no restart and no change on the VPS.
 
 Apps see requests arriving from Caddy, `10.210.1.3`, with the visitor's address in `X-Forwarded-For`. If your app has a "trusted proxies" setting, add that address.
 
@@ -120,7 +120,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Running the same two commands at home and in the edge directory on the VPS also brings the pinned WireGuard, Caddy and nginx images' fixes. If a release changes any home or edge file, the tray shows it. **Settings → Update check**, off by default, asks GitHub once a day whether a newer release is out.
+Running the same two commands at home and in the edge directory on the VPS also brings the pinned WireGuard, Caddy and nginx images' fixes. If a release changes any home or edge file, the control in the top bar shows it, ready to apply. **Settings → Update check**, off by default, asks GitHub once a day whether a newer release is out.
 
 ## Security model
 
