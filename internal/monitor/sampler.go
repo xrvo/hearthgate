@@ -65,6 +65,11 @@ type Sampler struct {
 
 	kicks map[Source]chan struct{}
 
+	// saveMu serialises the settings writers (SetSettings, Update, the
+	// HandshakeOnly prune), so the file is written without holding mu.
+	// Lock order: saveMu, then mu.
+	saveMu sync.Mutex
+
 	mu        sync.Mutex
 	settings  Settings
 	loadErr   error
@@ -139,27 +144,30 @@ func (s *Sampler) Settings() Settings {
 // directory, then applies it at once: the cadences re-arm from each source's
 // last run, and the store keeps the new history length.
 func (s *Sampler) SetSettings(st Settings) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.setLocked(st)
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	return s.set(st)
 }
 
-// Update implements Control: f edits a copy of the current settings under
-// the sampler's lock, then the result is saved and applied like SetSettings,
-// so overlapping updates can't revert each other.
+// Update implements Control: f edits a copy of the current settings with
+// the other settings writers held off, then the result is saved and applied
+// like SetSettings, so overlapping updates can't revert each other.
 func (s *Sampler) Update(f func(*Settings) error) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := s.settings
+	s.mu.Unlock()
 	st.HandshakeOnly = slices.Clone(st.HandshakeOnly)
 	if err := f(&st); err != nil {
 		return err
 	}
-	return s.setLocked(st)
+	return s.set(st)
 }
 
-// setLocked is SetSettings with s.mu held.
-func (s *Sampler) setLocked(st Settings) error {
+// set is SetSettings with s.saveMu held: the file is written, and the store
+// told the history length, outside s.mu, which the loops take.
+func (s *Sampler) set(st Settings) error {
 	st, err := st.Normalize()
 	if err != nil {
 		return err
@@ -169,11 +177,13 @@ func (s *Sampler) setLocked(st Settings) error {
 			return err
 		}
 	}
+	s.mu.Lock()
 	days := s.settings.HistoryDays
 	s.settings, s.loadErr = st, nil
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.gen++
+	s.mu.Unlock()
 	if st.HistoryDays != days {
 		s.applyHistoryDays(st.HistoryDays)
 	}
@@ -356,8 +366,8 @@ func (s *Sampler) config(ctx context.Context) *config.Settings {
 	retain := s.sawConfig && !slices.Equal(published, s.published)
 	sshChanged := s.sawConfig && ssh != s.ssh
 	s.published, s.ssh, s.sawConfig, s.cfg = published, ssh, true, cfg
-	s.pruneHandshakeOnly(published)
 	s.mu.Unlock()
+	s.pruneHandshakeOnly(published)
 	if retain {
 		s.events.Retain(published)
 	}
@@ -403,27 +413,33 @@ func (s *Sampler) report(key string, err error) {
 
 // pruneHandshakeOnly drops HandshakeOnly entries for hostnames no longer
 // published, so a hostname added again later is probed in full, not silently
-// TLS-only. s.mu is held. The pruned settings are saved too, unless the
+// TLS-only. The pruned settings are saved too (outside s.mu), unless the
 // settings file was ignored at start (that file is left as it is; the prune
 // then stays in memory).
 func (s *Sampler) pruneHandshakeOnly(published []string) {
-	keep := make([]string, 0, len(s.settings.HandshakeOnly))
-	for _, h := range s.settings.HandshakeOnly {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	s.mu.Lock()
+	st, save := s.settings, s.o.SettingsRoot != nil && s.loadErr == nil
+	s.mu.Unlock()
+	keep := make([]string, 0, len(st.HandshakeOnly))
+	for _, h := range st.HandshakeOnly {
 		if slices.ContainsFunc(published, func(p string) bool { return strings.EqualFold(p, h) }) {
 			keep = append(keep, h)
 		}
 	}
-	if len(keep) == len(s.settings.HandshakeOnly) {
+	if len(keep) == len(st.HandshakeOnly) {
 		return
 	}
-	st := s.settings
 	st.HandshakeOnly = keep
-	if s.o.SettingsRoot != nil && s.loadErr == nil {
+	if save {
 		if err := SaveSettings(s.o.SettingsRoot, st); err != nil {
 			s.logf("monitor: couldn't save the pruned settings: %v", err)
 		}
 	}
+	s.mu.Lock()
 	s.settings = st
+	s.mu.Unlock()
 }
 
 // runProbes probes every published hostname at once (each probe waits its

@@ -109,6 +109,51 @@ type server struct {
 	js    []byte
 
 	cancel context.CancelFunc
+
+	// bg tracks the background goroutines s starts (goBG); Close waits for
+	// them. bgClosed, under bgMu, refuses new ones once Close has begun, so
+	// no Add races Wait.
+	bgMu     sync.Mutex
+	bgClosed bool
+	bg       sync.WaitGroup
+
+	parts serverParts // per-server helpers made on first use
+}
+
+// serverParts holds the helpers a server makes on first use. Each accessor
+// (edge, follow, kicks, ...) makes its own under mu, a leaf lock: nothing
+// else is locked while it is held.
+type serverParts struct {
+	mu     sync.Mutex
+	edge   *edgeState
+	follow *followState
+	kicks  *kickState
+	config *configEditor
+	agents *agentEdge
+	marks  *edgeMarkControl
+	wizard *wizard
+}
+
+// part returns *field, making it with mk first when it is nil.
+func part[T any](s *server, field **T, mk func() *T) *T {
+	s.parts.mu.Lock()
+	defer s.parts.mu.Unlock()
+	if *field == nil {
+		*field = mk()
+	}
+	return *field
+}
+
+// goBG runs f in a goroutine Close waits for. Once Close has begun it runs
+// nothing and reports false.
+func (s *server) goBG(f func()) bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.bgClosed {
+		return false
+	}
+	s.bg.Go(f)
+	return true
 }
 
 // newServer builds the UI main.go serves: *server is an http.Handler, and
@@ -161,17 +206,22 @@ func newServer(st Startup) (*server, error) {
 		return nil, err
 	}
 	s.ctx, s.cancel = context.WithCancel(st.Context)
-	go s.sweepLoop(s.ctx)
+	s.goBG(func() { s.sweepLoop(s.ctx) })
 	return s, nil
 }
 
 // Close stops the expiry sweep and ends s.ctx, then waits for monitoring to
-// stop and save the history. It does not end sessions.
+// stop and save the history, and for every goroutine goBG started. It does
+// not end sessions.
 func (s *server) Close() error {
 	s.cancel()
+	s.bgMu.Lock()
+	s.bgClosed = true
+	s.bgMu.Unlock()
 	if s.monitored != nil {
 		<-s.monitored
 	}
+	s.bg.Wait()
 	return nil
 }
 
@@ -527,7 +577,7 @@ func (s *server) live(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	name := q.Get("view")
 	v, ok := s.views.Lookup(name)
-	if !ok {
+	if !ok || (!beforeSetupViews[v.Name] && !s.setupDone()) {
 		http.Error(w, "no such view", http.StatusNotFound)
 		return
 	}

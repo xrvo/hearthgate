@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -425,6 +426,9 @@ func (s *server) monVPS(cfg *config.Settings) *monVPS {
 	v.Load = monLoad{Value: chart.Format(e.Load1, chart.UnitLoad),
 		Sub:   "1-minute average · 5 min " + chart.Format(e.Load5, chart.UnitLoad) + " · 15 min " + chart.Format(e.Load15, chart.UnitLoad),
 		Spark: spark("Load", chart.UnitLoad, rg.Step, w.pts(monitor.MetricEdgeLoad, ""))}
+	if !e.HasLoad {
+		v.Load.Value, v.Load.Sub = chart.Format(math.NaN(), chart.UnitLoad), "no reading"
+	}
 	size := chart.Size{Width: 240, Height: 32}
 	meter := func(label string, total, avail uint64, sub string) monMeter {
 		if total == 0 {
@@ -500,14 +504,8 @@ type followState struct {
 	wg  sync.WaitGroup // running loops, for tests
 }
 
-var followStates sync.Map // *server → *followState
-
 func (s *server) follow() *followState {
-	if v, ok := followStates.Load(s); ok {
-		return v.(*followState)
-	}
-	v, _ := followStates.LoadOrStore(s, &followState{})
-	return v.(*followState)
+	return part(s, &s.parts.follow, func() *followState { return &followState{} })
 }
 
 // start starts a run on service for session, replacing the session's own
@@ -545,12 +543,15 @@ func (f *followState) start(s *server, service string, session view.SessionID) b
 	f.wg.Add(1)
 	f.mu.Unlock()
 	topics.Notify(view.TopicEdgeLog)
-	go func() {
+	loop := func() {
 		defer f.wg.Done()
 		defer stopListen()
 		defer stopTimer()
 		s.followLoop(ctx, run)
-	}()
+	}
+	if !s.goBG(loop) {
+		go loop() // Close has begun: s.ctx has ended, so the loop ends at once
+	}
 	return true
 }
 

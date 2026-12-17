@@ -89,6 +89,14 @@ type tier[T any] struct {
 	Hour slotList[T] `json:"hour"`
 }
 
+// clone copies t's lists, so the copy stays as it is while t changes.
+func (t *tier[T]) clone() tier[T] {
+	return tier[T]{
+		Min:  slotList[T]{K: slices.Clone(t.Min.K), V: slices.Clone(t.Min.V)},
+		Hour: slotList[T]{K: slices.Clone(t.Hour.K), V: slices.Clone(t.Hour.V)},
+	}
+}
+
 func (t *tier[T]) empty() bool { return len(t.Min.K) == 0 && len(t.Hour.K) == 0 }
 
 func (t *tier[T]) valid() bool { return t.Min.valid() && t.Hour.valid() }
@@ -120,7 +128,8 @@ type gatewaySlot struct {
 
 type edgeSlot struct {
 	N     uint16  `json:"n,omitempty"`
-	Load  float32 `json:"l,omitempty"` // sum of Load1
+	LoadN uint16  `json:"ln,omitempty"` // polls with a load reading
+	Load  float32 `json:"l,omitempty"`  // sum of Load1
 	MemN  uint16  `json:"mn,omitempty"`
 	Mem   float32 `json:"m,omitempty"` // largest used ratio
 	DiskN uint16  `json:"dn,omitempty"`

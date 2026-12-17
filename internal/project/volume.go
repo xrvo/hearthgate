@@ -162,12 +162,19 @@ func (v Volumes) ReadHome(key string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
+	return readRegular(root, name, filepath.Join(dir, name))
+}
+
+// readRegular reads name in root, which must be a regular file both by its
+// name (Lstat) and once open (the same file), so a swap between the two is
+// refused. shown names it in errors.
+func readRegular(root *os.Root, name, shown string) ([]byte, error) {
 	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir, name))
+		return nil, fmt.Errorf("%s is not a regular file", shown)
 	}
 	f, err := root.Open(name)
 	if err != nil {
@@ -179,7 +186,7 @@ func (v Volumes) ReadHome(key string) ([]byte, error) {
 		return nil, err
 	}
 	if !finfo.Mode().IsRegular() || !os.SameFile(info, finfo) {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir, name))
+		return nil, fmt.Errorf("%s is not a regular file", shown)
 	}
 	return io.ReadAll(f)
 }

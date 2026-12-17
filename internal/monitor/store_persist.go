@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/project"
@@ -88,9 +89,11 @@ func (s *HistoryStore) Save() error {
 		return nil
 	}
 	s.pruneLocked(s.clock.Now(), true)
-	raw, err := json.Marshal(s.snapshotLocked())
+	snap := s.snapshotLocked()
 	s.dirty = false
 	s.mu.Unlock()
+	// Marshalled outside s.mu: snap is a copy, so samples go on landing.
+	raw, err := json.Marshal(snap)
 	if err == nil {
 		err = s.writeSnapshot(raw)
 	}
@@ -102,13 +105,23 @@ func (s *HistoryStore) Save() error {
 	return err
 }
 
+// snapshotLocked copies what Save writes, so it can be marshalled after
+// s.mu is released. Slots change in place, so their lists are copied too.
 func (s *HistoryStore) snapshotLocked() *snapshot {
+	var probes map[string]*tier[probeSlot]
+	if s.probes != nil {
+		probes = make(map[string]*tier[probeSlot], len(s.probes))
+		for host, t := range s.probes {
+			c := t.clone()
+			probes[host] = &c
+		}
+	}
 	return &snapshot{
 		Version: snapshotVersion,
-		Probes:  s.probes,
-		Gateway: s.gateway,
-		Edge:    s.edge,
-		Events:  s.events,
+		Probes:  probes,
+		Gateway: s.gateway.clone(),
+		Edge:    s.edge.clone(),
+		Events:  slices.Clone(s.events),
 	}
 }
 
@@ -407,7 +420,7 @@ func (sl gatewaySlot) ok() bool {
 }
 
 func (sl edgeSlot) ok() bool {
-	return sl.MemN <= sl.N && sl.DiskN <= sl.N && nonNeg(float64(sl.Load)) &&
+	return sl.LoadN <= sl.N && sl.MemN <= sl.N && sl.DiskN <= sl.N && nonNeg(float64(sl.Load)) &&
 		nonNeg(float64(sl.Mem)) && sl.Mem <= 1 && nonNeg(float64(sl.Disk)) && sl.Disk <= 1
 }
 

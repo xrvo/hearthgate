@@ -451,12 +451,14 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if err := removeIfExists(s.state, fileWizardRun); err != nil {
 		s.log.Printf("restore: %v", err)
 	}
-	kickStates.Delete(s)
-	wizards.Delete(s)
-	resolveCaches.Delete(s.ops)
+	s.parts.mu.Lock()
+	s.parts.kicks, s.parts.wizard = nil, nil
+	follow := s.parts.follow
+	s.parts.mu.Unlock()
+	s.ops.dropResolveCache()
 	s.edge().reset()
-	if v, ok := followStates.Load(s); ok {
-		v.(*followState).reset()
+	if follow != nil {
+		follow.reset()
 	}
 	s.startWatching() // setup is done
 	return changes, nil

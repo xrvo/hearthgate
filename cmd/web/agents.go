@@ -23,7 +23,6 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
-	"sync"
 
 	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
@@ -358,14 +357,8 @@ type agentEdge struct {
 	remote func(cfg *config.Settings) (project.CheckRemote, func())
 }
 
-var agentEdges sync.Map // *server → *agentEdge
-
 func (s *server) agentEdge() *agentEdge {
-	if v, ok := agentEdges.Load(s); ok {
-		return v.(*agentEdge)
-	}
-	v, _ := agentEdges.LoadOrStore(s, &agentEdge{})
-	return v.(*agentEdge)
+	return part(s, &s.parts.agents, func() *agentEdge { return &agentEdge{} })
 }
 
 // agentStatuses fills each row's probe status. With SSH on and an agent
@@ -436,7 +429,7 @@ func (s *server) kickAgentCheck(e *agentEdge, cfg *config.Settings) {
 	if !e.checker.Due(s.now()) || s.opLock == nil {
 		return
 	}
-	go func() {
+	s.goBG(func() {
 		if !s.opLock.TryLock() {
 			return // an operation runs; the next page load tries again
 		}
@@ -453,5 +446,5 @@ func (s *server) kickAgentCheck(e *agentEdge, cfg *config.Settings) {
 		defer done()
 		e.checker.Run(s.ctx, c, cfg, s.now())
 		topics.Notify(view.TopicProgress)
-	}()
+	})
 }

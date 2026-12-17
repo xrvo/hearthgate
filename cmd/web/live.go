@@ -97,7 +97,7 @@ func (h *liveHub) start(s *server) {
 		if s.store != nil {
 			store = s.store.Watch(s.ctx)
 		}
-		go func() {
+		s.goBG(func() {
 			for pages != nil || store != nil {
 				var c monitor.Change
 				var ok bool
@@ -115,7 +115,7 @@ func (h *liveHub) start(s *server) {
 					h.fanOut(c)
 				}
 			}
-		}()
+		})
 	})
 }
 

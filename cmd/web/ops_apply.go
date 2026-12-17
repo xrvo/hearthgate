@@ -193,13 +193,27 @@ type resolvedName struct {
 	at    time.Time
 }
 
-var resolveCaches sync.Map // *opsState → *resolveCache
+// resolveCache returns o's name cache, made on first use.
+func (o *opsState) resolveCache() *resolveCache {
+	o.partsMu.Lock()
+	defer o.partsMu.Unlock()
+	if o.resolve == nil {
+		o.resolve = &resolveCache{m: map[string]resolvedName{}}
+	}
+	return o.resolve
+}
+
+// dropResolveCache forgets every cached name (on backup restore).
+func (o *opsState) dropResolveCache() {
+	o.partsMu.Lock()
+	o.resolve = nil
+	o.partsMu.Unlock()
+}
 
 // lookup is project.Lookup through the cache, with the wizard's lookup
 // (tests stub it) or the system resolver.
 func (o *opsState) lookup(ctx context.Context, name string) ([]string, error) {
-	v, _ := resolveCaches.LoadOrStore(o, &resolveCache{m: map[string]resolvedName{}})
-	c := v.(*resolveCache)
+	c := o.resolveCache()
 	c.mu.Lock()
 	r, ok := c.m[name]
 	c.mu.Unlock()
@@ -243,11 +257,22 @@ type edgeUpdateState struct {
 	ended   time.Time // when the last successful SSH-sending Apply ended
 }
 
-var edgeUpdates sync.Map // *opsState → *edgeUpdateState
-
+// edgeUpdate returns o's edge update state, made on first use.
 func (o *opsState) edgeUpdate() *edgeUpdateState {
-	v, _ := edgeUpdates.LoadOrStore(o, &edgeUpdateState{})
-	return v.(*edgeUpdateState)
+	o.partsMu.Lock()
+	defer o.partsMu.Unlock()
+	if o.edgeUpd == nil {
+		o.edgeUpd = &edgeUpdateState{}
+	}
+	return o.edgeUpd
+}
+
+// edgeUpdateIfAny returns o's edge update state, or nil before the first
+// edgeUpdate.
+func (o *opsState) edgeUpdateIfAny() *edgeUpdateState {
+	o.partsMu.Lock()
+	defer o.partsMu.Unlock()
+	return o.edgeUpd
 }
 
 func (o *opsState) beginEdgeUpdate() {
@@ -259,11 +284,10 @@ func (o *opsState) beginEdgeUpdate() {
 }
 
 func (o *opsState) endEdgeUpdate(sent bool) {
-	v, ok := edgeUpdates.Load(o)
-	if !ok {
+	st := o.edgeUpdateIfAny()
+	if st == nil {
 		return
 	}
-	st := v.(*edgeUpdateState)
 	st.mu.Lock()
 	st.running = false
 	if sent {
@@ -277,11 +301,10 @@ func (o *opsState) endEdgeUpdate(sent bool) {
 // edgeUpdating reports whether an Apply that sends edge files over SSH is
 // running, or succeeded recently and no gateway sample has been taken since.
 func (o *opsState) edgeUpdating() bool {
-	v, ok := edgeUpdates.Load(o)
-	if !ok {
+	st := o.edgeUpdateIfAny()
+	if st == nil {
 		return false
 	}
-	st := v.(*edgeUpdateState)
 	st.mu.Lock()
 	running, ended := st.running, st.ended
 	st.mu.Unlock()

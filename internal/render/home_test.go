@@ -133,7 +133,7 @@ func TestHomeTunnelReadsOnlyEndpointAndKeys(t *testing.T) {
 	in = homeTestInput()
 	in.EdgeIP = netip.MustParseAddr("2001:db8::7")
 	in.Settings.Edge.WireGuardPort = 443
-	in.State = &state.State{HomePrivate: homeTestEdgePrivate, EdgePrivate: homeTestHomePrivate, Preshared: homeTestPreshared}
+	in.State = &state.State{Version: state.Version, HomePrivate: homeTestEdgePrivate, EdgePrivate: homeTestHomePrivate, Preshared: homeTestPreshared}
 	v6, err := RenderHomeTunnel(in)
 	if err != nil {
 		t.Fatal(err)

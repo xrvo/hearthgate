@@ -3,7 +3,6 @@ package project
 import (
 	"fmt"
 	"os"
-	"regexp"
 
 	"github.com/xrvo/hearthgate/internal/render"
 )
@@ -30,7 +29,9 @@ type Project struct {
 	LogsDir string
 }
 
-var reImage = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}$`)
+// reImage is render's image grammar, the one the compose file is rendered
+// with.
+var reImage = render.ImageRef
 
 // EdgeImages returns the images the edge stack runs. The home stack's compose
 // file passes its own in HEARTHGATE_WIREGUARD_IMAGE and HEARTHGATE_NGINX_IMAGE,

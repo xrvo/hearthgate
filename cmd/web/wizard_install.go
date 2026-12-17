@@ -904,8 +904,7 @@ func (wz *wizard) ensureWatch() {
 	if wz.watching {
 		return
 	}
-	wz.watching = true
-	go wz.watchLoop(wz.kickEvery)
+	wz.watching = wz.s.goBG(func() { wz.watchLoop(wz.kickEvery) })
 }
 
 func (wz *wizard) watchLoop(every time.Duration) {

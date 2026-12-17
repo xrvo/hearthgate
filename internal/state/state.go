@@ -13,6 +13,9 @@ import (
 
 // State holds the WireGuard key material for both ends of the tunnel.
 // It lives on the home server only.
+// Version is the state file format Parse reads and New writes.
+const Version = 1
+
 type State struct {
 	Version     int    `json:"version"`
 	HomePrivate string `json:"home_private_key"`
@@ -34,7 +37,7 @@ func New() (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &State{Version: 1, HomePrivate: home, EdgePrivate: edge, Preshared: psk}, nil
+	return &State{Version: Version, HomePrivate: home, EdgePrivate: edge, Preshared: psk}, nil
 }
 
 // NotFound is the error for a state file that doesn't exist at path.
@@ -48,6 +51,9 @@ func Parse(data []byte, name string) (*State, error) {
 	var s State
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("%s is corrupt: %w", name, err)
+	}
+	if s.Version != Version {
+		return nil, fmt.Errorf("%s is corrupt: version %d is not %d", name, s.Version, Version)
 	}
 	for _, k := range []string{s.HomePrivate, s.EdgePrivate} {
 		if err := canonicalKey(k); err != nil {

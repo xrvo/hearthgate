@@ -28,7 +28,7 @@ func newMonitoredServer(st Startup) (UI, error) {
 		s.Close()
 		return nil, err
 	}
-	go s.updates.run(s.ctx) // asks nothing while the check is off
+	s.goBG(func() { s.updates.run(s.ctx) }) // asks nothing while the check is off
 	s.startAddressWatch()
 	return s, nil
 }

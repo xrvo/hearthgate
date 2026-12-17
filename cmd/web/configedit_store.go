@@ -97,14 +97,8 @@ type configEditor struct {
 	edits []configEdit // since the last apply, oldest first; in memory only
 }
 
-var configEditors sync.Map // *server -> *configEditor
-
 func (s *server) configEdit() *configEditor {
-	if v, ok := configEditors.Load(s); ok {
-		return v.(*configEditor)
-	}
-	v, _ := configEditors.LoadOrStore(s, &configEditor{s: s})
-	return v.(*configEditor)
+	return part(s, &s.parts.config, func() *configEditor { return &configEditor{s: s} })
 }
 
 func hashOf(b []byte) string {

@@ -481,7 +481,9 @@ func (c *Client) dial(ctx context.Context, l *login, cb ssh.HostKeyCallback, alg
 // ---------------------------------------------------------------------------
 // The shared connections
 
-// pool holds one connection per user, host and port.
+// pool holds one connection per user, host and port. Entries with no
+// connection are pruned as other keys are looked up, so edges no longer used
+// leave nothing behind.
 type pool struct {
 	mu    sync.Mutex
 	conns map[string]*shared
@@ -498,17 +500,44 @@ type shared struct {
 	busy    int // commands running on client
 	idle    *time.Timer
 	idleGen uint64 // bumped on every schedule/cancel so stale idle callbacks are no-ops
+	gone    bool   // pruned from the pool: lock (below) looks the key up again
 }
 
+// entry returns key's entry, made when missing, and prunes the other
+// entries that hold no connection and that no one has locked. A caller that
+// sets client uses lock, which skips a pruned entry; one that only closes or
+// drops may use a pruned entry, which holds nothing.
 func (p *pool) entry(key string) *shared {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for k, o := range p.conns {
+		if k == key || !o.mu.TryLock() {
+			continue
+		}
+		if o.client == nil {
+			o.gone = true
+			delete(p.conns, k)
+		}
+		o.mu.Unlock()
+	}
 	s := p.conns[key]
 	if s == nil {
 		s = &shared{}
 		p.conns[key] = s
 	}
 	return s
+}
+
+// lock returns key's entry, locked, and never one pruned meanwhile.
+func (p *pool) lock(key string) *shared {
+	for {
+		s := p.entry(key)
+		s.mu.Lock()
+		if !s.gone {
+			return s
+		}
+		s.mu.Unlock()
+	}
 }
 
 func (c *Client) poolKey() string {
@@ -519,8 +548,7 @@ func (c *Client) poolKey() string {
 // gives it back. A connection made from other keys or another known_hosts is
 // closed first.
 func (c *Client) acquire(ctx context.Context, l *login) (*ssh.Client, func(), error) {
-	s := conns.entry(c.poolKey())
-	s.mu.Lock()
+	s := conns.lock(c.poolKey())
 	defer s.mu.Unlock()
 	if s.client != nil && s.inputs != l.sum {
 		s.closeLocked()

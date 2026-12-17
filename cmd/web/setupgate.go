@@ -56,6 +56,13 @@ var beforeSetupPaths = map[string]bool{
 	"/ops": true, "/ops/close": true, "/edge/bundle": true,
 }
 
+// beforeSetupViews are the /live views that stream while setup isn't done:
+// the wizard's, and the operations' (the top-bar control on the pages
+// above, and /ops). The others show the monitored project.
+var beforeSetupViews = map[string]bool{
+	"setup": true, opsBarViewName: true, opsPageViewName: true,
+}
+
 // beforeSetup reports whether path answers while setup isn't done.
 func beforeSetup(path string) bool {
 	return path == "/setup" || strings.HasPrefix(path, "/setup/") || beforeSetupPaths[path]

@@ -47,6 +47,11 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=hg-dind-$BACKEND
 DIND_IMAGE=${DIND_IMAGE:-docker:dind}
 UID_E2E=$(stat -c %u "$ROOT" 2>/dev/null || stat -f %u "$ROOT")   # GNU stat, else BSD (macOS)
+# The runner user gets the checkout owner's uid: never root's.
+if [ "$UID_E2E" = 0 ]; then
+	echo "$ROOT belongs to root (uid 0); run the suite from a checkout a normal user owns" >&2
+	exit 2
+fi
 UI_PORT=8484
 ALPINE=alpine:3.24
 # The images the suite runs, copied in when this host has them.

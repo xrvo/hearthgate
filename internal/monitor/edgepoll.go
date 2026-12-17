@@ -130,7 +130,7 @@ func sampleOf(at time.Time, st *project.EdgeState, paths []string) EdgeSample {
 		s.HasHandshake, s.HandshakeAge = true, age
 	}
 	if st.HasLoad {
-		s.Load1, s.Load5, s.Load15 = st.Load[0], st.Load[1], st.Load[2]
+		s.HasLoad, s.Load1, s.Load5, s.Load15 = true, st.Load[0], st.Load[1], st.Load[2]
 	}
 	if st.HasMem {
 		s.MemTotal, s.MemAvailable = st.MemTotal, st.MemAvailable

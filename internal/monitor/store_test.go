@@ -130,7 +130,7 @@ func TestStoreRollup(t *testing.T) {
 
 	for i, load := range []float64{1, 3} {
 		s2.AddEdge(monitor.EdgeSample{
-			At: t0.Add(time.Duration(i-2) * time.Minute), Installed: true, Load1: load,
+			At: t0.Add(time.Duration(i-2) * time.Minute), Installed: true, HasLoad: true, Load1: load,
 			MemTotal: 100, MemAvailable: uint64(80 - 40*i), DiskTotal: 100, DiskAvailable: 90,
 		})
 	}
@@ -327,7 +327,7 @@ func fill(s *monitor.HistoryStore) {
 	})
 	s.AddGateway(monitor.GatewaySample{At: t0.Add(-time.Minute), Status: monitor.TunnelUp})
 	s.AddGateway(monitor.GatewaySample{At: t0, Status: monitor.TunnelDown})
-	s.AddEdge(monitor.EdgeSample{At: t0, Installed: true, Load1: 0.5, MemTotal: 10, MemAvailable: 5, Files: map[string]string{"caddy/Caddyfile": "abc"}})
+	s.AddEdge(monitor.EdgeSample{At: t0, Installed: true, HasLoad: true, Load1: 0.5, MemTotal: 10, MemAvailable: 5, Files: map[string]string{"caddy/Caddyfile": "abc"}})
 	s.AddEvent(monitor.Event{At: t0.Add(-time.Hour), Kind: monitor.EventHostnameDown, Hostname: "app.example.com", Hop: project.HopApp, Message: "502"})
 	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventDNSChanged, Hostname: "app.example.com", Addrs: []string{"198.51.100.1"}})
 }

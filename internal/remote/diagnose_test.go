@@ -173,20 +173,17 @@ func TestExplainAuth(t *testing.T) {
 	dir := t.TempDir()
 	c := &Client{Target: "ubuntu@203.0.113.5", Port: 22, KeyDir: dir, KeyDirName: "the hearthgate volume"}
 	l := c.readLogin()
-	c.auth = l.auth
-	wantAll(t, c.explain(problemAuth, ""), `refused the sign-in as "ubuntu"`, "had no key it could offer", "the key folder the hearthgate volume is empty", "SSH setup on the Edge page")
+	wantAll(t, c.explain(problemAuth, "", l.auth), `refused the sign-in as "ubuntu"`, "had no key it could offer", "the key folder the hearthgate volume is empty", "SSH setup on the Edge page")
 
 	writeTestClientKey(t, dir)
 	l = c.readLogin()
-	c.auth = l.auth
 	if len(l.signers) != 1 {
 		t.Fatalf("signers = %d", len(l.signers))
 	}
-	wantAll(t, c.explain(problemAuth, ""), "Hearthgate offered:", "id_ed25519 from the hearthgate volume", "id_ed25519.pub in the hearthgate volume", "authorized_keys", `user "ubuntu"`)
+	wantAll(t, c.explain(problemAuth, "", l.auth), "Hearthgate offered:", "id_ed25519 from the hearthgate volume", "id_ed25519.pub in the hearthgate volume", "authorized_keys", `user "ubuntu"`)
 
 	os.WriteFile(filepath.Join(dir, "id_ed25519"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nnot a key\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600)
-	c.auth = c.readLogin().auth
-	wantAll(t, c.explain(problemAuth, ""), "could not read id_ed25519: not a private key")
+	wantAll(t, c.explain(problemAuth, "", c.readLogin().auth), "could not read id_ed25519: not a private key")
 }
 
 func TestExplainOtherProblems(t *testing.T) {
@@ -211,20 +208,20 @@ func TestExplainOtherProblems(t *testing.T) {
 		problemNetworkBusy:    {"still attached", "docker network inspect hearthgate-edge"},
 	}
 	for p, wants := range cases {
-		wantAll(t, c.explain(p, ""), wants...)
+		wantAll(t, c.explain(p, "", nil), wants...)
 	}
-	wantAll(t, c.explain(problemPortInUse, "Bind for 0.0.0.0:443 failed: port is already allocated"), "port 443 is already in use", "grep ':443 '")
-	wantAll(t, c.explain(problemPortInUse, "listen tcp4 0.0.0.0:51820: bind: address already in use"), "port 51820 is already in use", "grep ':51820 '")
-	wantAll(t, c.explain(problemPortInUse, "address already in use"), "a port it needs is already in use")
+	wantAll(t, c.explain(problemPortInUse, "Bind for 0.0.0.0:443 failed: port is already allocated", nil), "port 443 is already in use", "grep ':443 '")
+	wantAll(t, c.explain(problemPortInUse, "listen tcp4 0.0.0.0:51820: bind: address already in use", nil), "port 51820 is already in use", "grep ':51820 '")
+	wantAll(t, c.explain(problemPortInUse, "address already in use", nil), "a port it needs is already in use")
 	// rePortInUse caps port digits at 5 so a compromised edge cannot inject huge digit strings.
 	huge := "Bind for 0.0.0.0:" + strings.Repeat("9", 64) + " failed: port is already allocated"
-	if got := c.explain(problemPortInUse, huge); !strings.Contains(got, "a port it needs is already in use") || strings.Contains(got, "999999") {
+	if got := c.explain(problemPortInUse, huge, nil); !strings.Contains(got, "a port it needs is already in use") || strings.Contains(got, "999999") {
 		t.Errorf("oversized port in use not rejected:\n%s", got)
 	}
-	if got := c.explain(problemPortInUse, "Bind for 0.0.0.0:123456 failed: port is already allocated"); !strings.Contains(got, "a port it needs is already in use") {
+	if got := c.explain(problemPortInUse, "Bind for 0.0.0.0:123456 failed: port is already allocated", nil); !strings.Contains(got, "a port it needs is already in use") {
 		t.Errorf("6-digit port in use not rejected:\n%s", got)
 	}
-	if msg := c.explain(problemUnknown, ""); msg != "" {
+	if msg := c.explain(problemUnknown, "", nil); msg != "" {
 		t.Errorf("explain(unknown) = %q", msg)
 	}
 }
@@ -239,20 +236,20 @@ func TestExplainErrWrapsSentinels(t *testing.T) {
 		{problemHostKeyChanged, ErrHostKeyChanged},
 		{problemHostKeyUnknown, ErrHostKeyUnknown},
 	} {
-		err := c.explainErr(tc.p, "")
+		err := c.explainErr(tc.p, "", nil)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("problem %d: err = %v, want %v", tc.p, err, tc.want)
 			continue
 		}
-		if err.Error() != c.explain(tc.p, "") {
+		if err.Error() != c.explain(tc.p, "", nil) {
 			t.Errorf("problem %d: message changed", tc.p)
 		}
 	}
-	err := c.explainErr(problemTimeout, "")
+	err := c.explainErr(problemTimeout, "", nil)
 	if err == nil || errors.Is(err, ErrAuthRefused) || errors.Is(err, ErrHostKeyChanged) || errors.Is(err, ErrHostKeyUnknown) {
 		t.Errorf("timeout err = %v", err)
 	}
-	if c.explainErr(problemUnknown, "") != nil {
+	if c.explainErr(problemUnknown, "", nil) != nil {
 		t.Error("unknown problem explained")
 	}
 }

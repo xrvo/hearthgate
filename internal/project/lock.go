@@ -34,7 +34,7 @@ func (p *Project) Lock(ctx context.Context) (unlock func(), err error) {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.OpenFile(lockName, os.O_RDONLY|os.O_CREATE, 0o644)
+	f, err := root.OpenFile(lockName, os.O_RDONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
