@@ -1,4 +1,4 @@
-// UX14: Caddy's TLS log, the hold and the kick.
+// Caddy's TLS log, the hold and the kick.
 
 package project
 
@@ -193,7 +193,7 @@ func TestTLSLogReadsTheTail(t *testing.T) {
 // The hold: only while the wizard's run marker is there; ReleaseCaddy
 // writes caddy.json without it when nothing else is pending in it.
 func TestCaddyHoldAndRelease(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	ctx := context.Background()
 	held := func() bool {
 		data, err := os.ReadFile(homePath(p, render.HomeCaddyJSON))
@@ -243,7 +243,7 @@ func TestCaddyHoldAndRelease(t *testing.T) {
 	if _, err := p.ApplyPlan(mustPrepare(t, p, s, st), nil, false, nil); err != nil || !held() {
 		t.Fatalf("re-held: %v %v", err, held())
 	}
-	s2, _ := config.ParseSettings([]byte(s3TestYAML + "  other.example.net: app:80\n"))
+	s2, _ := config.ParseSettings([]byte(applyTestYAML + "  other.example.net: app:80\n"))
 	if w, err := p.ReleaseCaddy(ctx, s2); err != nil || w || !held() || p.CaddyHeld() {
 		t.Errorf("release with a pending change: wrote %v, %v, held file %v", w, err, held())
 	}
@@ -255,7 +255,7 @@ func TestCaddyHoldAndRelease(t *testing.T) {
 // The kick changes the policy's @id, never goes backwards, and survives
 // every later render.
 func TestCaddyKick(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	ctx := context.Background()
 	if _, err := p.Setup(ctx, s, nil); err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func TestCaddyKick(t *testing.T) {
 // mounted in Hearthgate: with an older compose file Caddy has no /logs, and
 // the block would make it refuse every caddy.json.
 func TestCaddyTLSLogOnlyWithTheVolume(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	ctx := context.Background()
 	p.LogsDir = filepath.Join(t.TempDir(), "caddy-logs") // not there yet
 	if _, err := p.Setup(ctx, s, nil); err != nil {
@@ -328,10 +328,10 @@ func TestCaddyTLSLogOnlyWithTheVolume(t *testing.T) {
 	}
 }
 
-// SC2: updateCaddy writes caddy.json before mutating mark files, so a write
+// updateCaddy writes caddy.json before mutating mark files, so a write
 // failure leaves caddy-hold and caddy-kick untouched and retries stay clean.
 func TestUpdateCaddyKeepsMarksWhenWriteFails(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	ctx := context.Background()
 	if err := p.HoldCaddy(); err != nil {
 		t.Fatal(err)
@@ -391,7 +391,7 @@ func TestUpdateCaddyKeepsMarksWhenWriteFails(t *testing.T) {
 	}
 }
 
-// SC2: CertLog.RetryAt is cleared on a newer error or certificate obtain,
+// CertLog.RetryAt is cleared on a newer error or certificate obtain,
 // and an older "will retry" line cannot overwrite a newer failure's state.
 func TestParseCaddyTLSLogRetryAtResetAndMonotonic(t *testing.T) {
 	hosts := []string{"a.example.com"}

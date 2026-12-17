@@ -35,16 +35,16 @@ agents:
 // opsTestAgent adds a second agent: an edge-only change (nginx.conf).
 const opsTestAgent = "  exporter: {target: node-exporter:9100, port: 45801}\n"
 
-// setUpS3 sets s up from doc as the wizard does (generateProject): both key
+// setUpRendered sets s up from doc as the wizard does (generateProject): both key
 // pairs, home's files under s.out and edge-applied.json.
-func setUpS3(t *testing.T, s *server, doc string) {
+func setUpRendered(t *testing.T, s *server, doc string) {
 	t.Helper()
 	if err := s.generateProject(context.Background(), mustParse(t, doc), nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// fakePending is the PendingSource P0 will provide: a config the test sets,
+// fakePending is the PendingSource the config editor provides: a config the test sets,
 // a list of edits, and a record of Applied.
 type fakePending struct {
 	mu      sync.Mutex
@@ -79,7 +79,7 @@ func (f *fakePending) set(doc string, edits ...PendingEdit) {
 }
 
 // opsHarness is a signed-in harness over a project set up from
-// opsTestConfig, with P1's views registered, a fake PendingSource, Apply's
+// opsTestConfig, with the operation views registered, a fake PendingSource, Apply's
 // outside steps recorded and the page topics it notifies recorded.
 type opsHarness struct {
 	*harness
@@ -108,8 +108,8 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	h.s.views.Register(changesPageView())
 	o := &opsHarness{harness: h, dir: h.s.dir, pending: &fakePending{doc: opsTestConfig}}
 
-	setUpS3(t, h.s, opsTestConfig)
-	markSetUp(t, h.s) // UX3
+	setUpRendered(t, h.s, opsTestConfig)
+	markSetUp(t, h.s)
 
 	ops := h.s.ops
 	ops.pending = o.pending
@@ -140,7 +140,7 @@ func newOpsHarness(t *testing.T) *opsHarness {
 	return o
 }
 
-// useSend installs a fake edge half of Apply (CH2's seam), which records the
+// useSend installs a fake edge half of Apply (the seam for sending over SSH), which records the
 // edge files it got and returns sendErr.
 func (o *opsHarness) useSend() {
 	o.s.ops.apply.sendEdge = func(ctx context.Context, _ *opsState, pd *pending, p project.Progress) (bool, error) {
@@ -257,7 +257,7 @@ func TestOneOperationAtATime(t *testing.T) {
 	}}); !errors.Is(err, errBusy) {
 		t.Errorf("second start: %v", err)
 	}
-	// The edge poll (M6) can't take the lock while the operation holds it.
+	// The edge poll can't take the lock while the operation holds it.
 	if o.s.opLock.TryLock() {
 		t.Error("the OpLock is free while an operation runs")
 	}
@@ -410,7 +410,7 @@ func TestTopBarControlAndPanelOnEveryPage(t *testing.T) {
 
 	close(release)
 	o.s.ops.wg.Wait()
-	// UX21a: after a successful op, the top-bar control goes quiet and nothing stays on the page.
+	// After a successful op, the top-bar control goes quiet and nothing stays on the page.
 	body := o.get("/password", o.token).Body.String()
 	if strings.Contains(body, "http-equiv") {
 		t.Error("a page still refreshes itself after the operation ended")
@@ -520,7 +520,7 @@ func TestControlAndChanges(t *testing.T) {
 	}
 
 	// A hostname changes home's caddy.json, an agent the edge's nginx.conf;
-	// P0 lists the edits.
+	// The config editor lists the edits.
 	o.pending.set(addHost(opsTestConfig, "wiki.example.net: bookstack:80")+opsTestAgent,
 		PendingEdit{Title: "Publish wiki.example.net"}, PendingEdit{Title: "Add the agent <exporter>"})
 	body := o.get("/password", o.token).Body.String()
@@ -553,7 +553,7 @@ func TestControlAndChanges(t *testing.T) {
 			t.Errorf("changes: no %s in\n%s", want, body)
 		}
 	}
-	// CZ2: one diff line per line, in the terminal style that colours them.
+	// One diff line per line, in the terminal style that colours them.
 	if !strings.Contains(body, `<pre class="term diff"><span class="dl `) || strings.Contains(body, "</span>\n\n<span class=\"dl ") {
 		t.Errorf("changes: diff lines not one per line in a .term pre:\n%s", body)
 	}
@@ -577,7 +577,7 @@ func TestControlAndChanges(t *testing.T) {
 		t.Error("changes shows a key")
 	}
 
-	// Without P0's list, the control counts files.
+	// Without the config editor's list, the control counts files.
 	o.pending.set(opsTestConfig + opsTestAgent)
 	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, "1 file to apply") {
 		t.Errorf("control without edits, want 1 file:\n%s", body)
@@ -595,7 +595,7 @@ func TestControlAndChanges(t *testing.T) {
 
 // Invalid settings (out-of-range agent port, removed https_port) are refused
 // before anything renders.
-func TestReviewRefusesWhatS3Cant(t *testing.T) {
+func TestReviewRefusesWhatRenderCant(t *testing.T) {
 	o := newOpsHarness(t)
 	for doc, want := range map[string]string{
 		opsTestConfig + "  old: {target: old-agent:9100, port: 9100}\n":                                                 "45800",
@@ -703,7 +703,7 @@ func TestApplyEdgeChangeHandsOverTheFiles(t *testing.T) {
 	}
 	o.s.markEdgeCopied(files, []string{"compose.yml", "wireguard/wg0.conf", "wireguard/edge-noflush.rules"}, markedByUser)
 	wantStrings(t, "stale", o.s.edgeStale(files), []string{"nginx/nginx.conf"})
-	// UX21a: top-bar control turns amber ("1 file to copy") and panel lists the file and commands.
+	// Top-bar control turns amber ("1 file to copy") and panel lists the file and commands.
 	pwBody := o.get("/password", o.token).Body.String()
 	for _, want := range []string{`class="sync sync-copy"`, `1 file to copy`, `nginx/nginx.conf`, `href="/edge/bundle"`, `In <code>~/hearthgate</code>, run <code>docker compose exec -T nginx nginx -t</code>`} {
 		if !strings.Contains(pwBody, want) {
@@ -747,7 +747,7 @@ func TestApplyHomeWireGuardChangeNeedsNoRestart(t *testing.T) {
 	}
 }
 
-// CH2's seam: with sendEdge set, Apply hands it the edge part, and runs the
+// The SSH send seam: with sendEdge set, Apply hands it the edge part, and runs the
 // checks once the edge has its files.
 func TestApplySendsTheEdgeThroughTheSeam(t *testing.T) {
 	o := newOpsHarness(t)
@@ -772,7 +772,7 @@ func TestApplySendsTheEdgeThroughTheSeam(t *testing.T) {
 	wantStrings(t, "steps", stepStates(r), []string{"write done", "edge fail", "dns skip", "endpoints skip"})
 }
 
-// Plan C decision 12: there is no .env. A leftover one in the project is
+// There is no .env. A leftover one in the project is
 // neither read nor written, and Review and Apply never mention it.
 func TestApplyIgnoresEnv(t *testing.T) {
 	o := newOpsHarness(t)
@@ -820,7 +820,7 @@ func TestApplyRefusesWhatReviewDidntShow(t *testing.T) {
 	if body := o.get("/changes?moved=1", o.token).Body.String(); !strings.Contains(body, "The changes moved") {
 		t.Errorf("no word that the changes moved:\n%s", body)
 	}
-	// Without the form's token, nothing happens either (W2's CSRF check).
+	// Without the form's token, nothing happens either (the CSRF check).
 	wantStatus(t, o.request("POST", "/apply", o.token, url.Values{"hash": {pd.hash}}), http.StatusForbidden)
 }
 
@@ -879,7 +879,7 @@ func (r *eventRecorder) AddEvent(e monitor.Event) {
 	r.events = append(r.events, e)
 }
 
-// SC5: POST /ops/close with an empty back field (e.g. after an SSE swap)
+// POST /ops/close with an empty back field (e.g. after an SSE swap)
 // falls back to a same-origin Referer path validated through backTo.
 func TestOpsCloseRefererFallback(t *testing.T) {
 	o := newOpsHarness(t)
@@ -925,7 +925,7 @@ func TestOpsCloseRefererFallback(t *testing.T) {
 	}
 }
 
-// UX21b: opsState keeps the last 20 operations newest-first with bounded output,
+// opsState keeps the last 20 operations newest-first with bounded output,
 // serves /ops?id=<id> (and a clean not-found message for evicted/unknown IDs),
 // and includes wizard operations in Recent.
 func TestOpHistoryRingAndLookupByID(t *testing.T) {
@@ -1032,7 +1032,7 @@ func TestOpHistoryRingAndLookupByID(t *testing.T) {
 	}
 }
 
-// UX21b: the Changes panel (drawer and standalone /changes) renders the
+// The Changes panel (drawer and standalone /changes) renders the
 // Changes/Recent tab header and Recent list, working without JS via ?tab=recent.
 func TestChangesPanelRecentTab(t *testing.T) {
 	o := newOpsHarness(t)
@@ -1086,7 +1086,7 @@ func TestChangesPanelRecentTab(t *testing.T) {
 	}
 }
 
-// UX21b: bottom-right toasts show on whichever post-setup page is open:
+// Bottom-right toasts show on whichever post-setup page is open:
 // success toasts fade via CSS and expire server-side after toastTTL or dismiss;
 // failed toasts stay sticky until dismissed; wizard ops never toast.
 func TestOpsToasts(t *testing.T) {
@@ -1202,7 +1202,7 @@ func TestOpsToasts(t *testing.T) {
 	}
 }
 
-// UX21b: wizard operations (Wizard: true) never produce a toast (neither during
+// Wizard operations (Wizard: true) never produce a toast (neither during
 // the wizard nor after setup closes), while still being recorded in Recent and
 // viewable via /ops?id=<id>.
 func TestWizardOpsNeverToastButAppearInRecent(t *testing.T) {
@@ -1252,7 +1252,7 @@ func TestWizardOpsNeverToastButAppearInRecent(t *testing.T) {
 	}
 }
 
-// UX21: when Apply succeeds in writing home and edge files and only a post-Apply
+// When Apply succeeds in writing home and edge files and only a post-Apply
 // check fails (Result.Failed), /changes notes that nothing is pending, and any
 // subsequent edit switches both the top-bar control and panel back to pending.
 func TestChangesPanelAfterApplyCheckFailure(t *testing.T) {

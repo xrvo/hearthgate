@@ -1,4 +1,4 @@
-// UX16: a change of certificate authority takes effect without restarting
+// A change of certificate authority takes effect without restarting
 // Caddy.
 //
 // Caddy's certificate cache is keyed by name and survives reloads: a reload
@@ -9,7 +9,7 @@
 // writes caddy.json with certificates held back (render.Input.CaddyHold):
 // Caddy manages no name and drops the cached certificates; once it has
 // (WaitCertsDropped), the final caddy.json makes it get them from the new
-// authority within seconds (spikes/ux16/FINDINGS.md).
+// authority within seconds.
 
 package project
 

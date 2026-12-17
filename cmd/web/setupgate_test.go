@@ -1,6 +1,6 @@
 package main
 
-// Ticket UX3: the wizard first.
+// The wizard first.
 
 import (
 	"errors"

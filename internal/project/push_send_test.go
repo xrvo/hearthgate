@@ -1,6 +1,6 @@
 package project
 
-// CH2: SendEdge against a fake client: for every combination of changed
+// SendEdge against a fake client: for every combination of changed
 // files, what is sent, the archive's names and modes, and the command
 // sequence; the first install; nothing to send; a failing nginx -t; and an
 // edge directory that fails its grammar never reaching a command line. The
@@ -76,7 +76,7 @@ func (f *fakeSender) RunStream(_ context.Context, script string, stdin io.Reader
 	return nil
 }
 
-// extractSendNonce reads the per-run nonce embedded in a SendEdge script (SR6).
+// extractSendNonce reads the per-run nonce embedded in a SendEdge script.
 func extractSendNonce(script string) string {
 	for _, l := range strings.Split(script, "\n") {
 		if rest, ok := strings.CutPrefix(l, "echo hearthgate:"); ok {
@@ -367,7 +367,7 @@ func TestSendEdgeFailures(t *testing.T) {
 	}
 
 	// The restored line counts only after nginx -t's marker, and if an earlier
-	// action fails before nginx -t runs, Has() excludes untested nginx.conf (SR6).
+	// action fails before nginx -t runs, Has() excludes untested nginx.conf.
 	f.stream = func(on func(string)) error {
 		copied, restored, ap := markers()
 		on(copied)
@@ -391,7 +391,7 @@ func TestSendEdgeFailures(t *testing.T) {
 		t.Errorf("up: %+v %v has=%v", res, err, res.Has())
 	}
 
-	// SR6: static (un-nonced) markers from untrusted container output cannot
+	// Static (un-nonced) markers from untrusted container output cannot
 	// spoof Copied or Restored.
 	f.stream = func(on func(string)) error {
 		on("hearthgate:copied")
@@ -403,7 +403,7 @@ func TestSendEdgeFailures(t *testing.T) {
 		t.Errorf("spoofed static markers accepted: %+v %v", res, err)
 	}
 
-	// SR6: when nginx is stopped on an installed edge, sending nginx.conf uses
+	// When nginx is stopped on an installed edge, sending nginx.conf uses
 	// `docker compose up -d --remove-orphans` instead of failing `exec -T nginx`.
 	stoppedQuery := strings.Replace(queryAnswer(files, []string{"nginx/nginx.conf"}), "nginx\n", "", 1)
 	fStopped := &fakeSender{query: stoppedQuery}
@@ -560,7 +560,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		t.Errorf("kept copy left after a pass: %v", err)
 	}
 
-	// SR6: a symlinked edge directory is refused by `[ ! -L ]`.
+	// A symlinked edge directory is refused by `[ ! -L ]`.
 	other := filepath.Join(home, "elsewhere")
 	if err := os.Mkdir(other, 0o755); err != nil {
 		t.Fatal(err)
@@ -587,7 +587,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		}
 	}
 
-	// SC1: symlinked subdir, regular file at subdir, and directory at target file are refused.
+	// Symlinked subdir, regular file at subdir, and directory at target file are refused.
 	if err := os.Mkdir(filepath.Join(home, "edge-sublink"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		t.Errorf("directory at target file succeeded:\n%s", out)
 	}
 
-	// SC1: a symlink at nginx/nginx.conf is not copied to .nginx.conf.old on rollback.
+	// A symlink at nginx/nginx.conf is not copied to .nginx.conf.old on rollback.
 	secret := filepath.Join(home, "secret-outside")
 	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -641,7 +641,7 @@ func TestEdgeSendScriptRuns(t *testing.T) {
 		t.Errorf("symlinked nginx.conf kept secret content")
 	}
 
-	// SC1: a failure writing .hearthgate-owner aborts before printing copiedMark.
+	// A failure writing .hearthgate-owner aborts before printing copiedMark.
 	copiedMark, _, _ := edgeMarkers("testnonce")
 	if err := os.MkdirAll(filepath.Join(home, "edge-ownerdir", EdgeOwnerFile), 0o700); err != nil {
 		t.Fatal(err)

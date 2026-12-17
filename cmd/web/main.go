@@ -3,14 +3,14 @@
 // started by default (the hearthgate service in docker-compose.yml).
 //
 // It runs as the user compose starts it as: it changes no file's owner and
-// reads no PUID or PGID (plan C decision 12). It makes or loads its own
+// reads no PUID or PGID. It makes or loads its own
 // certificate, prints the
 // certificate's fingerprint and, while nobody has chosen a password, a
 // single-use setup code, and serves the UI on port 8484.
 //
 // At every start it writes "{}" as Caddy's caddy.json when there is none, so
 // Caddy (which waits on Hearthgate's health) can start; it never rewrites a
-// file that is there (plan C decision 6).
+// file that is there.
 //
 //	hearthgate                  serve the UI
 //	hearthgate health           the healthcheck: exit 0 once caddy.json exists and
@@ -72,7 +72,7 @@ type Startup struct {
 	// trusted the self-signed one couldn't click past its renewal.
 	OwnCert bool
 	Version string
-	// Route is DK3's notice when Hearthgate's default route is wrong; nil when
+	// Route is the notice shown when Hearthgate's default route is wrong; nil when
 	// it's fine or can't be read.
 	Route *routeView
 	// Log is where the server writes its log lines (docker compose logs).
@@ -168,7 +168,7 @@ func healthAddr(listen string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// firstStart writes Caddy's first config when there is none (decision 6).
+// firstStart writes Caddy's first config when there is none, so Caddy can start.
 func firstStart(o options) error {
 	wrote, err := o.vol.FirstStart()
 	if err != nil {
@@ -217,7 +217,7 @@ func serve(ctx context.Context, o options) int {
 		return fail(err)
 	}
 
-	route := ownRoute() // DK3
+	route := ownRoute()
 	if route != nil {
 		fmt.Fprintln(o.out, route.message())
 	}
@@ -241,8 +241,8 @@ func serve(ctx context.Context, o options) int {
 		ui.Close()
 		return fail(err)
 	}
-	ln = refuseMgmt(ln)        // CM2 / CY9: peers on mgmt, dmz or link-local are reset before TLS
-	ln = redirectPlainHTTP(ln) // UX6: plain HTTP on this port gets a redirect to https://
+	ln = refuseMgmt(ln)        // peers on mgmt, dmz or link-local are reset before TLS
+	ln = redirectPlainHTTP(ln) // plain HTTP on this port gets a redirect to https://
 	srv := newHTTPServer(ui, cert, o.errw)
 
 	fmt.Fprintf(o.out, "Hearthgate web UI %s%s: listening for HTTPS on port %s\n", version, monitor.TimingNote(), portOf(ln.Addr()))
@@ -299,7 +299,7 @@ func newHTTPServer(h http.Handler, cert tls.Certificate, log io.Writer) *http.Se
 
 func printCode(w io.Writer, code string) {
 	fmt.Fprintf(w, "Setup code: %s\n", code)
-	// CD1: the port is fixed in the compose file; no HEARTHGATE_WEB_PORT any more.
+	// The port is fixed in the compose file; no HEARTHGATE_WEB_PORT any more.
 	fmt.Fprintln(w, "Open https://<this server>:8484, check that the browser shows the fingerprint above, and enter the code to choose a password. The code works once.")
 }
 

@@ -56,7 +56,7 @@ func (c *upClock) advance(d time.Duration) { c.ns.Add(int64(d)) }
 // asks feed and reads the time from the returned clock.
 func updateHarness(t *testing.T, version, feed string) (*harness, string, *upClock) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	clk := &upClock{}
 	clk.ns.Store(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC).UnixNano())
 	u := h.s.updates
@@ -265,7 +265,7 @@ func TestUpdateCheckDevBuildShowsNoNotice(t *testing.T) {
 	wantAll(t, "settings", h.get("/settings", token).Body.String(), "v0.2.0", "this build has no version to compare")
 }
 
-// TestUpdateCheckRedirectPinning verifies SEC-32: CheckRedirect refuses
+// TestUpdateCheckRedirectPinning verifies that CheckRedirect refuses
 // cross-host HTTPS redirects, HTTP downgrades, and chains of 3+ redirects,
 // while allowing bounded same-host HTTPS redirects.
 func TestUpdateCheckRedirectPinning(t *testing.T) {
@@ -331,7 +331,7 @@ func TestUpdateCheckRedirectPinning(t *testing.T) {
 	}
 }
 
-// TestUpdateCheckDefaultTransportBlocksDisallowedIPs verifies SEC-32: the
+// TestUpdateCheckDefaultTransportBlocksDisallowedIPs verifies that the
 // default update-check transport enforces TLS 1.2+ and config.ValidEndpointIP
 // when targeting updateFeedURL, blocking loopback, link-local, and internal
 // subnets before any TCP connection is opened.
@@ -378,7 +378,7 @@ func TestUpdateCheckDefaultTransportBlocksDisallowedIPs(t *testing.T) {
 	}
 }
 
-// TestUpdateCheckRefusesSymlinkAndOversizedSetting verifies SEC-34: a symlinked
+// TestUpdateCheckRefusesSymlinkAndOversizedSetting verifies that a symlinked
 // or oversized update-check.json is never followed and keeps the check off.
 func TestUpdateCheckRefusesSymlinkAndOversizedSetting(t *testing.T) {
 	state := testState(t)

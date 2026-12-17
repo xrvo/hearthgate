@@ -60,7 +60,7 @@ func TestEdgeStateScript(t *testing.T) {
 	}
 }
 
-// CH3: no value reaches the poll's shell line unchecked. A hostile edge.ssh.dir
+// No value reaches the poll's shell line unchecked. A hostile edge.ssh.dir
 // or bundle path makes no script, and the fake edge runs nothing.
 func TestEdgeStateScriptRefusesHostile(t *testing.T) {
 	for _, dir := range []string{"", "a b", "x;reboot", "$(id)", "`id`", "a\"b", "a'b", "-rf", "../etc", "a/../b", "a\nb", strings.Repeat("a", 129)} {

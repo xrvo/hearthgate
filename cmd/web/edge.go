@@ -72,7 +72,7 @@ func edgeFileByPath(p string) (edgeFile, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// edge-applied.json (CB8): the edge files the last Apply, or the wizard,
+// edge-applied.json: the edge files the last Apply, or the wizard,
 // rendered. Hearthgate writes edge files nowhere else at home: this is what
 // the Edge page shows and packs, what the next render's edge files are
 // compared with (Compare's edgeHas), and, with their edge hash, what the
@@ -606,7 +606,7 @@ func (s *server) edgeCopiedPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // edgeLiveParams are the Edge page's query values its live view needs: the
-// SSH setup's, so the edge-ssh region shows what the page shows (UX12).
+// SSH setup's, so the edge-ssh region shows what the page shows.
 func edgeLiveParams(q url.Values) map[string]string {
 	out := map[string]string{}
 	for _, k := range []string{"setup", "user", "host", "port"} {

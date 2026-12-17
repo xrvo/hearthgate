@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Ticket V2: both themes are defined explicitly in app.css, and every text
+// Both themes are defined explicitly in app.css, and every text
 // colour is 4.5:1 or better on every background it is used on (status and
 // chart marks 3:1, WCAG 1.4.11).
 
@@ -207,7 +207,7 @@ func TestContrastFormula(t *testing.T) {
 	}
 }
 
-// UX1: the theme toggle is an icon button named for what a click does; its
+// The theme toggle is an icon button named for what a click does; its
 // moon and sun icons are hidden from screen readers, and no text says "Dark
 // theme". app.js swaps the name and the icon (data-on) with the theme.
 func TestThemeToggleIsANamedIconButton(t *testing.T) {

@@ -1,6 +1,6 @@
 {{/* Settings: certificates, monitoring, backup and account. Data:
 *settingsData. Certificates and contact email are edited from
-/settings/certificates and wait in the pending changes (UX13, UX18). */}}
+/settings/certificates and wait in the pending changes. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><h1 class="h1">Settings</h1>
 <p class="ink2">Certificates, monitoring, backup and your account.</p></div>
@@ -29,11 +29,11 @@
 </section>
 {{end}}
 
-{{template "update-settings" $}}{{/* CX4 */}}
+{{template "update-settings" $}}
 
-{{template "support-settings" $}}{{/* CX3 */}}
+{{template "support-settings" $}}
 
-<section class="card cardp" aria-labelledby="set-backup">{{/* CX2 */}}
+<section class="card cardp" aria-labelledby="set-backup">
 <h2 id="set-backup" class="h2">Backup</h2>
 <p class="ink2">One file holding the settings and the keys, encrypted with a passphrase, to restore on a rebuilt home.</p>
 <p><a href="/settings/backup">Download a backup</a> · <a href="/setup/restore">Restore from a backup</a></p>
@@ -52,7 +52,7 @@
 {{- if .Account.Others}}
 <form method="post" action="/settings/sessions">{{template "csrf" $}}<button class="btn2" type="submit">Sign out the other sessions</button></form>
 {{- end}}
-<p class="ink2 small">Lost the password? Run <code>docker compose exec hearthgate hearthgate reset-password</code>{{/* CD1 */}} to get a fresh setup code.</p>
+<p class="ink2 small">Lost the password? Run <code>docker compose exec hearthgate hearthgate reset-password</code> to get a fresh setup code.</p>
 </section>
 
 <p class="ink2 small"><a href="/config">See hearthgate.yml</a></p>

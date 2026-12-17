@@ -117,7 +117,7 @@ ui_signin() {
 	csrf=$(ui_field /login csrf)
 	rc=$(_uc -o /dev/null -w '%{http_code}' -X POST -H "Origin: $UI" --data-urlencode "csrf=$csrf" \
 		--data-urlencode "password=$UI_PW" "$UI/login" || true)
-	[ "$rc" = 303 ] && [ "$(ui_code /password)" = 200 ] # UX3: / is the wizard until setup is done
+	[ "$rc" = 303 ] && [ "$(ui_code /password)" = 200 ] # / is the wizard until setup is done
 }
 
 # ui_ready [seconds]: until the UI completes a TLS request (any HTTP status),

@@ -185,7 +185,7 @@ func pinnedFPs(known []byte, host string, port int) []string {
 
 // normalizeKnownHostName normalizes one host entry from known_hosts so
 // pinHostKey matches [host]:22 and non-canonical IPv6 literals identically
-// to remote.KnownHostsName (SR1).
+// to remote.KnownHostsName.
 func normalizeKnownHostName(h string) string {
 	if host, portStr, err := net.SplitHostPort(h); err == nil {
 		if p, err := strconv.Atoi(portStr); err == nil && p >= 1 && p <= 65535 {
@@ -200,7 +200,7 @@ func normalizeKnownHostName(h string) string {
 
 // pinHostKey makes key the one key known_hosts pins for host and port: the
 // entries naming that address go (keeping any other hosts co-listed on a
-// comma-separated line, plus comments and @marker lines; SR1), and the new
+// comma-separated line, plus comments and @marker lines), and the new
 // line is added. The file is replaced whole, which also ends a shared
 // connection made from the old one.
 func (s *server) pinHostKey(host string, port int, key ssh.PublicKey) error {
@@ -259,7 +259,7 @@ func (s *server) pinHostKeyLocked(old []byte, host string, port int, key ssh.Pub
 
 // readConfigDoc reads hearthgate.yml as written.
 func (s *server) readConfigDoc() ([]byte, error) {
-	f, err := os.OpenInRoot(s.dir, "hearthgate.yml") // CB6: in the data directory
+	f, err := os.OpenInRoot(s.dir, "hearthgate.yml") // in the data directory
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +393,7 @@ func (s *server) candidate(user, host string, port int, dir string) (*config.Set
 }
 
 // formPort reads an SSH port field: "" is 0 (keep edge.ssh.port), anything
-// else must be a valid port in 1..65535 (SR1).
+// else must be a valid port in 1..65535.
 func formPort(v string) (int, bool) {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -660,7 +660,7 @@ var errStaleTest = errors.New("the host key shown is not that of the current tes
 // trustTest pins the host key the last test showed and marks the test
 // trusted; the next test signs in with it. A second click on the same form
 // does nothing. The wizard's install step shares it with sshTrust.
-// SR1: holds es.mu across pinHostKey (lock order: es.mu -> knownHostsMu) so
+// Holds es.mu across pinHostKey (lock order: es.mu -> knownHostsMu) so
 // a concurrently cancelled or replaced test can never pin its key.
 func (s *server) trustTest(token string) error {
 	es := s.edge()

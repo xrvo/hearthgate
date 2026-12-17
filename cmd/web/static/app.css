@@ -661,15 +661,15 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 }
 .term { scrollbar-width: thin; }
 
-/* ---- CM1 ---- */
+/* ---- agent setup ---- */
 .agentsetup { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
 .agentsetup p { margin: 8px 0; }
 
-/* ---- CR1 ---- */
+/* ---- tunnel messages ---- */
 .tunnelmsg > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .tunnelmsg p, .tunnelmsg form { margin: 0; }
 
-/* ---- CZ2 ---- */
+/* ---- diff boxes ---- */
 /* Review's diff sits flush in its file box; the box's corners clip it. */
 .file .term { border-radius: 0; }
 /* The theme toggle needs app.js: without scripting it would be a dead button. */
@@ -682,7 +682,7 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
 /* hearthgate.yml shown as it is: long lines scroll inside the card, not the page. */
 .cardp > pre.mono { overflow-x: auto; }
 
-/* ---- CX6 ---- */
+/* ---- phone-width tables ---- */
 /* At phone width the Agents and Hostnames tables stack: each row is a block,
    each cell a line under its column's name, and the row's buttons sit under
    it, so nothing scrolls sideways. */
@@ -696,12 +696,12 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
   .tbl.stack td.rowacts { padding-top: 8px; }
 }
 
-/* ---- CY5 ---- */
+/* ---- notice commands ---- */
 /* One command per line in a notice's command block; a command that wraps at
    phone width hangs under its first line, so each new command stands out. */
 .term.cmds > span { display: block; padding-left: 2ch; text-indent: -2ch; }
 
-/* ---- UX1 ---- */
+/* ---- theme toggle ---- */
 /* The theme toggle is an icon button the size of its neighbours: a moon while
    the light theme is on, a sun while the dark one is (app.js sets data-on). */
 .btnq.themetog { width: 40px; padding: 0; }
@@ -722,14 +722,14 @@ details summary { cursor: pointer; font-size: 13.5px; color: var(--ink2); font-w
   .link:not(.wmap .link) .lb .age { white-space: nowrap; }
 }
 
-/* ---- UX7 ---- */
+/* ---- message details ---- */
 /* A message's "More": the detail behind its one sentence, folded. The text
    keeps its line breaks (an explanation's list of things to check). */
 details.more { margin-top: 6px; }
 details.more > summary { font-size: 13px; }
 .moretext { margin: 6px 0 0; white-space: pre-line; font-size: 13px; color: var(--ink2); overflow-wrap: anywhere; }
 
-/* ---- UX13 ---- */
+/* ---- certificate settings ---- */
 .curval { display: flex; flex-direction: column; gap: 2px; }
 .crumb { font-size: 13px; color: var(--muted); margin: 0 0 4px; }
 .wsingle { max-width: 52rem; }
@@ -738,7 +738,7 @@ details.more > summary { font-size: 13px; }
 .note[hidden] { display: none; }
 .note .wnote details.more { margin-top: 4px; }
 
-/* ---- UX12 ---- */
+/* ---- disabled buttons and the edge install ---- */
 /* A disabled button is clearly muted everywhere: grey, no accent, and the
    cursor says it can't be pressed (not a faded accent that reads as active). */
 .btn:disabled, .btn2:disabled, .btnd:disabled, .btnq:disabled { opacity: 1; background: var(--sunk); border-color: var(--line2); color: var(--muted); cursor: not-allowed; filter: none; }
@@ -780,7 +780,7 @@ details.more > summary { font-size: 13px; }
 .term.live { height: calc(12 * 1.6em + 24px); max-height: none; overflow-y: auto; }
 .term.live .ln { display: block; padding: 0 6px; margin: 0 -6px; border-radius: 4px; }
 .term.live .ln.cur { background: rgba(255, 255, 255, 0.09); box-shadow: inset 2px 0 0 var(--accent); color: var(--term-ink); }
-/* ---- SC5 ---- */
+/* ---- edge files and SSH result ---- */
 .filek { padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .edge-sshres { display: flex; flex-direction: column; gap: 12px; }
 .edge-sshres:empty { display: none; }
@@ -788,7 +788,7 @@ details.more > summary { font-size: 13px; }
   .note .tbl { display: block; overflow-x: auto; }
 }
 
-/* ---- UX21a ---- */
+/* ---- changes control and panel ---- */
 .syncslot { margin-left: auto; display: flex; align-items: center; }
 .syncslot:empty { display: none; }
 .topbar .syncslot:not(:empty) + .signout { margin-left: 0; }
@@ -836,7 +836,7 @@ details.more > summary { font-size: 13px; }
 .cpage .pbody { padding: 12px 0 0; overflow: visible; }
 #ops-log .op { margin-bottom: 14px; }
 
-/* ---- UX21b ---- */
+/* ---- changes tabs and toasts ---- */
 .phead { border-bottom: 0; }
 .cpage .ptabs { padding: 0; margin-top: 8px; }
 .pbody[hidden] { display: none; }

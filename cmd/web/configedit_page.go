@@ -57,7 +57,7 @@ type tlsForm struct {
 	Errs      fieldErrors
 }
 
-// UX13: the certificate authorities' names are certOptions, in settings.go.
+// The certificate authorities' names are certOptions, in settings.go.
 
 func (s *server) configPage(w http.ResponseWriter, r *http.Request) {
 	s.renderConfig(w, r, http.StatusOK, &configPageData{Msg: configMessages[r.URL.Query().Get("msg")]})

@@ -1,5 +1,4 @@
-// CB4: caddy.json for design S3, built from encoding/json structs (plan C
-// decision 5). Caddy runs `caddy run --config /etc/hearthgate/caddy.json
+// caddy.json, built from encoding/json structs. Caddy runs `caddy run --config /etc/hearthgate/caddy.json
 // --watch`: JSON that won't parse stops the watcher for good, which
 // json.Marshal can't produce; a config that won't load is rolled back by
 // Caddy itself.
@@ -24,28 +23,28 @@ const LetsEncryptStagingDir = "https://acme-staging-v02.api.letsencrypt.org/dire
 const (
 	// caddyProxyTimeout is how long the PROXY wrapper waits for the header.
 	caddyProxyTimeout = 5 * time.Second
-	// caddyReadHeaderTimeout bounds slow HTTP header reads (Slowloris; SR3).
+	// caddyReadHeaderTimeout bounds slow HTTP header reads (Slowloris).
 	caddyReadHeaderTimeout = 10 * time.Second
-	// caddyIdleTimeout bounds idle keep-alive connections through edge nginx (SR3).
+	// caddyIdleTimeout bounds idle keep-alive connections through edge nginx.
 	caddyIdleTimeout = 2 * time.Minute
 )
 
 // The grammar of spikes/formats.md, checked again here so that nothing
 // rendered depends on the caller having parsed the settings. A target host
 // can't hold '{', so no Caddy placeholder ({env.…}, {file.…}) reaches a dial,
-// and cannot hold '.' or name a Hearthgate service (SR3).
+// and cannot hold '.' or name a Hearthgate service.
 var (
 	caddyHostnameRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	caddyTargetRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
 	caddyEmailRe    = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
-	// UX14: Input.CaddyKick, the TLS policy's "@id".
+	// Input.CaddyKick, the TLS policy's "@id".
 	caddyKickRe = regexp.MustCompile(`^` + CaddyKickPrefix + `[0-9]{1,12}$`)
 )
 
-// UX14: Caddy's TLS log, the one file Caddy writes that Hearthgate reads. The
+// Caddy's TLS log, the one file Caddy writes that Hearthgate reads. The
 // caddy-logs volume is mounted read-write at CaddyLogDir in Caddy and
 // read-only in Hearthgate (project.CaddyTLSLogPath); Caddy rolls it at 1 MB,
-// keeping 3 (spikes/ux14/FINDINGS.md § 3).
+// keeping 3.
 const (
 	CaddyLogDir     = "/logs"
 	CaddyTLSLogFile = CaddyLogDir + "/tls.log"
@@ -57,12 +56,12 @@ const (
 // the output order; the only map (servers) is sorted by encoding/json.
 type caddyConfig struct {
 	Admin   caddyAdmin    `json:"admin"`
-	Logging *caddyLogging `json:"logging,omitempty"` // UX14: only with Input.CaddyTLSLog
+	Logging *caddyLogging `json:"logging,omitempty"` // only with Input.CaddyTLSLog
 	Apps    caddyApps     `json:"apps"`
 }
 
 // caddyLogging is a constant: Caddy's tls.obtain logger as JSON lines to
-// CaddyTLSLogFile, beside the default log on stderr (UX14).
+// CaddyTLSLogFile, beside the default log on stderr.
 type caddyLogging struct {
 	Logs map[string]caddyLog `json:"logs"`
 }
@@ -114,7 +113,7 @@ type caddyHTTPApp struct {
 
 type caddyServer struct {
 	Listen            []string       `json:"listen"`
-	AutomaticHTTPS    *caddyAutoHTTP `json:"automatic_https,omitempty"` // UX14: the hold
+	AutomaticHTTPS    *caddyAutoHTTP `json:"automatic_https,omitempty"` // the hold
 	ReadHeaderTimeout time.Duration  `json:"read_header_timeout,omitempty"`
 	IdleTimeout       time.Duration  `json:"idle_timeout,omitempty"`
 	ListenerWrappers  []caddyWrapper `json:"listener_wrappers"`
@@ -123,7 +122,7 @@ type caddyServer struct {
 
 // caddyWrapper is a listener wrapper: proxy_protocol (with the other
 // fields) or tls (Wrapper alone).
-// caddyAutoHTTP holds certificates back (UX14): Caddy serves the routes and
+// caddyAutoHTTP holds certificates back: Caddy serves the routes and
 // asks no authority for a certificate.
 type caddyAutoHTTP struct {
 	DisableCertificates bool `json:"disable_certificates"`
@@ -164,7 +163,7 @@ type caddyAutomation struct {
 }
 
 // caddyPolicy has no subjects, so it covers every site, like the
-// Caddyfile's global cert_issuer and local_certs did. ID (UX14) is a kick:
+// Caddyfile's global cert_issuer and local_certs did. ID is a kick:
 // a changed "@id" makes Caddy reload, which cancels its certificate retries'
 // backoff and tries again at once.
 type caddyPolicy struct {
@@ -239,12 +238,12 @@ func checkCaddyInput(s *config.Settings) error {
 // caddyFromSettings maps checked settings to Caddy's config:
 //   - srv0 on :443 serves the published hostnames; srv1 on :80 has no routes
 //     of its own: Caddy's automatic HTTPS puts its HTTP → HTTPS redirects and
-//     HTTP-01 answers there (spike CS5, variant A);
+//     HTTP-01 answers there;
 //   - both listeners take the client's address from a PROXY header and
 //     accept connections from home WireGuard's dmz address only (the one
 //     that forwards the tunnel); anyone else is refused, header or not;
 //   - no admin endpoint and no access log; with Input.CaddyTLSLog the tls
-//     loggers go to CaddyTLSLogFile as well (UX14).
+//     loggers go to CaddyTLSLogFile as well.
 func caddyFromSettings(s *config.Settings) caddyConfig {
 	proxy := caddyWrapper{
 		Wrapper:        "proxy_protocol",

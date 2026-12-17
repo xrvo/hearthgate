@@ -48,7 +48,7 @@ now" are quiet text links: a step's primary action is its only button. */}}
 {{define "wizard-vps"}}<form class="wform" method="post" action="/setup/save">{{template "csrf" .}}<input type="hidden" name="step" value="vps">
 <div><h2 class="h2 wtitle">Where is your VPS?</h2>
 <p class="ink2">Home dials out to it to open the tunnel, so your home address doesn’t matter, even behind CGNAT.</p></div>
-<p class="ink2 small">Rebuilding a home that ran Hearthgate before? <a href="/setup/restore">Restore from a backup</a> instead.</p>{{/* CX2 */}}
+<p class="ink2 small">Rebuilding a home that ran Hearthgate before? <a href="/setup/restore">Restore from a backup</a> instead.</p>
 {{template "wizard-top" .}}
 <div class="fld"><label for="addr">Public IP address or hostname</label>
 <input id="addr" class="inp mono" type="text" name="addr" spellcheck="false" autocomplete="off" placeholder="203.0.113.7 or vps.example.net" value="{{.Addr}}">
@@ -351,7 +351,7 @@ home. A live region (setup-watch). There is no "I've installed it" button:
 <h2 class="h2 wtitle">Download the edge files</h2>
 <p class="ink2">You copy one archive to the VPS; Hearthgate never connects to it.</p></div>
 {{template "wizard-top" $}}
-<div class="actions"><a class="btn" href="/edge/bundle">Download hearthgate-edge.tar.gz</a><span class="hint">Four files. It holds the edge’s WireGuard key: keep it private.</span></div>{{/* UX3: the Edge page answers only once setup is done */}}
+<div class="actions"><a class="btn" href="/edge/bundle">Download hearthgate-edge.tar.gz</a><span class="hint">Four files. It holds the edge’s WireGuard key: keep it private.</span></div>{{/* The Edge page answers only once setup is done */}}
 <details class="more"><summary>What the archive holds</summary>
 <ul class="wlist">
 {{- range .Files}}

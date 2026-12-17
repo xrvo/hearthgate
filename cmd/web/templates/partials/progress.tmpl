@@ -2,9 +2,9 @@
 Each define is the inner HTML of a live region (cmd/web/ops.go), rendered by
 the page and by the live layer alike. No inline script or style. */}}
 
-{{/* ops-control: the one top-bar control for change state (UX21a); empty when
+{{/* ops-control: the one top-bar control for change state; empty when
 idle or while the wizard runs. data-running tells app.js to hold the page's
-data-busy buttons (UX12). Data: controlView. */}}
+data-busy buttons. Data: controlView. */}}
 {{define "ops-control"}}{{if .State}}<a class="sync sync-{{.State}}" href="/changes" data-panel-open{{if .Running}} data-running{{end}} aria-haspopup="dialog">
 {{- if eq .State "run"}}<svg class="ic si spin" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5"/></svg>
 {{- else if eq .State "fail"}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/></svg>
@@ -20,7 +20,7 @@ data-busy buttons (UX12). Data: controlView. */}}
 {{- else}}<path d="M3.5 8h9"/>
 {{- end}}</svg>{{end}}
 
-{{/* ops-panel: slide-over Changes panel and standalone /changes body (UX21a).
+{{/* ops-panel: slide-over Changes panel and standalone /changes body.
 Data: panelView. */}}
 {{define "ops-panel"}}{{if .Mode}}
 {{- if .Standalone}}
@@ -174,7 +174,7 @@ Data: panelView. */}}
 </div>
 {{- end}}{{end}}
 
-{{/* ops-toast: bottom-right outcome toast (UX21b). Success fades out via CSS;
+{{/* ops-toast: bottom-right outcome toast. Success fades out via CSS;
 failure stays until dismissed. Data: toastView. */}}
 {{define "ops-toast"}}{{if eq .Kind "ok"}}<div class="toast toast-ok" role="status" data-toast-id="{{.ID}}">
 <span class="tic"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></span>

@@ -1,7 +1,7 @@
 package render_test
 
-// CY2: guard tests for the repo-wide rules (AGENTS.md § Hard rules, plan
-// decisions 9 and 13) and for README's commands matching what the UI shows.
+// Guard tests for the repo-wide rules (no outside program, no
+// new dependency) and for README's commands matching what the UI shows.
 
 import (
 	"go/parser"
@@ -45,7 +45,7 @@ func readRepoFile(t *testing.T, name string) string {
 	return string(b)
 }
 
-// TestGoModRequires: no new dependency without the owner (decision 9).
+// TestGoModRequires: no new dependency without the owner.
 // golang.org/x/crypto is for ssh, golang.org/x/sys is its indirect
 // dependency, and gopkg.in/yaml.v3 was approved earlier for hearthgate.yml.
 func TestGoModRequires(t *testing.T) {
@@ -60,7 +60,7 @@ func TestGoModRequires(t *testing.T) {
 			continue
 		}
 		if m := req.FindStringSubmatch(line); m != nil && !allowed[m[1]] {
-			t.Errorf("go.mod requires %s: a new dependency needs the owner (plan decision 9)", m[1])
+			t.Errorf("go.mod requires %s: a new dependency needs the owner", m[1])
 		}
 	}
 }
@@ -117,7 +117,7 @@ func TestReadmeEarlyRelease(t *testing.T) {
 // away from the UI's published port, one shell command per line, built from
 // the networks and port Hearthgate uses. iptables inserts one rule per source:
 // DOCKER-USER catches what Docker forwards; INPUT catches what Docker before
-// 28 hands to docker-proxy instead (DK9). tests/e2e/dind.sh runs README's
+// 28 hands to docker-proxy instead. tests/e2e/dind.sh runs README's
 // lines on both of Docker's firewall backends.
 var uiHostRules = []string{
 	"iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +

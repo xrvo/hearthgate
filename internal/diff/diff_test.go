@@ -43,7 +43,7 @@ func TestRedact(t *testing.T) {
 	if len(Lines(out, other)) != 2 {
 		t.Errorf("a changed key is not visible after redaction:\n%s\n%s", out, other)
 	}
-	// SC1: secrets with trailing comments must still be redacted.
+	// Secrets with trailing comments must still be redacted.
 	commented := "[Interface]\nPrivateKey = AAAAsecretAAAA= # home key\n[Peer]\nPresharedKey = BBBBsecretBBBB= # tunnel psk\nPrivateKey = DDDDsecretDDDD=#nospace\n"
 	red := Redact(commented)
 	for _, secret := range []string{"AAAAsecretAAAA=", "BBBBsecretBBBB=", "DDDDsecretDDDD="} {

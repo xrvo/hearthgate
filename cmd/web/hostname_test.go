@@ -116,7 +116,7 @@ func TestHostnameProbeMethod(t *testing.T) {
 	}
 }
 
-// SC4: mixed-case ?name= is canonicalized to cfg's lowercase hostname for
+// Mixed-case ?name= is canonicalized to cfg's lowercase hostname for
 // HandshakeOnly, links, forms, live query and /hostname/method redirects.
 func TestHostnameMixedCaseCanonicalized(t *testing.T) {
 	d := newDashHarness(t, scenarioNamed(t, "healthy"), false)
@@ -140,7 +140,7 @@ func TestHostnameMixedCaseCanonicalized(t *testing.T) {
 	}
 }
 
-// SC4: hopRows marks DNS as MapWarn (with clear text) for DNSMissing and
+// hopRows marks DNS as MapWarn (with clear text) for DNSMissing and
 // DNSElsewhere even when p.Up is false (e.g. a certificate failure).
 func TestHopRowsDNSWarnWhenDown(t *testing.T) {
 	cfg := &config.Settings{

@@ -205,7 +205,7 @@ func matches(stored []byte, typed string) bool {
 }
 
 // writeFileAtomic writes name in root through project.WriteAtomic so mode is
-// set with fchmod (umask-independent) and the parent directory is synced (SR6).
+// set with fchmod (umask-independent) and the parent directory is synced.
 func writeFileAtomic(root *os.Root, name string, data []byte, perm fs.FileMode) error {
 	return project.WriteAtomic(root, name, data, perm)
 }

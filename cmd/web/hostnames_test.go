@@ -12,7 +12,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
 )
 
-// p3 returns an adopted harness (the file is the UI's) for the P3 pages.
+// p3 returns an adopted harness (the file is the UI's) for the Hostnames, Agents and Settings pages.
 func p3(t *testing.T) *configHarness {
 	t.Helper()
 	c := newConfigHarness(t, configTestDoc)
@@ -164,13 +164,13 @@ func TestHostnameEditPageAndMissing(t *testing.T) {
 	}
 }
 
-// CM1: the Agents page tests are in agents_test.go.
+// The Agents page tests are in agents_test.go.
 
 func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 	c := p3(t)
 	wantContains(t, "/settings", c.body("/settings"), `aria-current="page">Settings`, "Certificates from", "Let’s Encrypt", `href="/settings/certificates"`, "Change…",
 		`href="/password"`, `href="/settings/monitoring"`, "Other sessions")
-	// The subnets are fixed (plan C decision 8), and email moved to /settings/certificates (UX18).
+	// The subnets are fixed, and email moved to /settings/certificates.
 	for _, not := range []string{`name="tunnel"`, `name="dmz"`, `name="mgmt"`, "/settings/subnets", "Subnets", `name="email"`, "/settings/tls"} {
 		if strings.Contains(c.body("/settings"), not) {
 			t.Errorf("/settings still has %s", not)
@@ -182,7 +182,7 @@ func TestSettingsHoldsCertificatesAndAccount(t *testing.T) {
 	if w := c.send("/settings/tls", "email", "me@example.net"); w.Code != http.StatusNotFound {
 		t.Errorf("POST /settings/tls: %d", w.Code)
 	}
-	// UX18: /settings/certificates saves the CA and email as pending edits.
+	// /settings/certificates saves the CA and email as pending edits.
 	wantRedirect(t, c.send("/settings/certificates", "ca", config.CALetsEncrypt, "email", "me@example.net"), "/settings?msg=saved")
 	if cfg := c.cfg(); cfg.TLS.CA != config.CALetsEncrypt || cfg.TLS.Email != "me@example.net" {
 		t.Errorf("tls = %q %q", cfg.TLS.CA, cfg.TLS.Email)
@@ -226,9 +226,9 @@ func TestHostnameRenameCarriesTheTLSOnlyChoice(t *testing.T) {
 	}
 }
 
-// CX6: at phone width the Agents and Hostnames tables stack, each cell under
+// At phone width the Agents and Hostnames tables stack, each cell under
 // its column's name and the buttons under the row, so nothing scrolls
-// sideways (app.css's CX6 rules).
+// sideways (app.css's phone-width table rules).
 func TestListTablesStackAtPhoneWidth(t *testing.T) {
 	c := p3(t)
 	wantContains(t, "/hostnames", c.body("/hostnames"), `<table class="tbl stack">`,
@@ -241,10 +241,10 @@ func TestListTablesStackAtPhoneWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, cx6, ok := strings.Cut(string(css), "/* ---- CX6 ---- */")
+	_, stack, ok := strings.Cut(string(css), "/* ---- phone-width tables ---- */")
 	if !ok {
-		t.Fatal("no CX6 section in app.css")
+		t.Fatal("no phone-width tables section in app.css")
 	}
-	wantContains(t, "app.css", cx6, "@media (max-width: 600px)", ".cardp > .tbl.stack { display: block; overflow-x: visible; }",
+	wantContains(t, "app.css", stack, "@media (max-width: 600px)", ".cardp > .tbl.stack { display: block; overflow-x: visible; }",
 		".tbl.stack tbody, .tbl.stack tr, .tbl.stack td { display: block; }", "content: attr(data-label)")
 }

@@ -13,7 +13,7 @@
 // The coordinator's shape names the field "hostname"; for an agent it is
 // accepted as a fallback for "name", so one form shape serves both pages.
 //
-// CM3: each agent shows its probe status (CM2), and with SSH on, an agent
+// Each agent shows its probe status, and with SSH on, an agent
 // shown down says why, from project's edge check.
 package main
 
@@ -100,7 +100,7 @@ type agentRow struct {
 	AgentCompose string // for a container target: its compose lines
 	HubCompose   string
 
-	// CM3: the probe's status and, for one shown down, the edge's reason.
+	// The probe's status and, for one shown down, the edge's reason.
 	Status   agentStatus
 	Why      string // from the edge check; "" when none
 	Checking bool   // down with SSH on, and the edge check has no answer yet
@@ -162,7 +162,7 @@ func (s *server) renderAgents(w http.ResponseWriter, r *http.Request, status int
 	for _, a := range f.Doc.Agents {
 		d.Agents = append(d.Agents, agentRowOf(a))
 	}
-	s.agentStatuses(d.Agents) // CM3
+	s.agentStatuses(d.Agents)
 	s.render(w, r, status, "agents/index", page{Title: "Agents", Nav: "agents", Data: d, Live: s.liveOn(agentsLiveName, nil)})
 }
 
@@ -341,7 +341,7 @@ func (s *server) agentRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// CM3: agent status, and why one is down.
+// Agent status, and why one is down.
 
 // agentStatus is an agent's probe status as the page words it.
 type agentStatus struct {

@@ -190,7 +190,7 @@ func waitStreams(t *testing.T, s *server, n int) {
 
 func newLiveHarness(t *testing.T) (*harness, *atomic.Int64) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	n := new(atomic.Int64)
 	h.s.views.Register(liveTestView(n))
 	return h, n
@@ -310,7 +310,7 @@ func TestLiveEndsAtShutdown(t *testing.T) {
 	st.wantEnd(t, time.Second, "Close")
 }
 
-// A session that ends between W2's check and the stream's start is caught:
+// A session that ends between the session check and the stream's start is caught:
 // the stream listens before it checks.
 func TestLiveSessionEndingBeforeTheStream(t *testing.T) {
 	h, _ := newLiveHarness(t)
@@ -523,7 +523,7 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	if !holdsSecret("<p>abc&#43;def/ghi&#61;</p>", []string{k}) || !holdsSecret("x"+k, []string{k}) || holdsSecret("abc def", []string{k}) {
 		t.Error("holdsSecret is wrong")
 	}
-	// UX21a: diff.Redact's WireGuard placeholder in ops-panel diffs isn't
+	// diff.Redact's WireGuard placeholder in ops-panel diffs isn't
 	// dropped as a false positive, while real keys or tampered lines still are.
 	if holdsSecret(`<span class="dl same">  PrivateKey = &lt;redacted 0123abcd&gt;</span>`, nil) {
 		t.Error("holdsSecret falsely dropped diff.Redact placeholder")
@@ -583,7 +583,7 @@ func TestLiveParamsAreTheViewsOwn(t *testing.T) {
 	}
 }
 
-// SR8 / SEC-30: after an out-of-process reset-password, a queued topic push or
+// After an out-of-process reset-password, a queued topic push or
 // heartbeat tick on an open /live stream closes the stream immediately without
 // waiting for sweepLoop and without sending further fragments.
 func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
@@ -630,13 +630,13 @@ func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
 	})
 }
 
-// SR8 / SEC-31: the SSE secret guard drops fragments leaking SSH/TLS PEM keys
+// The SSE secret guard drops fragments leaking SSH/TLS PEM keys
 // (full, truncated, or 76-col lines), password hashes, corrupt state.json keys,
 // URL-escaped keys, or PrivateKey= lines, while still delivering normal
 // fragments carrying the session's CSRF token.
 func TestLiveSecretGuard(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	token := h.claim()
 	csrf := h.csrf(token)
 

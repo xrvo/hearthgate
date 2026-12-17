@@ -55,7 +55,7 @@ const (
 
 	minPasswordRunes = 12
 	maxPasswordBytes = 1024
-	// maxSessions bounds the in-memory session map (SR4).
+	// maxSessions bounds the in-memory session map.
 	maxSessions = 64
 )
 
@@ -87,7 +87,7 @@ func hashPassword(pw string) ([]byte, error) {
 }
 
 // checkPassword reports whether pw matches the hash file's content. Anything
-// not in hashPassword's exact format, or longer than maxPasswordBytes (SR4),
+// not in hashPassword's exact format, or longer than maxPasswordBytes,
 // matches nothing.
 func checkPassword(stored []byte, pw string) bool {
 	if len(pw) > maxPasswordBytes {
@@ -135,7 +135,7 @@ func (s *server) readPassword() (data []byte, ok bool) {
 }
 
 // passwordStamp identifies the current password file. ok is false without
-// one or while a setup-code claim/reset is open (SR4): then no session is valid.
+// one or while a setup-code claim/reset is open: then no session is valid.
 func (s *server) passwordStamp() (stamp [32]byte, ok bool) {
 	if s.claimOpen() {
 		return stamp, false
@@ -341,7 +341,7 @@ func (st *sessionStore) create() (token string, sess session, err error) {
 
 // createEvicting starts a session under the current password, capping the
 // store at maxSessions by sweeping ended sessions first and then evicting
-// the least-recently-seen session (SR4).
+// the least-recently-seen session.
 func (st *sessionStore) createEvicting() (token string, sess session, evicted []ended, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -451,7 +451,7 @@ var errSessionEnded = errors.New("session ended before password change")
 
 // replacePassword checks that keep (when non-empty) is still valid under the
 // current password stamp before running write, then moves keep to the new
-// stamp and removes every other session (SR4). Nothing can check a session
+// stamp and removes every other session. Nothing can check a session
 // in between, and an out-of-process reset-password cannot be undone.
 func (st *sessionStore) replacePassword(keep view.SessionID, write func() error) ([]ended, error) {
 	st.mu.Lock()
@@ -643,7 +643,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 			if err := s.savePassword(hash); err != nil {
 				return err
 			}
-			// SR4: if reset-password created fileSetupCode while claim ran,
+			// If reset-password created fileSetupCode while claim ran,
 			// undo the write so no split-brain password file survives beside
 			// it, without letting s.code.Use renew and overwrite that code.
 			if s.claimOpen() {
@@ -680,7 +680,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	http.Redirect(w, r, s.homePath(), http.StatusSeeOther) // UX3: the wizard until setup is done
+	http.Redirect(w, r, s.homePath(), http.StatusSeeOther) // the wizard until setup is done
 }
 
 func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -723,7 +723,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	http.Redirect(w, r, s.homePath(), http.StatusSeeOther) // UX3: the wizard until setup is done
+	http.Redirect(w, r, s.homePath(), http.StatusSeeOther) // the wizard until setup is done
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
@@ -773,7 +773,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		if err := s.savePassword(hash); err != nil {
 			return err
 		}
-		// SR4: if reset-password created fileSetupCode while savePassword ran,
+		// If reset-password created fileSetupCode while savePassword ran,
 		// undo the write so no split-brain password file survives beside it.
 		if s.claimOpen() {
 			_ = s.state.Remove(filePassword)

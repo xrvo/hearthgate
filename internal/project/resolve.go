@@ -13,8 +13,8 @@ import (
 // ResolveTimeout bounds one lookup of edge.address.
 const ResolveTimeout = 10 * time.Second
 
-// ResolveEndpoint turns edge.address into the IP home's Endpoint uses (plan
-// C decision 7): an IP literal is used as is; a name is looked up with
+// ResolveEndpoint turns edge.address into the IP home's Endpoint uses (the
+// VPS address is entered in the UI, never in compose): an IP literal is used as is; a name is looked up with
 // lookup (net.DefaultResolver when nil; tests pass a stub, so none resolves
 // for real), preferring the first usable IPv4 address, then
 // the first usable IPv6 one. A name that doesn't resolve to a usable address

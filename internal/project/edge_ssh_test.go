@@ -1,7 +1,7 @@
 package project
 
-// CH3: the edge poll, logs, controls and ProbeHome over CH1's shared client,
-// against remotetest's fake VPS: the S3 stack's names, the exact commands,
+// The edge poll, logs, controls and ProbeHome over the shared SSH client,
+// against remotetest's fake VPS: the edge stack's names, the exact commands,
 // cleaned edge text, and one SSH login for all of them.
 
 import (
@@ -16,15 +16,15 @@ import (
 	"github.com/xrvo/hearthgate/internal/remote/remotetest"
 )
 
-// s3PollAnswer is an S3 edge's answer to EdgePollScript.
-const s3PollAnswer = "::files\n" +
+// edgePollAnswer is an edge's answer to EdgePollScript.
+const edgePollAnswer = "::files\n" +
 	"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  compose.yml\n" +
 	"::running\nwireguard\nnginx\n" +
 	"::tunnel\nKEY=\t1700000000\nnow\n1700000042\n" +
 	"::containers\n" +
 	"wireguard true 2026-12-01T10:00:00Z 0 lscr.io/linuxserver/wireguard:1.0.20250521\n" +
 	"nginx true 2026-12-01T10:00:01Z 1 nginx:1.29-alpine\n" +
-	"tunnel true 2026-12-01T10:00:00Z 0 old:1\n" + // the pre-S3 name is not a service
+	"tunnel true 2026-12-01T10:00:00Z 0 old:1\n" + // the old name is not a service
 	"::loadavg\n0.10 0.20 0.30 1/100 42\n"
 
 func TestEdgeOpsOverSharedClient(t *testing.T) {
@@ -34,7 +34,7 @@ func TestEdgeOpsOverSharedClient(t *testing.T) {
 	srv := remotetest.New(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
 		switch {
 		case strings.Contains(cmd, "echo ::containers"):
-			io.WriteString(stdout, s3PollAnswer)
+			io.WriteString(stdout, edgePollAnswer)
 		case strings.Contains(cmd, " logs "):
 			io.WriteString(stdout, "nginx-1  | plain\nnginx-1  | \x1b[31mred\x1b[0m \x1b]0;pwned\x07title\n")
 		case strings.Contains(cmd, "exec -T wireguard sh -c 'for p"):
@@ -135,7 +135,7 @@ func TestEdgeOpsOverSharedClient(t *testing.T) {
 			t.Errorf("command %d:\n got %s\nwant %s", i, cmds[i], want[i])
 		}
 	}
-	// One shared connection for all of it (CH1).
+	// One shared connection for all of it.
 	if n := srv.Logins(); n != 1 {
 		t.Errorf("%d logins, want 1 shared connection", n)
 	}

@@ -1,4 +1,4 @@
-// UX14: the certificate hold, the kick and Caddy's reasons on the pages.
+// The certificate hold, the kick and Caddy's reasons on the pages.
 
 package main
 
@@ -311,7 +311,7 @@ func TestSamplesReleaseTheHold(t *testing.T) {
 	}
 }
 
-// SC2: startup after setup releases a held caddy.json left by a crash during
+// Startup after setup releases a held caddy.json left by a crash during
 // wizard finish or mid-CA-switch (HoldCaddyCerts), leaves an already-unheld
 // file untouched, and keeps the hold while the wizard is still open.
 func TestStartupReleasesHeldCaddyAfterSetup(t *testing.T) {
@@ -391,7 +391,7 @@ func TestStartupReleasesHeldCaddyAfterSetup(t *testing.T) {
 	}
 }
 
-// SC2: kickRefusal is side-effect-free, and autoKickGap is only stamped after
+// kickRefusal is side-effect-free, and autoKickGap is only stamped after
 // opLock is acquired and KickCaddy actually writes caddy.json.
 func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
 	w := setUpHarness(t)

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Plan C decision 1: every hardening line says why, at the end of the line:
+// Every hardening line says why, at the end of the line:
 // "hardening: …" for a power taken away, "needed: …" for one given back.
 // These keys are the hardening lines; a sysctl is a power given back.
 var hardeningKeys = map[string]string{

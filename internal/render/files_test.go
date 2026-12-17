@@ -24,9 +24,9 @@ func TestEdgeHashSpec(t *testing.T) {
 	}
 }
 
-func TestS3Contract(t *testing.T) {
+func TestRenderedFilesContract(t *testing.T) {
 	if len(FileAction) != 7 {
-		t.Fatalf("FileAction has %d files, want the 7 S3 files", len(FileAction))
+		t.Fatalf("FileAction has %d files, want the 7 rendered files", len(FileAction))
 	}
 	// Home's files apply by themselves; each edge file has a command.
 	for path, a := range FileAction {

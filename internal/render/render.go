@@ -72,7 +72,7 @@ func (files Files) Hash() string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// CB7: the S3 edge compose file and the whole S3 file set.
+// The edge compose file and the whole file set.
 
 // reImage is an image reference: no space, quote, '#' or newline can reach
 // the compose file.

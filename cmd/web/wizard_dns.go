@@ -200,7 +200,7 @@ func wizCAViews(ca, recommended string) []wizCAView {
 			Tradeoff: "every browser warns until you install Caddy’s root certificate on each device, and many phone apps refuse the connection."},
 	}
 	for i := range defs {
-		defs[i].Label = caLabel(defs[i].Value) // UX13: the names Settings uses
+		defs[i].Label = caLabel(defs[i].Value) // the names Settings uses
 		defs[i].On = defs[i].Value == ca
 		defs[i].Badge = badge(defs[i].Value)
 	}

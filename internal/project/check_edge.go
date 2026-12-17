@@ -84,7 +84,7 @@ func ComposeTooOld(v string) bool {
 	return major < minCompose[0] || (major == minCompose[0] && minor < minCompose[1])
 }
 
-// CM3: the S3 edge's file is compose.yml, so that ::running lists its
+// The edge's file is compose.yml, so that ::running lists its
 // services and preflight can test the agents once nginx runs.
 const preflightScript = `echo ::docker
 docker version --format '{{.Server.Version}}' || exit $?
@@ -110,7 +110,7 @@ exit 0`
 // it is made.
 func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
-	// CH2: the directory passes the ssh.dir grammar and is quoted before it
+	// The directory passes the ssh.dir grammar and is quoted before it
 	// reaches the shell.
 	qdir, err := remote.QuoteDir(cfg.SSHDir())
 	if err != nil {
@@ -135,7 +135,7 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, onF
 		fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("Docker %s and Compose %s on the VPS", docker, compose)})
 	}
 
-	// CH2: a port is free, or held by the edge service that publishes it
+	// A port is free, or held by the edge service that publishes it
 	// (WireGuard's UDP port by wireguard, 443 and 80 by nginx).
 	want := []struct {
 		proto, by string
@@ -176,7 +176,7 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, onF
 	default:
 		fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ports %s are free on the VPS", strings.Join(names, ", "))})
 	}
-	// CM3: with the edge's nginx running, test each agent from it; a host
+	// With the edge's nginx running, test each agent from it; a host
 	// agent that times out gets its INPUT rule.
 	if len(cfg.Agents) > 0 && p.Running["nginx"] {
 		for _, f := range PreflightAgents(ctx, c, cfg, nil) {
@@ -197,7 +197,7 @@ func portPattern(busy []string) string {
 
 // ProbeHome tries, from inside the edge's wireguard container (the tunnel's
 // namespace), to open ports on home's end of the tunnel. Only 443 and 80 may
-// answer (Caddy behind the PROXY wrapper; CB10), which is the gateway hop
+// answer (Caddy behind the PROXY wrapper), which is the gateway hop
 // seen from the edge (HopGateway); anything else open is a hole in the home
 // firewall, a finding about the setup rather than the path (HopNone).
 // onFinding, when set, gets each Finding as it is made.
@@ -208,7 +208,7 @@ func portPattern(busy []string) string {
 func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Settings, onFinding func(Finding)) []Finding {
 	fs := &findings{onFinding: onFinding}
 	open := map[int]bool{443: true, 80: true}
-	// 45899 is the path probe's port at the edge (CM2), never home's.
+	// 45899 is the path probe's port at the edge, never home's.
 	closed := map[int]bool{22: true, 53: true, 2019: true, config.EdgeHashPort: true}
 	for _, ag := range cfg.Agents {
 		if !open[ag.Port] && ag.Port >= 1 && ag.Port <= 65535 {

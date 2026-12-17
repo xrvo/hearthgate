@@ -1,4 +1,4 @@
-// UX14: Caddy's first certificate waits for the path, and a kick makes
+// Caddy's first certificate waits for the path, and a kick makes
 // Caddy try again at once.
 //
 // Generate writes caddy.json before the edge exists. Asked at once, Caddy's
@@ -8,7 +8,7 @@
 // until the wizard sees the edge answering and the tunnel up; then
 // ReleaseCaddy writes it without the hold. A kick (KickCaddy) changes the TLS
 // policy's "@id": Caddy reloads, drops its backoff and tries again within
-// seconds (spikes/ux14/FINDINGS.md).
+// seconds.
 //
 // Both are marks in the data directory, so every render (Prepare, Apply, a
 // restore) agrees with what is in place: CaddyHoldFile holds only while the

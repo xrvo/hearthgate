@@ -211,7 +211,7 @@ func TestAddressWatchRefusesUnusableAddresses(t *testing.T) {
 	}
 }
 
-// TestAddressWatchDebouncesSingleDown verifies SEC-29: a single transient
+// TestAddressWatchDebouncesSingleDown verifies that a single transient
 // TunnelDown (or alternating Down/Up or Down/NoInterface) never rewrites.
 func TestAddressWatchDebouncesSingleDown(t *testing.T) {
 	h := newAddrHarness(t)
@@ -230,7 +230,7 @@ func TestAddressWatchDebouncesSingleDown(t *testing.T) {
 	}
 }
 
-// TestAddressWatchFlappingDNSThrottled verifies SEC-29: round-robin / flapping
+// TestAddressWatchFlappingDNSThrottled verifies that round-robin / flapping
 // A/B DNS neither confirms a rewrite when alternating every round nor bypasses
 // the watch-wide AddressRetry cooldown when switching between IPs.
 func TestAddressWatchFlappingDNSThrottled(t *testing.T) {

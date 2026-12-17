@@ -7,7 +7,7 @@
 // with Follow.
 //
 // Everything is a region of the "edge" live view: edge-home, edge-vps and
-// edge-follow (and edge-ssh, the SSH setup's test result, UX12), rendered from templates/partials/edge-monitoring.tmpl (shared
+// edge-follow (and edge-ssh, the SSH setup's test result), rendered from templates/partials/edge-monitoring.tmpl (shared
 // by every page, because a page file can't fill another page's slots).
 // Ages carry data-since and data-stale-after from the monitoring settings
 // (monitor.Stale).
@@ -86,7 +86,7 @@ func edgeLiveView() view.View[*server] {
 				}
 				return m.Follow
 			}),
-		// UX12: the SSH setup's test result and Turn on, following the test.
+		// The SSH setup's test result and Turn on, following the test.
 		{ID: "edge-ssh", On: view.TopicProgress | view.TopicPending,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.edgeSSHResult(in)
@@ -240,7 +240,7 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 	port.Age = s.monAge(newest, st.Cadence(monitor.SourceProbe))
 	h.Tiles = append(h.Tiles, port)
 
-	// CM2: the tunnel and the agents, from Hearthgate's probes on mgmt.
+	// The tunnel and the agents, from Hearthgate's probes on mgmt.
 	updating := s.edgeUpdating()
 	gw, haveGW := rd.LatestGateway()
 	gwFresh := haveGW && !monitor.Stale(gw.At, now, monitor.GatewayStatusInterval)

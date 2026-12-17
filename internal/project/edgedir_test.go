@@ -215,7 +215,7 @@ func TestEdgeListAndOwnerScriptsRun(t *testing.T) {
 		t.Errorf("many: %d names, total %d", len(d.Names), d.Total)
 	}
 
-	// SC1: non-directory, symlink, dangling symlink, and unreadable/untraversable
+	// Non-directory, symlink, dangling symlink, and unreadable/untraversable
 	// directories fail loudly instead of looking empty (which would bypass EdgeDirTaken).
 	mustFail := func(name string) {
 		t.Helper()

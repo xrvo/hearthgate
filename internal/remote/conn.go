@@ -1,7 +1,6 @@
 package remote
 
-// The SSH connection (ticket CH1, plan C decision 9; spikes/s3/cs4 in the plan
-// folder). Hearthgate speaks SSH itself, with golang.org/x/crypto/ssh: clients
+// The SSH connection. Hearthgate speaks SSH itself, with golang.org/x/crypto/ssh: clients
 // for the same user, host and port share one connection, kept alive and
 // closed after IdleTimeout without a command, when a keepalive goes
 // unanswered, or when the key or known_hosts it was made from changes.
@@ -47,7 +46,7 @@ var timing = struct {
 }{ConnectTimeout, IdleTimeout, KeepaliveInterval, KeepaliveMisses}
 
 // checkSSHEndpoint refuses disallowed resolved IPs (loopback, link-local,
-// internal subnets, etc.) before dialing the edge over SSH (SC1).
+// internal subnets, etc.) before dialing the edge over SSH.
 func checkSSHEndpoint(_, address string, _ syscall.RawConn) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
@@ -100,7 +99,7 @@ type login struct {
 // readLogin reads the keys and known_hosts. Files that are missing are noted,
 // not errors: the connection attempt explains them. A known_hosts file that
 // exceeds maxKnownHosts or cannot be read is recorded in knownErr so the
-// client fails closed instead of silently truncating pinned keys (SR1).
+// client fails closed instead of silently truncating pinned keys.
 func (c *Client) readLogin() *login {
 	l := &login{auth: &authState{}}
 	h := sha256.New()
@@ -209,7 +208,7 @@ func normalizeKnownHost(h string) string {
 
 // PinnedKeys returns the keys a known_hosts file (data) holds for host and
 // port, in file order. Lines that do not parse are skipped; keys marked
-// @revoked for host and port are excluded (SR1).
+// @revoked for host and port are excluded.
 func PinnedKeys(data []byte, host string, port int) []ssh.PublicKey {
 	want := KnownHostsName(host, port)
 	var keys, revoked []ssh.PublicKey
@@ -264,7 +263,7 @@ func PinnedKeys(data []byte, host string, port int) []ssh.PublicKey {
 	return out
 }
 
-// hostKeyAlgorithms restricts the handshake to what is pinned (CS4): left to
+// hostKeyAlgorithms restricts the handshake to what is pinned: left to
 // its default order, x/crypto asks for ECDSA or RSA first, and a host that
 // offers them as well as its pinned ED25519 key would look changed. RSA keys
 // are asked for with SHA-2 signatures only.
@@ -347,8 +346,8 @@ func DescribeHostKey(host string, port int, key ssh.PublicKey) *HostKey {
 var errCaptured = errors.New("host key captured, not trusted")
 
 // CaptureHostKey connects, records the host key the VPS presents and hangs
-// up before signing in: it trusts nothing and sends no credentials (SR1:
-// empty signers). It prefers the key types known_hosts pins for the host (so
+// up before signing in: it trusts nothing and sends no credentials
+// (empty signers). It prefers the key types known_hosts pins for the host (so
 // a host offering others shows the pinned one), followed by
 // firstContactAlgorithms so a reinstalled VPS that changed host-key
 // algorithm can still be captured. Errors are explained as Run's are.
@@ -392,7 +391,7 @@ func (c *Client) CaptureHostKey(ctx context.Context) (*HostKey, error) {
 }
 
 // hostKeyCheck is the callback and algorithm list for l: only pinned keys
-// pass (SR1: strict host-key verification unconditionally).
+// pass (strict host-key verification unconditionally).
 func (c *Client) hostKeyCheck(l *login) (ssh.HostKeyCallback, []string) {
 	pinned := PinnedKeys(l.known, c.host(), c.Port)
 	if len(pinned) > 0 {
@@ -424,7 +423,7 @@ func pinnedCallback(pinned []ssh.PublicKey) ssh.HostKeyCallback {
 // Dialling
 
 // errHandshakeTimeout: the TCP connection opened but the SSH handshake did
-// not finish in time (CS4: ClientConfig.Timeout alone would wait forever).
+// not finish in time (ClientConfig.Timeout alone would wait forever).
 var errHandshakeTimeout = errors.New("no SSH answer in time")
 
 // dial opens a connection with a deadline over the TCP connect and the whole
@@ -467,7 +466,7 @@ func (c *Client) dial(ctx context.Context, l *login, cb ssh.HostKeyCallback, alg
 		case errors.As(err, &ne) && ne.Timeout():
 			// If the socket deadline came from the caller's context rather
 			// than timing.connect, report DeadlineExceeded even when the
-			// socket timer fires microseconds before ctx.Err() updates (SR1).
+			// socket timer fires microseconds before ctx.Err() updates.
 			if hasCallerDeadline && !deadline.After(callerDeadline) {
 				return nil, context.DeadlineExceeded
 			}
@@ -498,7 +497,7 @@ type shared struct {
 	inputs  [sha256.Size]byte
 	busy    int // commands running on client
 	idle    *time.Timer
-	idleGen uint64 // bumped on every schedule/cancel so stale idle callbacks are no-ops (SR1)
+	idleGen uint64 // bumped on every schedule/cancel so stale idle callbacks are no-ops
 }
 
 func (p *pool) entry(key string) *shared {
@@ -562,8 +561,7 @@ func (s *shared) release(cl *ssh.Client) {
 }
 
 // idleExpire closes cl only when it is still the shared connection, idle, and
-// belongs to this timer generation, so a concurrent acquire is never killed
-// (SR1).
+// belongs to this timer generation, so a concurrent acquire is never killed.
 func (s *shared) idleExpire(cl *ssh.Client, gen uint64) {
 	s.mu.Lock()
 	if s.client != cl || s.busy > 0 || s.idleGen != gen {

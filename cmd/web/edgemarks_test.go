@@ -192,7 +192,7 @@ func TestEdgeMarksHandshakeNeedsAnEarlierMark(t *testing.T) {
 	wantStrings(t, "waits for the user", h.stale(), []string{pathWG})
 }
 
-// addAgent edits the edge's nginx.conf the way a new agent does (CB8: the
+// addAgent edits the edge's nginx.conf the way a new agent does (the
 // rules file is static).
 func (h *marksHarness) addAgent(port string) {
 	h.edit(pathNginx, func(s string) string {
@@ -358,7 +358,7 @@ func TestEdgeMarkFailureLogsOncePerMinute(t *testing.T) {
 	}
 }
 
-// L7: the baseline a waiting file changed from survives a restart.
+// The baseline a waiting file changed from survives a restart.
 func TestEdgeMarksBaselineSurvivesARestart(t *testing.T) {
 	h := newMarksHarness(t)
 	h.edit(pathWG, swapKey)
@@ -410,7 +410,7 @@ func TestEdgeMarksLostBaselineWaitsForTheUser(t *testing.T) {
 	}
 }
 
-// L7: the saved baseline holds no key material, and a handshake still marks
+// The saved baseline holds no key material, and a handshake still marks
 // a rotated key after a restart.
 func TestEdgeMarksSavedBaselineHasNoKeys(t *testing.T) {
 	h := newMarksHarness(t)
@@ -450,7 +450,7 @@ func TestEdgeMarksSavedBaselineHasNoKeys(t *testing.T) {
 	h.wantSeen(seenByHandshake, pathWG)
 }
 
-// SC4: resetEdgeMarks clears the running edgeMarker's in-memory baseline so
+// resetEdgeMarks clears the running edgeMarker's in-memory baseline so
 // pre-restore entries are neither re-persisted nor used to auto-mark restored
 // files.
 func TestEdgeMarksResetOnRestore(t *testing.T) {
@@ -485,7 +485,7 @@ func TestEdgeMarksResetOnRestore(t *testing.T) {
 	h.wantNoSeen()
 }
 
-// SC4: byAgent checks each newly added port's individual probe timestamp
+// byAgent checks each newly added port's individual probe timestamp
 // rather than g.AgentsAt (the oldest agent's timestamp), so adding a 2nd agent
 // marks nginx.conf as soon as the new agent answers.
 func TestEdgeMarksByAgentPerAgentFreshness(t *testing.T) {

@@ -1,6 +1,6 @@
 package main
 
-// Ticket P7: the Edge page's monitoring: the tiles from home (no SSH), the
+// The Edge page's monitoring: the tiles from home (no SSH), the
 // containers and meters (SSH), Follow, and the CSP rules on all of it.
 
 import (
@@ -436,7 +436,7 @@ func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	e.s.follow().wg.Wait()
 }
 
-// SR8 / SEC-30: an out-of-process reset-password stops an active Follow loop
+// An out-of-process reset-password stops an active Follow loop
 // before the next SSH round, without waiting for sweepLoop.
 func TestEdgeFollowStopsOnResetPassword(t *testing.T) {
 	fastFollow(t)
@@ -473,7 +473,7 @@ func TestEdgeFollowStopsOnResetPassword(t *testing.T) {
 	}
 }
 
-// UX12: the SSH setup's test result and "Turn on SSH access" are a live
+// The SSH setup's test result and "Turn on SSH access" are a live
 // region, so they follow the test as it ends instead of staying as the page
 // was rendered; the page's live view carries the setup's query.
 func TestEdgeSSHResultFollowsTheTest(t *testing.T) {
@@ -512,7 +512,7 @@ func TestEdgeSSHResultFollowsTheTest(t *testing.T) {
 	}
 }
 
-// SC4: monHome's Agents tile and monVPS gate status on monitor.Stale so a
+// monHome's Agents tile and monVPS gate status on monitor.Stale so a
 // stalled sampler never looks green, and monVPS uses monitor.Settings.Cadence
 // (EdgeAskedCadence = 15m when EdgePollInterval == 0).
 func TestEdgeMonitoringAgentsAndVPSStaleness(t *testing.T) {

@@ -54,7 +54,7 @@ func newHarness(t *testing.T, pages ...route) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{"wireguard", "caddy"} { // CB8: the home volumes, as the image makes them
+	for _, d := range []string{"wireguard", "caddy"} { // the home volumes, as the image makes them
 		if err := os.Mkdir(filepath.Join(s.out, d), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func newHarness(t *testing.T, pages ...route) *harness {
 		}
 	})
 	if len(pages) > 0 {
-		markSetUp(t, s) // UX3: a table of test pages is served as after setup
+		markSetUp(t, s) // a table of test pages is served as after setup
 		for i := range pages {
 			if pages[i].h == nil {
 				pages[i].h = func(*server, http.ResponseWriter, *http.Request) {
@@ -100,7 +100,7 @@ func newHarness(t *testing.T, pages ...route) *harness {
 	return h
 }
 
-// markSetUp makes s count as set up (UX3): an empty hearthgate.yml, unless
+// markSetUp makes s count as set up: an empty hearthgate.yml, unless
 // there is one already.
 func markSetUp(t *testing.T, s *server) {
 	t.Helper()
@@ -180,7 +180,7 @@ func (h *harness) claim() string {
 	h.t.Helper()
 	w := h.request("POST", "/claim", "", url.Values{"code": {h.code}, "password": {testPassword}, "confirm": {testPassword}})
 	c := sessionCookie(w)
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != h.s.homePath() || c == nil { // UX3: the wizard until setup is done
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != h.s.homePath() || c == nil { // the wizard until setup is done
 		h.t.Fatalf("claim: %d %q %v\n%s", w.Code, w.Header().Get("Location"), c, w.Body)
 	}
 	return c.Value
@@ -359,7 +359,7 @@ func TestSecurityHeaders(t *testing.T) {
 			"Content-Security-Policy":   want,
 			"Strict-Transport-Security": "", // self-signed: see Startup.OwnCert
 			"X-Content-Type-Options":    "nosniff",
-			"Referrer-Policy":           "same-origin", // CZ2
+			"Referrer-Policy":           "same-origin",
 			"Cache-Control":             "no-store",
 		} {
 			if got := w.Header().Get(k); got != v {
@@ -388,7 +388,7 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
-// inlineProblems finds what plan B's CSP forbids in a template or page:
+// inlineProblems finds what the CSP forbids in a template or page:
 // inline scripts, style attributes and elements, event handler attributes
 // and javascript: URLs. The one script allowed is app.js by its src.
 func inlineProblems(src string) []string {
@@ -418,9 +418,9 @@ func inlineProblems(src string) []string {
 	return out
 }
 
-// Plan B § Security model changes: no inline scripts or style attributes in
-// templates. This walks every template in the binary, whichever ticket
-// wrote it, and W2's rendered pages.
+// The CSP: no inline scripts or style attributes in
+// templates. This walks every template in the binary and
+// the rendered pages.
 func TestTemplatesHaveNoInlineScriptOrStyle(t *testing.T) {
 	for _, bad := range []string{
 		`<script>alert(1)</script>`,
@@ -461,7 +461,7 @@ func TestTemplatesHaveNoInlineScriptOrStyle(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	pages := map[string]*httptest.ResponseRecorder{"claim": h.get("/claim", "")}
 	token := h.claim()
 	pages["signin"] = h.get("/login", "")
@@ -495,7 +495,7 @@ func TestNavigation(t *testing.T) {
 			t.Errorf("navigation:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	// UX3/SC5: before setup, only the wizard and the pages that answer before it.
+	// Before setup, only the wizard and the pages that answer before it.
 	nav(h.get("/password", token).Body.String(),
 		"/setup Set up", "/settings/backup Backup", "/settings/support Support bundle", `/password Password aria-current="page"`)
 	markSetUp(t, h.s)
@@ -583,7 +583,7 @@ func TestLive(t *testing.T) {
 
 func TestNotFoundAndMethodNotAllowed(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	token := h.claim()
 	wantStatus(t, h.get("/nope", token), http.StatusNotFound)
 	w := h.get("/logout", token)
@@ -647,7 +647,7 @@ func TestSSHRoutesRefuseWithoutEdgeSSH(t *testing.T) {
 	try("edge.ssh set", true)
 }
 
-// SR4: public POSTs (/login, /claim) enforce parseTooLarge (413) before their
+// Public POSTs (/login, /claim) enforce parseTooLarge (413) before their
 // handlers run, without tripping login backoff; cross-origin oversized POSTs
 // still get 403.
 func TestPublicPostBodyCapped(t *testing.T) {
@@ -682,7 +682,7 @@ func TestPublicPostBodyCapped(t *testing.T) {
 	}
 }
 
-// SR4: sameOrigin normalizes default :443 on IPv4/host/IPv6, rejects duplicate
+// sameOrigin normalizes default :443 on IPv4/host/IPv6, rejects duplicate
 // Origin headers, and rejects paths/queries/fragments/userinfo/empty ports.
 func TestSameOriginEdgeCases(t *testing.T) {
 	req := func(host string, origins ...string) *http.Request {

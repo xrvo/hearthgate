@@ -1,9 +1,8 @@
-// Ticket CX2: encrypted backup and restore (plan C step 5, § Web UI
-// "Added"; S3-step5 proposal 5 and decision 4). Settings → Backup downloads
+// Encrypted backup and restore. Settings → Backup downloads
 // one file holding the settings and the keys, sealed with a passphrase
 // (internal/backup). The wizard offers to restore one before setup, so a
 // rebuilt home comes back without reinstalling the edge: the restore writes
-// the keys and settings, then the home files rendered from them (CB7's
+// the keys and settings, then the home files rendered from them (project's
 // Prepare and ApplyPlan).
 //
 //	GET  /settings/backup   what a backup holds, and the passphrase form
@@ -51,7 +50,7 @@ const minPassphrase = 12
 const restoreWait = 15 * time.Second
 
 // backupCryptoSem serializes PBKDF2-heavy Seal and Open calls so concurrent
-// requests cannot multiply CPU usage (SR2).
+// requests cannot multiply CPU usage.
 var backupCryptoSem = make(chan struct{}, 1)
 
 func acquireBackupCrypto(ctx context.Context) (func(), error) {
@@ -108,7 +107,7 @@ func (s *server) renderBackup(w http.ResponseWriter, r *http.Request, status int
 }
 
 // backupContents reads the files a backup holds under the editor, deploy-key
-// and known_hosts locks so the snapshot cannot span a concurrent edit (SR2).
+// and known_hosts locks so the snapshot cannot span a concurrent edit.
 // A missing required file is an error that says the setup isn't finished.
 func (s *server) backupContents() (map[string][]byte, error) {
 	ed := s.configEdit()
@@ -331,7 +330,7 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SR2: reserve the operation runner + OpLock exclusively so neither Apply
+	// Reserve the operation runner + OpLock exclusively so neither Apply
 	// nor a concurrent restore can interleave, and re-check restoreExisting
 	// under the lock.
 	releaseOp, err := s.ops.beginExclusive(ctx)
@@ -364,7 +363,7 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 // restore renders the home files from rs (nothing is written if that
 // fails), then writes the keys and home files (ApplyPlan), keeps the
 // rendered edge files, writes the settings, updates or clears the SSH key
-// and known_hosts, and drops stale edge/SSH tracking state (SR2).
+// and known_hosts, and drops stale edge/SSH tracking state.
 func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, error) {
 	if err := s.configEdit().canRestore(); err != nil {
 		return nil, fmt.Errorf("%w. Nothing was written", err)
@@ -373,7 +372,7 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if backupOut != "" {
 		p.Out = backupOut
 	}
-	// UX14: a restore ends the wizard, so its caddy.json holds no certificate
+	// A restore ends the wizard, so its caddy.json holds no certificate
 	// back, while leaving any active wizard's caddy-hold intact if Prepare or
 	// ApplyPlan fails.
 	p.WizardOpen = func() bool { return false }
@@ -396,13 +395,13 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if err := p.DropCaddyHold(); err != nil {
 		s.log.Printf("restore: %v", err)
 	}
-	if err := s.saveEdgeApplied(plan.Files); err != nil { // CB8/SR2: fail rather than leave stale edge-applied.json
+	if err := s.saveEdgeApplied(plan.Files); err != nil { // fail rather than leave stale edge-applied.json
 		return nil, fmt.Errorf("the home files were written, but the edge files couldn't be kept: %w", err)
 	}
 	if err := s.configEdit().restore(rs.Settings); err != nil {
 		return nil, fmt.Errorf("the keys are restored, but the settings couldn't be written: %w", err)
 	}
-	// SR2: update or clear the SSH deploy key and known_hosts so pre-existing
+	// Update or clear the SSH deploy key and known_hosts so pre-existing
 	// credentials (including the key newServer created at start) never survive
 	// a restore whose backup omits them.
 	deployKeyMu.Lock()
@@ -436,7 +435,7 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if khErr != nil {
 		return nil, fmt.Errorf("the keys are restored, but %s couldn't be updated: %w", fileKnownHosts, khErr)
 	}
-	// SR2: clear stale edge marks, DNS cache, wizard marker and any cached SSH
+	// Clear stale edge marks, DNS cache, wizard marker and any cached SSH
 	// connection test from before the restore.
 	edgeCopiedMu.Lock()
 	if err := removeIfExists(s.state, fileEdgeCopied); err != nil {
@@ -459,7 +458,7 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	if v, ok := followStates.Load(s); ok {
 		v.(*followState).reset()
 	}
-	s.startWatching() // UX3: setup is done
+	s.startWatching() // setup is done
 	return changes, nil
 }
 
@@ -480,7 +479,7 @@ func removeInDir(dir, name string) error {
 }
 
 // canRestore checks, before ApplyPlan writes anything, that hearthgate.yml
-// is absent or a regular file (SR2).
+// is absent or a regular file.
 func (e *configEditor) canRestore() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

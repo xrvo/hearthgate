@@ -2,7 +2,7 @@
 view (host-status, host-body). The forms are outside the regions, so a push
 never replaces a form being used. "Stop publishing it" posts to
 POST /hostnames/remove with the config hash;
-the probe method posts to /hostname/method, "Try again now" (UX14) to
+the probe method posts to /hostname/method, "Try again now" to
 /hostname/cert/retry. */}}
 {{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
 
@@ -79,7 +79,7 @@ the probe method posts to /hostname/method, "Try again now" (UX14) to
 <span class="hl">{{.Label}}</span>
 <span class="small hsub">{{.Sub}}</span>
 {{- if .Hints}}<ul class="hints small ink2">{{range .Hints}}<li>{{template "hint-text" .}}</li>{{end}}</ul>{{end}}
-{{- template "more" .More}}{{/* UX13 */}}
+{{- template "more" .More}}
 </li>
 {{- end}}
 </ol>

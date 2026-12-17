@@ -63,7 +63,7 @@ func tlsGet(addr string) (string, error) {
 	return string(b), err
 }
 
-// UX6: plain HTTP on the UI port is redirected to https:// with the Host
+// Plain HTTP on the UI port is redirected to https:// with the Host
 // (port included), path and query kept; HTTPS on the same port still works.
 func TestPlainHTTPRedirects(t *testing.T) {
 	addr := startRedirectServer(t)
@@ -89,7 +89,7 @@ func TestPlainHTTPRedirects(t *testing.T) {
 	}
 }
 
-// UX6: a bad Host gets a 400 and no redirect; a first packet that isn't HTTP
+// A bad Host gets a 400 and no redirect; a first packet that isn't HTTP
 // is closed without a word.
 func TestPlainHTTPBadHostAndGarbage(t *testing.T) {
 	addr := startRedirectServer(t)
@@ -106,7 +106,7 @@ func TestPlainHTTPBadHostAndGarbage(t *testing.T) {
 	}
 }
 
-// UX6: a client that connects and sends nothing doesn't hold up another
+// A client that connects and sends nothing doesn't hold up another
 // client's TLS handshake (the sniff runs in the connection's own goroutine).
 func TestSilentClientDoesNotBlockTLS(t *testing.T) {
 	addr := startRedirectServer(t)
@@ -132,7 +132,7 @@ func TestSilentClientDoesNotBlockTLS(t *testing.T) {
 	}
 }
 
-// UX6: refuseMgmt still resets mgmt peers before a byte is read, plain HTTP
+// refuseMgmt still resets mgmt peers before a byte is read, plain HTTP
 // included; a LAN peer's plain HTTP is redirected.
 func TestRedirectKeepsMgmtRefusal(t *testing.T) {
 	ln := pipeListener{conns: make(chan net.Conn, 4), closed: make(chan struct{}), once: &sync.Once{}}
@@ -201,7 +201,7 @@ func (d *deadlineSpyConn) SetReadDeadline(t time.Time) error {
 
 func (d *deadlineSpyConn) SetWriteDeadline(t time.Time) error { return nil }
 
-// SC4: a concurrent SetDeadline/SetReadDeadline (such as HandshakeContext
+// A concurrent SetDeadline/SetReadDeadline (such as HandshakeContext
 // cancelling) during sniff must not be overwritten when TLS byte 0x16 restores
 // the read deadline.
 func TestSniffConnDeadlineRestoreRace(t *testing.T) {

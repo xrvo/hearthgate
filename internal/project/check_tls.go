@@ -117,7 +117,7 @@ func CheckEndpoints(ctx context.Context, cfg *config.Settings, onFinding func(Fi
 	return fs.list
 }
 
-// WaitEndpoints is CheckEndpoints right after tls.ca changed (UX13): Caddy
+// WaitEndpoints is CheckEndpoints right after tls.ca changed: Caddy
 // keeps serving the certificate it had until the new authority issues one,
 // so a hostname whose certificate fails (HopCertificate), or that gets no TLS
 // answer yet (HopGateway), is checked again every `every` until it passes or
@@ -252,7 +252,7 @@ func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x5
 //     tunnel's handshake age (MaxHandshakeAge) puts the blame there first;
 //   - HopCertificate: home answered with a certificate that is not valid.
 //
-// UX13: the message says what is wrong in plain words; beyond HopEdge, Go's
+// The message says what is wrong in plain words; beyond HopEdge, Go's
 // own text is the last hint (ExactErrorHint), for the details.
 func TLSFailure(cfg *config.Settings, hostname, addr string, err error) Finding {
 	var op *net.OpError
@@ -388,7 +388,7 @@ func vpsTarget(cfg *config.Settings, hostname string) string {
 // through addr (EdgeHTTPS) but the app behind it did not answer: status is
 // Caddy's 502 (cannot reach the app) or 504 (the app timed out), or 0 when
 // no HTTP answer came back at all, with err saying why. The hop is HopApp.
-// The checks send no requests, so only M5's probe makes it.
+// The checks send no requests, so only the public probe makes it.
 func AppFailure(cfg *config.Settings, hostname, addr string, status int, err error) Finding {
 	app := "the app's container"
 	for _, p := range cfg.Publish {

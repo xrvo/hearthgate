@@ -24,7 +24,7 @@ func certsHarness(t *testing.T) (*configHarness, func() []string) {
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "linuxserver/wireguard:9.9.99999999")
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
 	c := newConfigHarness(t, configTestDoc)
-	setUpS3(t, c.s, configTestDoc)
+	setUpRendered(t, c.s, configTestDoc)
 	c.writeConfig(configTestDoc)
 	c.adopt()
 	var mu sync.Mutex
@@ -40,7 +40,7 @@ func certsHarness(t *testing.T) (*configHarness, func() []string) {
 		waitHome:      func(context.Context, *opsState, time.Time, project.Progress) {},
 		checks:        record("checks"),
 		checksAfterCA: record("waiting"),
-		// UX16: caddy.json is held while Caddy drops the old certificates.
+		// caddy.json is held while Caddy drops the old certificates.
 		dropCerts: func(_ context.Context, cfg *config.Settings, _ project.Progress) {
 			data, err := project.Volumes{Data: c.s.dir, Out: c.s.out}.ReadHome(render.HomeCaddyJSON)
 			held := "held"
@@ -139,7 +139,7 @@ func TestSettingsCertificatesSavesToPendingAndApplies(t *testing.T) {
 		"<strong>Let’s Encrypt (practice)</strong>",
 		"ops@example.net")
 
-	// Apply runs UX16's drop hold and UX13's wait for the new certificates.
+	// Apply holds caddy.json while Caddy drops the old certificates, then waits for the new ones.
 	applyPending(t, c)
 	if got := calls(); !slices.Equal(got, []string{"drop letsencrypt-staging held", "waiting letsencrypt-staging"}) {
 		t.Errorf("checks = %q", got)
@@ -154,7 +154,7 @@ func TestSettingsCertificatesSavesToPendingAndApplies(t *testing.T) {
 	if run := c.s.ops.cur; run == nil || run.Kind != "apply" || !run.OK {
 		t.Errorf("run = %+v", run)
 	} else if len(run.Steps) < 2 || run.Steps[0].Key != stepDrop || run.Steps[0].Title != dropText || run.Steps[1].Key != project.StepWrite {
-		t.Errorf("steps = %+v", run.Steps) // UX16: Caddy drops the old certificate before the write
+		t.Errorf("steps = %+v", run.Steps) // Caddy drops the old certificate before the write
 	}
 
 	// With practice in use, the warning shows until another option is chosen, and email is pre-filled.
@@ -200,7 +200,7 @@ func TestSettingsCertificatesSavesToPendingAndApplies(t *testing.T) {
 	}
 }
 
-// UX16: when the final write fails after the hold, caddy.json is put back
+// When the final write fails after the hold, caddy.json is put back
 // as it was, so Caddy doesn't stay without certificates.
 func TestSettingsCertificatesSwitchPutsCaddyBackOnFailure(t *testing.T) {
 	c, _ := certsHarness(t)

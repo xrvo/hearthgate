@@ -77,7 +77,7 @@ func TestMonitoringSettingsApplyAtOnce(t *testing.T) {
 	}
 }
 
-// Traffic stats were removed (plan C decision 12): Settings → Monitoring
+// Traffic stats were removed: Settings → Monitoring
 // has no toggle, and its route is gone.
 func TestMonitoringHasNoTrafficToggle(t *testing.T) {
 	c, _, _ := p6(t)

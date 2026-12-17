@@ -126,7 +126,7 @@ rc3=$(ui_post /setup/certificates /setup/generate --data-urlencode step=certific
 if [ "$rc1 $rc2 $rc3" = "303 303 303" ]; then pass "the wizard takes the VPS name $VPS_NAME, a hostname and certificates, then Generate"; else fail "the wizard takes the VPS name, a hostname and certificates, then Generate ($rc1 $rc2 $rc3)"; fi
 if vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -q "^Endpoint *= *$VPS_IP_A:51820"; then pass "home's wg0.conf has the name's resolved address ($VPS_IP_A) as its Endpoint"; else fail "home's wg0.conf has the name's resolved address as its Endpoint"; vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null | grep -i endpoint || true; fi
 
-# The install step's sub-steps (UX12): Connect, then Install.
+# The install step's sub-steps: Connect, then Install.
 SETUP_SSH="/setup/install/connect"
 SETUP_INSTALL="/setup/install/install"
 if ui_wait 60 "$SETUP_SSH" 'action="/setup/ssh/key"|action="/setup/ssh/test"'; then pass "Generate finishes and the install step offers SSH"; else fail "Generate finishes and the install step offers SSH"; ui_text "$SETUP_SSH" | cut -c1-400; fi
@@ -209,7 +209,7 @@ rc=closed
 [ "$(ui_code "$SETUP_SSH")" = 200 ] && rc=$(ui_post "$SETUP_SSH" /setup/finish)
 [ "$rc" != 303 ] && [ "$(ui_code "$SETUP_SSH")" != 200 ] && rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
-# UX14: closing the wizard releases Caddy's certificate hold if Go live hasn't
+# Closing the wizard releases Caddy's certificate hold if Go live hasn't
 # (here home's probe of the stand-in VPS's 443 doesn't answer: it forwards
 # WireGuard only), so the certificate comes once the wizard is closed.
 if ce2_fetch_ok app.e2e.test 90; then pass "app.e2e.test answers through the SSH-installed edge"; else fail "app.e2e.test answers through the SSH-installed edge"; home logs --tail 5 caddy 2>&1 | cut -c1-300 || true; fi

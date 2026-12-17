@@ -1,4 +1,4 @@
-// Ticket DK3: Hearthgate's own default route. The compose file doesn't pin it
+// Hearthgate's own default route. The compose file doesn't pin it
 // (gw_priority and interface_name need Docker 28.1 and a recent Compose):
 // Docker takes it from the network whose name sorts first, hearthgate-lan. If
 // it lands on hearthgate-mgmt instead, or there is none, the start-up log says

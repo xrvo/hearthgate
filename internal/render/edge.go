@@ -1,5 +1,4 @@
-// CB5: the edge's tunnel, rules and nginx files of design S3. The prose spec
-// is spikes/formats.md ("Rendered files") in the plan folder.
+// The edge's tunnel, rules and nginx files.
 
 package render
 
@@ -16,7 +15,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
-// EdgePostUp is edge wg0.conf's PostUp line, word for word (SR3).
+// EdgePostUp is edge wg0.conf's PostUp line, word for word.
 const EdgePostUp = "iptables-restore --noflush " + EdgeRulesInContainer
 
 // edgeData is what the edge templates read. Only the keys and the edge hash
@@ -34,10 +33,10 @@ type edgeData struct {
 
 	EdgePrivate, HomePublic, Preshared string
 
-	EdgeAnswer   string // what the EdgeHashPort server returns (CM1)
+	EdgeAnswer   string // what the EdgeHashPort server returns
 	EdgeHashPort int
 
-	// CM1: one stream server per agent, in port order. Every field has
+	// One stream server per agent, in port order. Every field has
 	// passed config.CheckAgents.
 	Agents []edgeAgent
 }
@@ -80,7 +79,7 @@ func checkEdgeInput(in Input) error {
 	if _, err := in.Settings.Encode(); err != nil {
 		return fmt.Errorf("render edge: %w", err)
 	}
-	// CM1: Encode keys agents by name, so it can't see a name used twice.
+	// Encode keys agents by name, so it can't see a name used twice.
 	if err := config.CheckAgents(in.Settings.Agents); err != nil {
 		return fmt.Errorf("render edge: %w", err)
 	}
@@ -131,7 +130,7 @@ func renderEdgeTunnel(in Input) (Files, error) {
 }
 
 // checkEdgePostUp is a last guard on the rendered edge wg0.conf matching
-// checkHomePostUp (SR3).
+// checkHomePostUp.
 func checkEdgePostUp(conf []byte) error {
 	return checkWireGuardPostUp("render edge tunnel", EdgePostUp, conf)
 }

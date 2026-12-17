@@ -21,7 +21,7 @@ a live region. */}}
 {{- if .Err}}
 <div class="card cardp"><p>{{.Err}}</p></div>
 {{- else}}
-<div id="edge-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>{{/* CR1 */}}
+<div id="edge-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>
 {{- if and .HasStale (not .SSHOn)}}
 <p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed: copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS, under Edge files below.</p>
 {{- end}}
@@ -39,7 +39,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <form method="post" action="/edge/push">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Install the edge files</button></form>
 </div>
 {{- end}}
-{{- if .Drift}}{{/* CH2: drift from what Hearthgate wrote (edge-applied.json) */}}
+{{- if .Drift}}{{/* Drift from what Hearthgate wrote (edge-applied.json) */}}
 <div class="note warn">
 <p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
 <form method="post" action="/edge/push">{{template "csrf" $.Data}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Update the edge to match</button></form>
@@ -150,7 +150,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <details class="more"><summary>Or add the line by hand</summary><p class="hint">Add it to <span class="mono">~/.ssh/authorized_keys</span> of that user:</p><pre class="term wrap">{{.Key.Line}}</pre></details></div>
 {{- end}}
 <form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}" data-follow="su"><input type="hidden" name="host" value="{{.Host}}" data-follow="sh"><input type="hidden" name="port" value="{{.Port}}" data-follow="sp"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}} data-needs="su" data-busy>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{template "edge-ssh-target" .}}<span data-follow="sp" data-port=" on port #" data-empty="{{if ne .DefPort 22}} on port {{.DefPort}}{{end}}">{{if ne .Port 22}} on port {{.Port}}{{end}}</span> and checks that docker runs there.</span></form>
-<div id="edge-ssh" class="edge-sshres" data-live>{{template "edge-ssh-result" $.Data}}</div>{{/* UX12: follows the test */}}
+<div id="edge-ssh" class="edge-sshres" data-live>{{template "edge-ssh-result" $.Data}}</div>{{/* Follows the test */}}
 {{- end}}
 </section>
 {{- end}}
@@ -214,7 +214,7 @@ field as it is typed (app.js). Data: setupView. */}}
 
 {{/* edge-ssh-result: the SSH setup's test result and "Turn on SSH access".
 A live region (edge-ssh), so the result and the button follow the test as it
-runs and ends (UX12). Data: edgeView with Setup. */}}
+runs and ends. Data: edgeView with Setup. */}}
 {{define "edge-ssh-result"}}{{with .Setup}}
 {{- with .Test}}
 {{- if not .Done}}

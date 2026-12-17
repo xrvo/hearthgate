@@ -20,8 +20,8 @@ const (
 	stateName  = StateFile
 )
 
-// CC1: where things are inside the S3 hearthgate container (plan C decision
-// 4; spikes/formats.md, "/data" and "Rendered files").
+// Where things are inside the hearthgate container: one volume
+// per consumer, each mounted where its image has nothing.
 const (
 	// DataDir is the hearthgate volume: Hearthgate's own files, never
 	// mounted by another container. The image owns it 65532:0 0750.

@@ -27,7 +27,7 @@ func stripJSComments(src string) string {
 	return line.ReplaceAllString(src, "")
 }
 
-// TestAppJSSize: plan B's default is under 300 lines, so it stays readable.
+// TestAppJSSize: the default is under 300 lines, so it stays readable.
 func TestAppJSSize(t *testing.T) {
 	n := strings.Count(appJSSource(t), "\n")
 	if n >= 300 {
@@ -35,8 +35,8 @@ func TestAppJSSize(t *testing.T) {
 	}
 }
 
-// TestAppJSHasOneHTMLSink: the only place a string becomes markup is swap()
-// (spikes/S5.md), through the hg-swap Trusted Types policy. Nothing else may
+// TestAppJSHasOneHTMLSink: the only place a string becomes markup is swap(),
+// through the hg-swap Trusted Types policy. Nothing else may
 // write or parse HTML, evaluate code, or touch the document stream.
 func TestAppJSHasOneHTMLSink(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
@@ -115,7 +115,7 @@ func TestAppJSFollowsFields(t *testing.T) {
 	}
 }
 
-// TestAppJSButtonsFollowTheOperation (UX12/UX21a): data-busy buttons follow the
+// TestAppJSButtonsFollowTheOperation: data-busy buttons follow the
 // top-bar control's data-running as it is swapped, so none stays disabled after
 // its operation ended; a live output box is scrolled to its newest line.
 func TestAppJSButtonsFollowTheOperation(t *testing.T) {
@@ -135,7 +135,7 @@ func TestAppJSButtonsFollowTheOperation(t *testing.T) {
 	}
 }
 
-// TestAppJSCertSync (UX18): caSync hides the contact email for self-signed
+// TestAppJSCertSync: caSync hides the contact email for self-signed
 // certificates and enables the submit button on either a CA or email change.
 func TestAppJSCertSync(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
@@ -146,7 +146,7 @@ func TestAppJSCertSync(t *testing.T) {
 	}
 }
 
-// TestAppJSFollowsDataGo (UX19): when a swapped region or loaded page carries
+// TestAppJSFollowsDataGo: when a swapped region or loaded page carries
 // [data-go] with a same-origin relative path, app.js follows it once.
 func TestAppJSFollowsDataGo(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
@@ -165,9 +165,9 @@ func TestAppJSFollowsDataGo(t *testing.T) {
 	}
 }
 
-// TestAppJSSC5 (SC5): swap skips identical HTML and preserves open <details>,
+// TestAppJSSC5: swap skips identical HTML and preserves open <details>,
 // startStream guards against stopStream/onerror races, live log templates carry
-// data-scroll-end, and the SC5 CSS/template layout fixes hold.
+// data-scroll-end, and the CSS/template layout fixes hold.
 func TestAppJSSC5(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
 	for _, want := range []string{
@@ -232,7 +232,7 @@ func TestAppJSSC5(t *testing.T) {
 	}
 }
 
-// TestAppJSUX21b (UX21b): app.js preserves the active Changes/Recent tab across
+// TestAppJSUX21b: app.js preserves the active Changes/Recent tab across
 // SSE swaps and guards against replaying the same toast animation on swap;
 // app.css holds the Recent list and pure-CSS 6 s toast fade-out animations.
 func TestAppJSUX21b(t *testing.T) {
@@ -255,7 +255,7 @@ func TestAppJSUX21b(t *testing.T) {
 	}
 	css := string(cssBytes)
 	for _, want := range []string{
-		`/* ---- UX21b ---- */`,
+		`/* ---- changes tabs and toasts ---- */`,
 		`.pbody[hidden] { display: none; }`,
 		`.hist {`,
 		`.hic.ok { color: var(--good); }`,

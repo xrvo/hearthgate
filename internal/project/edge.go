@@ -1,8 +1,8 @@
 package project
 
-// This file holds the edge operations (ticket R3): asking the edge what it
+// This file holds the edge operations: asking the edge what it
 // runs, and starting, stopping, restarting it and reading its logs over SSH.
-// The web UI's Remote control panel (P4) calls them; M6's edge poll extends the edge-state query.
+// The web UI's Remote control panel calls them; the edge poll extends the edge-state query.
 
 import (
 	"bytes"
@@ -50,8 +50,8 @@ func (p *Project) Client(cfg *config.Settings, keys KeySource, stderr io.Writer)
 	}
 }
 
-// EdgeServices are the services of the S3 edge stack, as named in its
-// compose.yml (render's s3-edge-compose.yml.tmpl). CH3: renamed from tunnel
+// EdgeServices are the services of the edge stack, as named in its
+// compose.yml (render's edge-compose.yml.tmpl). Renamed from tunnel
 // and proxy.
 var EdgeServices = []string{"wireguard", "nginx"}
 
@@ -63,8 +63,8 @@ var errEdgeNoSSH = errors.New("edge.ssh is not set, so the edge cannot be reache
 
 // EdgeState is what one query of the edge returns. It is parsed from the
 // edge's output, which is not trusted: everything here is for comparing and
-// counting, never for showing as it is. M6's edge poll extends it with the
-// rest of what B5 lists.
+// counting, never for showing as it is. The edge poll extends it with the
+// rest of what the edge poll needs.
 type EdgeState struct {
 	// Installed is false when edge.ssh.dir on the VPS holds no compose.yml;
 	// nothing below is set then.
@@ -80,7 +80,7 @@ type EdgeState struct {
 	// it only through HandshakeAge.
 	HandshakeRaw string
 
-	// The rest is set only from the sections EdgePollScript adds (M6's edge
+	// The rest is set only from the sections EdgePollScript adds (the edge
 	// poll); see edge_poll.go.
 
 	// Containers holds the edge stack's containers, at most one per service

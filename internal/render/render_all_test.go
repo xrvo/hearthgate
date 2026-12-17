@@ -16,7 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var updateAllGolden = flag.Bool("update-all-golden", false, "rewrite testdata/s3-all/*")
+var updateAllGolden = flag.Bool("update-all-golden", false, "rewrite testdata/all/*")
 
 // allTestYAML is a full configuration: SSH, two hostnames, an agent and a
 // non-default WireGuard port. edge.address is a name; the IP comes resolved.
@@ -49,12 +49,12 @@ func allTestInput(t *testing.T) Input {
 		State:    &state.State{Version: 1, HomePrivate: key(1), EdgePrivate: key(2), Preshared: key(3)},
 		EdgeIP:   netip.MustParseAddr("203.0.113.7"),
 		Images:   testImages,
-		// UX14: as with the compose file's caddy-logs volume
+		// As with the compose file's caddy-logs volume
 		CaddyTLSLog: true,
 	}
 }
 
-// The whole file set for a full configuration, byte for byte, with CC1's
+// The whole file set for a full configuration, byte for byte, with their
 // modes. Run with -args -update-all-golden to rewrite.
 func TestRenderAllGolden(t *testing.T) {
 	files, err := RenderAll(allTestInput(t))
@@ -77,7 +77,7 @@ func TestRenderAllGolden(t *testing.T) {
 		if f.Mode != want {
 			t.Errorf("%s mode %04o, want %04o", key, f.Mode, want)
 		}
-		golden := filepath.Join("testdata", "s3-all", filepath.FromSlash(key))
+		golden := filepath.Join("testdata", "all", filepath.FromSlash(key))
 		if *updateAllGolden {
 			os.MkdirAll(filepath.Dir(golden), 0o755)
 			if err := os.WriteFile(golden, f.Content, 0o644); err != nil {
@@ -129,7 +129,7 @@ func TestRenderAllRefusesAnUnresolvedIP(t *testing.T) {
 }
 
 // nginx.conf is rendered with the hash of the four edge files, itself
-// rendered with an empty hash (the 45899 server that returns it is CM1's).
+// rendered with an empty hash (the 45899 server returns it).
 func TestRenderAllEdgeHash(t *testing.T) {
 	in := allTestInput(t)
 	files, err := RenderAll(in)
@@ -179,7 +179,7 @@ func TestEdgeComposeRefusesBadInput(t *testing.T) {
 	}
 }
 
-// Plan C decision 12: nothing renders a .env, and no file names PUID or PGID.
+// Nothing renders a .env, and no file names PUID or PGID.
 func TestRenderAllNoEnvNoOwner(t *testing.T) {
 	files, err := RenderAll(allTestInput(t))
 	if err != nil {
@@ -194,7 +194,7 @@ func TestRenderAllNoEnvNoOwner(t *testing.T) {
 	}
 }
 
-// The S3 edge services drop every capability but what they need, run
+// The edge services drop every capability but what they need, run
 // read-only and can't gain privileges.
 func TestEdgeComposeIsHardened(t *testing.T) {
 	files, err := RenderEdgeCompose(allTestInput(t))

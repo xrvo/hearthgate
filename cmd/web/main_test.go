@@ -264,7 +264,7 @@ func TestErrorLogDropsHandshakeNoise(t *testing.T) {
 	}
 }
 
-// Plan B step 2 (spike S5): the HTTP server's limits, TLS 1.2 minimum, and
+// The HTTP server's limits, TLS 1.2 minimum, and
 // HTTP/2 left on.
 func TestNewHTTPServerSettings(t *testing.T) {
 	srv := newHTTPServer(http.NotFoundHandler(), tls.Certificate{}, io.Discard)
@@ -285,7 +285,7 @@ func TestNewHTTPServerSettings(t *testing.T) {
 	}
 }
 
-// CB6: health passes once caddy.json is there and the UI answers, and never
+// Health passes once caddy.json is there and the UI answers, and never
 // waits for the wizard; each half missing fails it with one line.
 func TestHealth(t *testing.T) {
 	o, _, _ := testOptions(t)
@@ -337,7 +337,7 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-// CB6: the first start writes {} as caddy.json (0640) so Caddy can start, and
+// The first start writes {} as caddy.json (0640) so Caddy can start, and
 // no start rewrites a file: start twice over saved files, nothing changes.
 func TestFirstStartWritesCaddyOnceAndNeverRewrites(t *testing.T) {
 	o, out, _ := testOptions(t)

@@ -46,7 +46,7 @@ func TestPreflightEdge(t *testing.T) {
 		r := &fakeRemote{out: out, err: err}
 		var streamed int
 		fs := PreflightEdge(context.Background(), r, cfg, func(Finding) { streamed++ })
-		if streamed != len(fs) || len(r.called) == 0 || !strings.Contains(r.called[0], `cd "hearthgate" `) { // CH2: nginx running adds the agent check
+		if streamed != len(fs) || len(r.called) == 0 || !strings.Contains(r.called[0], `cd "hearthgate" `) { // nginx running adds the agent check
 			t.Errorf("streamed %d of %d, ran %q", streamed, len(fs), r.called)
 		}
 		for _, f := range fs {
@@ -83,7 +83,7 @@ func TestPreflightEdge(t *testing.T) {
 	if got := messages(fs); !strings.Contains(got, "ok the edge is already running there") || strings.Contains(got, "fail") {
 		t.Errorf("edge running:\n%s", got)
 	}
-	// CH2: a port is held by the edge only when the service that publishes
+	// A port is held by the edge only when the service that publishes
 	// it runs.
 	fs = run("::docker\n29.9.3\n::compose\n2.40.1\n::running\nwireguard\n::listen\nudp *:51820\n", nil)
 	if got := messages(fs); !strings.Contains(got, "ok ports 443/tcp, 80/tcp, 51820/udp are free on the VPS or held by the edge") || strings.Contains(got, "fail") {
@@ -99,7 +99,7 @@ func TestPreflightEdge(t *testing.T) {
 	}
 }
 
-// CH2: an edge directory that fails the ssh.dir grammar never reaches the
+// An edge directory that fails the ssh.dir grammar never reaches the
 // VPS's shell.
 func TestPreflightEdgeRefusesABadDir(t *testing.T) {
 	cfg := parse(t, sshConfig)
@@ -163,7 +163,7 @@ func TestProbeHome(t *testing.T) {
 			t.Errorf("leaky home lacks %q:\n%s", want, got)
 		}
 	}
-	// CB10/CE1: passes only when 443 and 80 answer and nothing else does.
+	// Passes only when 443 and 80 answer and nothing else does.
 	for _, tc := range []struct{ out, want string }{
 		{"22 closed\n53 closed\n80 closed\n443 open\n2019 closed\n45876 closed\n45899 closed\n", "fail edge cannot reach the home gateway on 80"},
 		{"22 closed\n53 closed\n80 open\n443 closed\n2019 closed\n45876 closed\n45899 closed\n", "fail edge cannot reach the home gateway on 443"},
@@ -201,7 +201,7 @@ func TestTunnel(t *testing.T) {
 		t.Errorf("never connected: %v", err)
 	}
 	hints := strings.Join(TunnelHints(parse(t, sshConfig)), "\n")
-	for _, want := range []string{"docker compose up -d", "open 51820/udp", "edge.address (198.51.100.7)"} { // CB1: no rotate hint
+	for _, want := range []string{"docker compose up -d", "open 51820/udp", "edge.address (198.51.100.7)"} { // no rotate hint
 		if !strings.Contains(hints, want) {
 			t.Errorf("tunnel hints lack %q:\n%s", want, hints)
 		}

@@ -1,4 +1,4 @@
-// CM1: the agent grammar, on agents in memory and in hearthgate.yml.
+// The agent grammar, on agents in memory and in hearthgate.yml.
 
 package config
 

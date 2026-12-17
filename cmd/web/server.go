@@ -88,7 +88,7 @@ type server struct {
 	hub     liveHub   // SSE hub (live.go)
 	// Opt-in update check (updatecheck.go).
 	updates   *updateCheck
-	route     *routeView            // DK3: the default route is wrong (routecheck.go); nil when fine
+	route     *routeView            // the default route is wrong (routecheck.go); nil when fine
 	addrwatch *monitor.AddressWatch // changed VPS address watch (tunnelstatus.go); nil without monitoring
 	// monitored closes once the sampler and the store have stopped
 	// (monitoring.go); nil without monitoring.
@@ -140,11 +140,11 @@ func newServer(st Startup) (*server, error) {
 	}
 	s.edgeSSH = s.readEdgeSSH
 	s.ops = newOpsState(s)
-	// CH1: Hearthgate's SSH key is made at first start, in its data folder.
+	// Hearthgate's SSH key is made at first start, in its data folder.
 	if _, err := s.ensureDeployKey(); err != nil {
 		s.log.Printf("making Hearthgate's SSH key: %v", err)
 	}
-	s.updates = newUpdateCheck(s.state, st.Version, func() time.Time { return s.now() }, s.log.Printf) // CX4
+	s.updates = newUpdateCheck(s.state, st.Version, func() time.Time { return s.now() }, s.log.Printf)
 	s.sessions = newSessionStore(func() time.Time { return s.now() }, s.passwordStamp)
 
 	var err error
@@ -330,7 +330,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.forbidden(w, r)
 				return
 			}
-			// SR4: bound public POSTs (/login, /claim) before handlers read the form,
+			// Bound public POSTs (/login, /claim) before handlers read the form,
 			// so an oversized upload gets 413 instead of hashing "" and tripping backoff.
 			if parseTooLarge(r) {
 				s.message(w, r, http.StatusRequestEntityTooLarge, "That's too large",
@@ -382,7 +382,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// UX3: the wizard first. Until setup is done, every page but a few
+	// The wizard first. Until setup is done, every page but a few
 	// (setupgate.go) sends the browser to it, POSTs included.
 	if !beforeSetup(r.URL.Path) && !s.setupDone() {
 		http.Redirect(w, r, "/setup", http.StatusSeeOther)
@@ -397,7 +397,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseTooLarge parses the request's form, multipart or not, and reports
-// whether its body was over maxBodyBytes (CX5). Any other parse error
+// whether its body was over maxBodyBytes. Any other parse error
 // leaves the CSRF token unread, so the check refuses it.
 func parseTooLarge(r *http.Request) bool {
 	var err error
@@ -414,7 +414,7 @@ func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodH
 
 // sameOrigin reports whether the request carries a single Origin header
 // matching this server's HTTPS origin (treating an explicit :443 default
-// port as equivalent to an omitted port; SR4). Every browser sends Origin on
+// port as equivalent to an omitted port). Every browser sends Origin on
 // a POST; a request without one (or with duplicate Origin headers) is refused.
 func sameOrigin(r *http.Request) bool {
 	origins := r.Header.Values("Origin")
@@ -455,7 +455,7 @@ func setSecurityHeaders(h http.Header, hsts bool) {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 	}
 	h.Set("X-Content-Type-Options", "nosniff")
-	// CZ2: same-origin, not no-referrer: with no-referrer browsers send
+	// Same-origin, not no-referrer: with no-referrer browsers send
 	// "Origin: null" on a same-origin form POST, which sameOrigin refuses.
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
@@ -492,7 +492,7 @@ func (s *server) readEdgeSSH() bool {
 	if s.dir == "" {
 		return false
 	}
-	f, err := os.OpenInRoot(s.dir, "hearthgate.yml") // CB6: in the data directory
+	f, err := os.OpenInRoot(s.dir, "hearthgate.yml") // in the data directory
 	if err != nil {
 		return false
 	}
@@ -581,10 +581,10 @@ type page struct {
 	SignedIn bool        // a session: show the navigation and load app.js
 	Ops      *opsBar     // the top-bar control and slide-over Changes panel
 	Update   *updateView // update check, for the Dashboard's and Settings' notice
-	Route    *routeView  // DK3: Hearthgate's default route is wrong (routecheck.go)
+	Route    *routeView  // Hearthgate's default route is wrong (routecheck.go)
 	Tunnel   *tunnelView // tunnel status messages, on the Dashboard and the Edge page (tunnelstatus.go)
 	// NotSetUp: setup isn't done, so the navigation lists only the pages
-	// that answer before it (UX3, setupgate.go).
+	// that answer before it (setupgate.go).
 	NotSetUp bool
 }
 
@@ -601,7 +601,7 @@ var navItems = []navItem{
 	{"settings", "Settings", "/settings"},
 }
 
-// setupNavItems is the top bar before setup is done (UX3): the wizard and
+// setupNavItems is the top bar before setup is done: the wizard and
 // the pages that answer before it.
 var setupNavItems = []navItem{
 	{"setup", "Set up", "/setup"},
@@ -751,17 +751,17 @@ func (s *server) appJS(w http.ResponseWriter, r *http.Request) {
 	w.Write(s.js)
 }
 
-// CM2 / SR8 / CY9: the UI sits on hearthgate-mgmt to probe the tunnel, so apps
+// The UI sits on hearthgate-mgmt to probe the tunnel, so apps
 // there could reach its port directly (including over IPv6 link-local).
 // refuseMgmt closes, with a reset and before TLS or HTTP, every connection
 // whose peer address cannot be parsed or is in mgmt, DMZ, link-local, a prefix
 // of an interface carrying a config.MgmtSubnet address, or carries such an
 // interface's zone; LAN and loopback peers pass.
 //
-// CY9: the decision is by the peer only, whichever local address the
-// connection reached. SR8 also refused any connection arriving on the mgmt
+// The decision is by the peer only, whichever local address the
+// connection reached. An earlier version also refused any connection arriving on the mgmt
 // address, but Docker Desktop forwards the published port to the mgmt address
-// at random per container start (CY8), which reset every LAN client for the
+// at random per container start, which reset every LAN client for the
 // container's lifetime. On Linux a peer outside mgmt and DMZ can't reach the
 // mgmt address anyway: Docker isolates its bridge networks from each other and
 // drops direct routing to container addresses (tests/e2e case 80).
@@ -803,7 +803,7 @@ func (l mgmtRefusingListener) Accept() (net.Conn, error) {
 	}
 }
 
-// refuse reports whether c must be rejected, by its peer address alone (CY9).
+// refuse reports whether c must be rejected, by its peer address alone.
 // An unparseable peer fails closed.
 func (l mgmtRefusingListener) refuse(c net.Conn) bool {
 	ip, zone, ok := parseConnAddr(c.RemoteAddr())

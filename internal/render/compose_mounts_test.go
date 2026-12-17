@@ -14,9 +14,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The two compose files of design S3 (plan C § Compose files, CB9): the home
+// The two compose files: the home
 // file users download, and the edge file Hearthgate renders. Both are read the
-// same way, and composeProblems holds both to plan C decisions 1, 2, 4 and 14.
+// same way, and composeProblems holds both to the same rules: stock
+// images by tag, one hardened Hearthgate container, one volume per consumer.
 
 type composeService struct {
 	Image       string            `yaml:"image"`
@@ -99,7 +100,7 @@ func edgeComposeText(t *testing.T) string {
 
 // The volumes Hearthgate writes, and where each consumer may mount them: read
 // only, and (for a named volume) at a path its image doesn't have, or Docker
-// would seed the empty volume from the image (decision 4). Edge binds are
+// would seed the empty volume from the image. Edge binds are
 // directories Hearthgate writes over SSH.
 var hearthgateVolumes = map[string]string{
 	"wireguard":   "/config/wg_confs",
@@ -109,7 +110,7 @@ var hearthgateVolumes = map[string]string{
 	"./nginx":     "/etc/nginx",
 }
 
-// UX14: the one volume another container writes for Hearthgate to read:
+// The one volume another container writes for Hearthgate to read:
 // Caddy's TLS log, read-write in Caddy only, read only in Hearthgate.
 var caddyLogMounts = map[string]string{
 	"caddy":      "caddy-logs:/logs",
@@ -131,7 +132,7 @@ func composeProblems(text string) []string {
 	var walk func(n *yaml.Node)
 	walk = func(n *yaml.Node) {
 		if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" {
-			bad("line %d: a YAML anchor, alias or merge (decision 1 spells every line out)", n.Line)
+			bad("line %d: a YAML anchor, alias or merge (every line is spelled out)", n.Line)
 		}
 		for _, c := range n.Content {
 			walk(c)
@@ -241,9 +242,8 @@ func TestComposeRulesCatchBreaks(t *testing.T) {
 	}
 }
 
-// What design S3 keeps: three services at home and two on the edge, with
-// nothing left of the old gateway, stream, ctl or the project bind (plan C
-// decision 12).
+// What the compose files keep: three services at home and two on the edge, with
+// nothing left of the old gateway, stream, ctl or the project bind.
 func TestComposeServicesAndLeftovers(t *testing.T) {
 	home, edge := homeComposeText(t), edgeComposeText(t)
 	for name, tc := range map[string]struct {
@@ -277,7 +277,8 @@ func TestComposeServicesAndLeftovers(t *testing.T) {
 	}
 }
 
-// The Hearthgate service: plan C decisions 2, 4 and 8.
+// The Hearthgate service: one hardened container, its volumes and its fixed
+// networks.
 func TestHearthgateService(t *testing.T) {
 	c := parseCompose(t, homeComposeText(t))
 	hg := c.Services["hearthgate"]
@@ -316,7 +317,7 @@ func TestHearthgateService(t *testing.T) {
 	if _, ok := hg.Networks["mgmt"]; !ok {
 		t.Error("hearthgate must join mgmt to probe the agents")
 	}
-	// DK4: no gw_priority or interface_name, which need Docker 28.1 and a
+	// No gw_priority or interface_name, which need Docker 28.1 and a
 	// recent Compose. Docker takes the default route and published port from
 	// the network whose name sorts first, so lan's must sort before mgmt's;
 	// Hearthgate checks its route at start (cmd/web/routecheck.go).
@@ -331,7 +332,7 @@ func TestHearthgateService(t *testing.T) {
 	}
 }
 
-// Fixed networks and addresses (decision 8); no user-changeable subnets.
+// Fixed networks and addresses; no user-changeable subnets.
 func TestComposeNetworks(t *testing.T) {
 	c := parseCompose(t, homeComposeText(t))
 	for n, want := range map[string][3]string{
@@ -359,7 +360,7 @@ func TestComposeNetworks(t *testing.T) {
 
 // Images by version tag at the level where upstream ships only fixes (see
 // "Upstream versions" in CONTRIBUTING.md), never by digest; Hearthgate's own
-// by its exact release (decision 14). The edge runs the home file's images.
+// by its exact release. The edge runs the home file's images.
 func TestUpstreamImagesPinnedByVersionTag(t *testing.T) {
 	home := homeComposeText(t)
 	dockerfile, err := os.ReadFile("../../Dockerfile")
@@ -396,7 +397,7 @@ func TestUpstreamImagesPinnedByVersionTag(t *testing.T) {
 	}
 }
 
-// The image (decision 2, step 5): FROM scratch, one static binary with the
+// The image: FROM scratch, one static binary with the
 // time zone database built in, CA certificates, and the three directories
 // Hearthgate writes owned 65532:0 0750, so empty volumes are seeded for it.
 func TestDockerfileIsScratch(t *testing.T) {
@@ -435,7 +436,7 @@ func TestDockerfileIsScratch(t *testing.T) {
 	}
 }
 
-// UX8: home WireGuard applies a changed wg0.conf by itself. The watcher is the
+// Home WireGuard applies a changed wg0.conf by itself. The watcher is the
 // wireguard service's command, fixed text in the compose file: not a config
 // (Compose refuses content configs on a read_only service), a file beside it, a
 // volume or the environment, so no value from settings reaches it. It keeps

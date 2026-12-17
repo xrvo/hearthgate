@@ -1,6 +1,6 @@
 // Package remote talks to the edge server over SSH, with
-// golang.org/x/crypto/ssh: Hearthgate runs no ssh program (plan C decision
-// 9). Clients for the same edge share one connection (conn.go).
+// golang.org/x/crypto/ssh: Hearthgate runs no ssh program.
+// Clients for the same edge share one connection (conn.go).
 package remote
 
 import (
@@ -31,7 +31,7 @@ const maxClassifyOutput = 64 << 10
 // Client runs commands on the edge server. It describes the login; the
 // connection itself is shared by every Client for the same user, host and
 // port (conn.go). Host keys are always verified strictly against KnownHosts
-// (SR1: no accept-new mode).
+// (no accept-new mode).
 type Client struct {
 	Target     string // user@host, already validated by the config package
 	Port       int
@@ -67,7 +67,7 @@ func quotedDir(d string) string { return `"` + d + `"` }
 
 // QuoteDir is quotedDir for a script built outside this package that runs
 // in the edge directory (project's edge poll): it refuses a directory that
-// fails the grammar instead of quoting it. CH3: added.
+// fails the grammar instead of quoting it.
 func QuoteDir(d string) (string, error) {
 	if !validDir(d) {
 		return "", fmt.Errorf("edge directory %q may only contain letters, digits, '/', '_', '.', '-', and no '..'", d)
@@ -109,24 +109,24 @@ func (c *Client) Run(ctx context.Context, script string, stdin io.Reader) ([]byt
 
 // RunStream is Run for a script whose output is the point (project's
 // SendEdge): each line of standard output is handed to onLine as it
-// arrives. CH2: added; the script redirects its standard error itself.
+// arrives. Added; the script redirects its standard error itself.
 func (c *Client) RunStream(ctx context.Context, script string, stdin io.Reader, onLine func(string)) error {
 	_, err := c.run(ctx, script, stdin, onLine)
 	return err
 }
 
 // errSessionTimeout: the VPS answered keepalives but never answered a
-// session channel open in time (SR1).
+// session channel open in time.
 var errSessionTimeout = errors.New("no SSH session answer in time")
 
 // closeGrace is how long run waits for sess.Run to unblock after closing a
-// cancelled or over-limit session before dropping the shared connection (SC1).
+// cancelled or over-limit session before dropping the shared connection.
 // Tests shorten it.
 var closeGrace = time.Second
 
 // openSession opens an SSH session on cl, bounded by ctx and timing.connect.
 // If the VPS stalls the channel open, cl is dropped so NewSession unblocks
-// instead of deadlocking callers holding OpLock (SR1).
+// instead of deadlocking callers holding OpLock.
 func (c *Client) openSession(ctx context.Context, cl *ssh.Client) (*ssh.Session, error) {
 	sctx, cancel := context.WithTimeout(ctx, timing.connect)
 	defer cancel()
@@ -193,7 +193,7 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	defer release()
 	defer sess.Close()
 
-	// SR1: serialize callbacks from stdout and stderr goroutines so callers
+	// Serialize callbacks from stdout and stderr goroutines so callers
 	// (project.Progress) never run concurrently, keep streaming memory
 	// bounded with a tail buffer, and always enforce an output cap.
 	var cbMu sync.Mutex
@@ -236,7 +236,7 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(script) }()
-	// SC1: a stalled/hostile VPS can keep answering keepalives while ignoring
+	// A stalled/hostile VPS can keep answering keepalives while ignoring
 	// exec/SIGKILL/CHANNEL_CLOSE, leaving sess.Run blocked after sess.Close.
 	// Wait up to closeGrace, then drop the shared connection so both unblock.
 	waitDone := func() error {

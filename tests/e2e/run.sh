@@ -65,7 +65,7 @@ HOME_VOL_CADDY="${HOME_PROJECT}_caddy"
 # container name, so it also clears what an interrupted or KEEP=1 run left.
 teardown() {
 	docker rm -f e2e-app >/dev/null 2>&1 || true
-	# The SSH cases' stand-in VPS, agents (TR3: case 73's e2e-alt), case 80's probes, and the edge they install (project hearthgate-edge).
+	# The SSH cases' stand-in VPS, agents (case 73's e2e-alt), case 80's probes, and the edge they install (project hearthgate-edge).
 	docker rm -f e2e-vps e2e-agent e2e-alt e2e-probe-dmz e2e-probe-mgmt e2e-probe-edge e2e-probe-nginx >/dev/null 2>&1 || true
 	docker compose -p hearthgate-edge down -v --remove-orphans >/dev/null 2>&1 || true
 	docker compose -p "$EDGE_PROJECT" down -v --remove-orphans >/dev/null 2>&1 || true
