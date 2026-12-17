@@ -121,12 +121,16 @@ ui_signin() {
 }
 
 # ui_ready [seconds]: until the UI completes a TLS request (any HTTP status),
-# up to 60 s. After home is recreated, Docker Desktop's port forward can
-# accept the connection and drop TLS for 30 s or more; on Linux the first try
-# answers.
+# up to 60 s, or 180 s for the run's first wait: a cold Docker Desktop (the
+# first image build, a new port forward) once took longer than a minute.
+# After home is recreated, Docker Desktop's port forward can accept the
+# connection and drop TLS for 30 s or more; on Linux the first try answers.
+_ui_waited=
 ui_ready() {
-	local _
-	for _ in $(seq 1 "$(( ${1:-60} / 2 ))"); do
+	local _ limit=${1:-60}
+	[ -n "$_ui_waited" ] || [ -n "${1:-}" ] || limit=180
+	_ui_waited=1
+	for _ in $(seq 1 "$(( limit / 2 ))"); do
 		curl -sk --max-time 5 -o /dev/null "$UI/" && return 0
 		sleep 2
 	done
@@ -134,8 +138,8 @@ ui_ready() {
 }
 
 # ui_claim <container>: read the setup code from the container's log, choose
-# $UI_PW with it, then sign in. Waits up to 60 s for the code, then up to 60 s
-# for the UI to answer (ui_ready): every claim follows a fresh `home up -d`.
+# $UI_PW with it, then sign in. Waits up to 60 s for the code, then for the UI
+# to answer (ui_ready): every claim follows a fresh `home up -d`.
 ui_claim() {
 	[ -n "${1:-}" ] || return 1
 	local logs code csrf rc _

@@ -724,7 +724,7 @@ func TestClosedConnectionReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.DropConnections()
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, func() bool { return remote.ConnectedForTest(c) == nil }, "the closed connection to be dropped")
 	if _, err := c.Run(context.Background(), "true", nil); err != nil {
 		t.Errorf("after the VPS closed the connection: %v", err)
 	}

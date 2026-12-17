@@ -324,7 +324,6 @@ func TestEdgeMarksRunFollowsTheStore(t *testing.T) {
 	done := make(chan struct{})
 	defer func() { cancel(); <-done }()
 	go func() { defer close(done); h.s.runEdgeMarks(ctx) }()
-	time.Sleep(200 * time.Millisecond) // the first check seeds its memory
 	h.edit(pathWG, swapKey)
 	h.advance(10 * time.Second)
 	// The first check may run before or after the edit; either way the

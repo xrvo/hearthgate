@@ -332,20 +332,23 @@ func TestLiveSessionEndingBeforeTheStream(t *testing.T) {
 // whose topics didn't change aren't pushed.
 func TestLiveCoalescesPushes(t *testing.T) {
 	h, n := newLiveHarness(t)
-	const gap = 300 * time.Millisecond
+	const gap = 150 * time.Millisecond
 	h.s.hub.minGap = gap
 	ts := liveServer(t, h, true, time.Second)
 	st := openStream(t, ts, "/live?view=l1-test", h.claim())
 	st.initial(t, 5)
 	start := time.Now()
 
-	for i := 1; i <= 40; i++ {
+	const notifies = 20
+	for i := 1; i <= notifies; i++ {
 		n.Store(int64(i))
 		topics.Notify(liveTestA)
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(gap / 10) // spreads the notifies over two gaps
 	}
+	// Collect until the last value shows, then for one more gap, to catch
+	// a push too many.
 	var pushes []sseFrame
-	timeout := time.After(time.Since(start) + 2*gap)
+	timeout := time.After(2 * time.Second)
 	func() {
 		for {
 			select {
@@ -361,6 +364,9 @@ func TestLiveCoalescesPushes(t *testing.T) {
 					continue
 				}
 				pushes = append(pushes, f)
+				if m.HTML == fmt.Sprintf("a=%d host=", notifies) {
+					timeout = time.After(gap)
+				}
 			case <-timeout:
 				return
 			}
@@ -371,58 +377,67 @@ func TestLiveCoalescesPushes(t *testing.T) {
 		t.Fatalf("%d pushes in %s, want 1 to %d", len(pushes), elapsed, max)
 	}
 	for i := 1; i < len(pushes); i++ {
-		if d := pushes[i].at.Sub(pushes[i-1].at); d < gap-100*time.Millisecond {
+		if d := pushes[i].at.Sub(pushes[i-1].at); d < gap-gap/3 {
 			t.Errorf("push %d came %s after the one before", i, d)
 		}
 	}
-	if last := pushes[len(pushes)-1].message(t).HTML; last != "a=40 host=" {
+	if last := pushes[len(pushes)-1].message(t).HTML; last != fmt.Sprintf("a=%d host=", notifies) {
 		t.Errorf("the last push shows %q, want the last value", last)
 	}
 }
 
 // Plan B § Verification → SSE: a stream outlives WriteTimeout on HTTP/1.1
-// and HTTP/2, with heartbeats (scaled down) as its only traffic.
+// and HTTP/2, with heartbeats (scaled down) as its only traffic. Both
+// streams run side by side, for three write timeouts.
 func TestLiveOutlivesWriteTimeout(t *testing.T) {
+	const writeTimeout = 200 * time.Millisecond
+	h, n := newLiveHarness(t)
+	h.s.hub.heartbeat = writeTimeout / 5
+	h.s.hub.minGap = 10 * time.Millisecond
+	token := h.claim()
+	streams := map[bool]*sseStream{}
 	for _, h2 := range []bool{false, true} {
-		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
-			h, n := newLiveHarness(t)
-			h.s.hub.heartbeat = 200 * time.Millisecond
-			h.s.hub.minGap = 10 * time.Millisecond
-			ts := liveServer(t, h, h2, time.Second)
-			st := openStream(t, ts, "/live?view=l1-test", h.claim())
-			if want := map[bool]int{false: 1, true: 2}[h2]; st.resp.ProtoMajor != want {
-				t.Fatalf("HTTP/%d, want %d", st.resp.ProtoMajor, want)
-			}
-			st.initial(t, 5)
-			beats := 0
-			hold := time.After(3 * time.Second)
-		wait:
-			for {
-				select {
-				case f := <-st.frames:
-					if f.comment == "hb" {
-						beats++
-					}
-				case <-st.done:
-					t.Fatalf("cut after %d heartbeats", beats)
-				case <-hold:
-					break wait
+		st := openStream(t, liveServer(t, h, h2, writeTimeout), "/live?view=l1-test", token)
+		if want := map[bool]int{false: 1, true: 2}[h2]; st.resp.ProtoMajor != want {
+			t.Fatalf("h2=%v: HTTP/%d, want %d", h2, st.resp.ProtoMajor, want)
+		}
+		st.initial(t, 5)
+		streams[h2] = st
+	}
+	time.Sleep(3 * writeTimeout) // the elapsed time is what this tests
+	for h2, st := range streams {
+		beats := 0
+	drain:
+		for {
+			select {
+			case f := <-st.frames:
+				if f.comment == "hb" {
+					beats++
 				}
+			default:
+				break drain
 			}
-			if beats < 10 {
-				t.Errorf("%d heartbeats in 3 s, want one per 200 ms", beats)
-			}
-			n.Store(7)
-			topics.Notify(liveTestA)
-			for {
-				if m := st.next(t, 2*time.Second).message(t); m.Region == "a" {
-					if m.HTML != "a=7 host=" {
-						t.Errorf("a = %q", m.HTML)
-					}
-					break
+		}
+		select {
+		case <-st.done:
+			t.Fatalf("h2=%v: cut after %d heartbeats", h2, beats)
+		default:
+		}
+		if beats < 10 {
+			t.Errorf("h2=%v: %d heartbeats in %s, want one per %s", h2, beats, 3*writeTimeout, writeTimeout/5)
+		}
+	}
+	n.Store(7)
+	topics.Notify(liveTestA)
+	for h2, st := range streams {
+		for {
+			if m := st.next(t, 2*time.Second).message(t); m.Region == "a" {
+				if m.HTML != "a=7 host=" {
+					t.Errorf("h2=%v: a = %q", h2, m.HTML)
 				}
+				break
 			}
-		})
+		}
 	}
 }
 
@@ -480,16 +495,22 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 		}
 	}
 	csrf := o.csrf(o.token)
+	render := func(name string, regions []view.Region[*server]) {
+		for _, r := range regions {
+			frag, err := r.Render(context.Background(), o.s, view.Input{Params: map[string]string{}, CSRF: csrf})
+			if err != nil {
+				t.Errorf("%s/%s: %v", name, r.ID, err)
+			}
+			leaks(name+"/"+r.ID, string(frag))
+		}
+	}
+	// The regions withOps adds to every view are the same everywhere:
+	// render them once, then each view's own.
+	render("every view", withOps(view.View[*server]{}).Regions)
 	for _, reg := range []*view.Registry[*server]{&views, o.s.views} {
 		for _, name := range reg.Names() {
 			v, _ := reg.Lookup(name)
-			for _, r := range withOps(v).Regions {
-				frag, err := r.Render(context.Background(), o.s, view.Input{Params: map[string]string{}, CSRF: csrf})
-				if err != nil {
-					t.Errorf("%s/%s: %v", name, r.ID, err)
-				}
-				leaks(name+"/"+r.ID, string(frag))
-			}
+			render(name, v.Regions)
 		}
 	}
 
