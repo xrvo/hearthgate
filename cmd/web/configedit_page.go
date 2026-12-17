@@ -52,11 +52,6 @@ type configPageData struct {
 	CSRF     string
 }
 
-type tlsForm struct {
-	CA, Email string
-	Errs      fieldErrors
-}
-
 // The certificate authorities' names are certOptions, in settings.go.
 
 func (s *server) configPage(w http.ResponseWriter, r *http.Request) {

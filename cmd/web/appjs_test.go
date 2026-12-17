@@ -108,7 +108,8 @@ func TestAppJSNoDependencies(t *testing.T) {
 func TestAppJSFollowsFields(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
 	for _, want := range []string{`addEventListener("input"`, `"[data-follow]"`, `getAttribute("data-follow")`,
-		`el.textContent = followed(`, `el.value = input.value.trim()`, `"data-port"`, `"data-empty"`, `"button[data-needs]"`} {
+		`el.textContent = followed(`, `el.value = input.value.trim()`, `"data-port"`, `"data-empty"`, `"button[data-needs]"`,
+		`syncFields();`, `addEventListener("pageshow", (e) => { if (e.persisted) syncFields(); })`} {
 		if !strings.Contains(code, want) {
 			t.Errorf("app.js lacks %s", want)
 		}
@@ -120,7 +121,7 @@ func TestAppJSFollowsFields(t *testing.T) {
 // its operation ended; a live output box is scrolled to its newest line.
 func TestAppJSButtonsFollowTheOperation(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
-	for _, want := range []string{`"[data-running]"`, `"button[data-busy]"`, `m.region === "ops-control"`, `syncBusy()`,
+	for _, want := range []string{`"[data-running]"`, `"button[data-busy], button[data-needs]"`, `m.region === "ops-control"`, `syncBusy()`,
 		`"[data-scroll-end]"`, `b.scrollTop = b.scrollHeight`} {
 		if !strings.Contains(code, want) {
 			t.Errorf("app.js lacks %s", want)
@@ -190,8 +191,8 @@ func TestAppJSSC5(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"templates/partials/edge-monitoring.tmpl", `<pre class="term follow" data-scroll-end>`},
 		{"templates/partials/progress.tmpl", `<pre class="term" data-scroll-end>`},
-		{"templates/dashboard/index.tmpl", `<div class="mini">{{.Strip}}`},
-		{"templates/dashboard/index.tmpl", `<div class="mini">{{.RTT}}`},
+		{"templates/dashboard/index.tmpl", `<div class="mini" role="cell">{{.Strip}}`},
+		{"templates/dashboard/index.tmpl", `<div class="mini" role="cell">{{.RTT}}`},
 		{"templates/edge/index.tmpl", `<div class="note info wcol">`},
 		{"templates/edge/index.tmpl", `<div class="note bad wcol" role="alert">`},
 		{"templates/edge/index.tmpl", `<div class="filek">`},
@@ -272,5 +273,39 @@ func TestAppJSUX21b(t *testing.T) {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css lacks %s", want)
 		}
+	}
+}
+
+// TestAccessibleMarkup: the live regions announce from containers that stay,
+// not from the content swapped into them; the layout has a skip link; the
+// dashboard's hostname grid reads as a table; a page's own no-JS refresh
+// gives way to the layout's while an operation runs.
+func TestAccessibleMarkup(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		b, err := embedded.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for file, wants := range map[string][]string{
+		"templates/layout.tmpl": {`<a class="skiplink" href="#main">Skip to content</a>`, `<main id="main"`,
+			`<div id="ops-toast" aria-live="polite" data-live>`, `<div id="ops-control" class="syncslot" aria-live="polite" data-live>`},
+		"templates/ops.tmpl":             {`<div id="ops-log" aria-live="polite" data-live>`},
+		"templates/edge/index.tmpl":      {`<div id="edge-ssh" class="edge-sshres" aria-live="polite" data-live>`, `<th scope="col">Container</th>`},
+		"templates/wizard/index.tmpl":    {`<div id="setup-status" class="wform" aria-live="polite" data-live>`, `<div id="setup-watch" class="wresult" aria-live="polite" data-live>`, `<span class="sr">Step {{.Num}}: </span>`},
+		"templates/dashboard/index.tmpl": {`role="table" aria-labelledby="hn-t"`, `<span role="columnheader">Hostname</span>`, `{{if not (and .Ops .Ops.Refresh)}}<noscript>`},
+		"templates/hostname/index.tmpl":  {`{{if not (and .Ops .Ops.Refresh)}}<noscript>`},
+	} {
+		src := read(file)
+		for _, want := range wants {
+			if !strings.Contains(src, want) {
+				t.Errorf("%s lacks %s", file, want)
+			}
+		}
+	}
+	if strings.Contains(read("templates/partials/progress.tmpl"), "aria-live") {
+		t.Error("progress.tmpl puts aria-live on content that is swapped")
 	}
 }

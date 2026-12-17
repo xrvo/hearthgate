@@ -49,7 +49,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <div class="note info wcol">
 <strong>The edge runs older images than home</strong>
 <p>Updating restarts the edge, so the published hostnames go offline for a few seconds.</p>
-<table class="tbl"><thead><tr><th>Container</th><th>On the edge</th><th>Home names</th></tr></thead><tbody>
+<table class="tbl"><thead><tr><th scope="col">Container</th><th scope="col">On the edge</th><th scope="col">Home names</th></tr></thead><tbody>
 {{- range .Outdated}}
 <tr><td><strong>{{.Service}}</strong></td><td class="mono">{{.Edge}}</td><td class="mono">{{.Home}}</td></tr>
 {{- end}}
@@ -150,7 +150,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <details class="more"><summary>Or add the line by hand</summary><p class="hint">Add it to <span class="mono">~/.ssh/authorized_keys</span> of that user:</p><pre class="term wrap">{{.Key.Line}}</pre></details></div>
 {{- end}}
 <form method="post" action="/edge/ssh/test" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="user" value="{{.User}}" data-follow="su"><input type="hidden" name="host" value="{{.Host}}" data-follow="sh"><input type="hidden" name="port" value="{{.Port}}" data-follow="sp"><button class="btn2" type="submit"{{if or $.Data.Busy (not .User)}} disabled{{end}} data-needs="su" data-busy>{{if .Test}}Test again{{else}}Test connection{{end}}</button><span class="hint">Connects as {{template "edge-ssh-target" .}}<span data-follow="sp" data-port=" on port #" data-empty="{{if ne .DefPort 22}} on port {{.DefPort}}{{end}}">{{if ne .Port 22}} on port {{.Port}}{{end}}</span> and checks that docker runs there.</span></form>
-<div id="edge-ssh" class="edge-sshres" data-live>{{template "edge-ssh-result" $.Data}}</div>{{/* Follows the test */}}
+<div id="edge-ssh" class="edge-sshres" aria-live="polite" data-live>{{template "edge-ssh-result" $.Data}}</div>{{/* Follows the test */}}
 {{- end}}
 </section>
 {{- end}}

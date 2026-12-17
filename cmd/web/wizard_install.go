@@ -189,9 +189,11 @@ func (in *wizInstall) rail() {
 		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur || (st.Key == subGoLive && in.Watch.Done && in.Watch.Fresh)}
 		switch {
 		case i < cur:
-			v.Class = "done"
+			v.Class, v.State = "done", "done"
+		case i == cur && v.Done:
+			v.Class, v.State = "cur", "current, done"
 		case i == cur:
-			v.Class = "cur"
+			v.Class, v.State = "cur", "current"
 		}
 		in.Rail = append(in.Rail, v)
 	}

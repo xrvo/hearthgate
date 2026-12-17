@@ -2,5 +2,5 @@
 page refreshes itself while the operation runs. Data: opsView with Lines. */}}
 {{define "content"}}<div class="pagecol">
 <div class="pagehead"><h1 class="h1">Output</h1>{{if not .NotSetUp}}<a class="tlink" href="/changes?tab=recent">Back to Changes</a>{{end}}</div>
-<div id="ops-log" data-live>{{template "ops-log" .Data}}</div>
+<div id="ops-log" aria-live="polite" data-live>{{template "ops-log" .Data}}</div>
 </div>{{end}}

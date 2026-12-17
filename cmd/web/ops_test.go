@@ -366,7 +366,7 @@ func TestRunnerCapsItsOutput(t *testing.T) {
 
 func TestTopBarControlAndPanelOnEveryPage(t *testing.T) {
 	o := newOpsHarness(t)
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-control" class="syncslot" data-live></div>`) ||
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-control" class="syncslot" aria-live="polite" data-live></div>`) ||
 		strings.Contains(body, "http-equiv") || !strings.Contains(body, `data-live-view="ops-bar"`) {
 		t.Errorf("idle page: no empty control region, or a refresh:\n%s", body)
 	}
@@ -415,7 +415,7 @@ func TestTopBarControlAndPanelOnEveryPage(t *testing.T) {
 	if strings.Contains(body, "http-equiv") {
 		t.Error("a page still refreshes itself after the operation ended")
 	}
-	if !strings.Contains(body, `<div id="ops-control" class="syncslot" data-live></div>`) {
+	if !strings.Contains(body, `<div id="ops-control" class="syncslot" aria-live="polite" data-live></div>`) {
 		t.Errorf("control stayed visible after success:\n%s", body)
 	}
 	// /ops keeps the finished operation's result, steps and output.
@@ -454,7 +454,7 @@ func TestTopBarControlAndPanelOnEveryPage(t *testing.T) {
 		t.Error("a wrong id dismissed the failed operation")
 	}
 	wantRedirect(t, o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {id}}), "/")
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-control" class="syncslot" data-live></div>`) {
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-control" class="syncslot" aria-live="polite" data-live></div>`) {
 		t.Errorf("the control stayed after Dismiss:\n%s", body)
 	}
 	if !strings.Contains(o.get("/ops", o.token).Body.String(), "Something broke.") {
@@ -487,7 +487,7 @@ func TestEveryLiveViewCarriesControlAndPanel(t *testing.T) {
 		t.Errorf("control region: %q %v", html, err)
 	}
 	page := o.get("/password", o.token).Body.String()
-	if !strings.Contains(page, `<div id="ops-control" class="syncslot" data-live>`+string(html)+`</div>`) {
+	if !strings.Contains(page, `<div id="ops-control" class="syncslot" aria-live="polite" data-live>`+string(html)+`</div>`) {
 		t.Errorf("the page's control differs from the region's %q:\n%s", html, page)
 	}
 	panel, _ := got.Region(regionPanel)
@@ -1123,7 +1123,7 @@ func TestOpsToasts(t *testing.T) {
 	for _, path := range []string{"/", "/password", "/changes"} {
 		body := o.get(path, o.token).Body.String()
 		for _, want := range []string{
-			`<div id="ops-toast" data-live>`,
+			`<div id="ops-toast" aria-live="polite" data-live>`,
 			`class="toast toast-ok" role="status" data-toast-id="` + okID + `"`,
 			`<strong>The edge restarted</strong>`,
 			`Both edge containers are running.`,
@@ -1145,7 +1145,7 @@ func TestOpsToasts(t *testing.T) {
 		t.Errorf("toastRegion fresh = %q %v", frag, err)
 	}
 	advance(toastTTL + time.Second)
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" aria-live="polite" data-live></div>`) {
 		t.Errorf("success toast replayed after TTL:\n%s", body)
 	}
 	if frag, err := toastRegion().Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || string(frag) != "" {
@@ -1167,7 +1167,7 @@ func TestOpsToasts(t *testing.T) {
 		t.Fatalf("fresh success toast missing:\n%s", body)
 	}
 	wantRedirect(t, o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {okID2}, "back": {"/password"}}), "/password")
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" aria-live="polite" data-live></div>`) {
 		t.Errorf("success toast stayed after dismiss:\n%s", body)
 	}
 
@@ -1197,7 +1197,7 @@ func TestOpsToasts(t *testing.T) {
 
 	// Dismissing clears the failed toast.
 	wantRedirect(t, o.request("POST", "/ops/close", o.token, url.Values{csrfField: {o.csrf(o.token)}, "id": {failID}, "back": {"/password"}}), "/password")
-	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" aria-live="polite" data-live></div>`) {
 		t.Errorf("failed toast stayed after dismiss:\n%s", body)
 	}
 }
@@ -1239,7 +1239,7 @@ func TestWizardOpsNeverToastButAppearInRecent(t *testing.T) {
 	if tv := w.s.ops.toast("c", "/"); tv.Kind != "" {
 		t.Errorf("wizard op leaked into post-setup toast: %+v", tv)
 	}
-	if body := w.get("/password", w.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" data-live></div>`) {
+	if body := w.get("/password", w.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" aria-live="polite" data-live></div>`) {
 		t.Errorf("post-setup page toasted a wizard op:\n%s", body)
 	}
 	recBody := w.get("/changes?tab=recent", w.token).Body.String()

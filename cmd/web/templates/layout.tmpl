@@ -17,7 +17,8 @@ enforces the CSP rule. */}}
 {{block "head" .}}{{end}}
 </head>
 <body>
-{{if .SignedIn}}{{template "nav" .}}{{end}}
+{{if .SignedIn}}<a class="skiplink" href="#main">Skip to content</a>
+{{template "nav" .}}{{end}}
 <main id="main"{{with .Live}} data-live-view="{{.View}}" data-live-query="{{.Query}}"{{end}}>
 {{template "content" .}}
 </main>
@@ -29,7 +30,7 @@ enforces the CSP rule. */}}
 </aside>
 </div>
 {{- end}}{{if not $.NotSetUp}}
-<div id="ops-toast" data-live>{{template "ops-toast" .Toast}}</div>
+<div id="ops-toast" aria-live="polite" data-live>{{template "ops-toast" .Toast}}</div>
 {{- end}}{{end}}
 {{- if testTiming}}
 <footer class="timing-note">Test timing: this build runs its own waits ten times faster. Not for production.</footer>
@@ -47,7 +48,7 @@ enforces the CSP rule. */}}
 {{- end}}
 </ul>
 </nav>
-{{with .Ops}}<div id="ops-control" class="syncslot" data-live>{{template "ops-control" .Control}}</div>{{end}}
+{{with .Ops}}<div id="ops-control" class="syncslot" aria-live="polite" data-live>{{template "ops-control" .Control}}</div>{{end}}
 <form class="signout" method="post" action="/logout">{{template "csrf" .}}<button type="submit">Sign out</button></form>
 <button type="button" class="btnq themetog" data-theme-toggle data-on="light" aria-label="Switch to dark theme" title="Switch to dark theme">
 <svg class="ic moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>

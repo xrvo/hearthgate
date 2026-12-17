@@ -19,13 +19,13 @@ now" are quiet text links: a step's primary action is its only button. */}}
 {{- end}}
 <ol class="wsteps" aria-label="Setup steps">
 {{- range .Steps}}
-<li class="{{.Class}}">{{if .Href}}<a class="wnum" href="{{.Href}}" aria-label="{{.Aria}}">{{template "wizard-num" .}}</a>{{else}}<span class="wnum"{{if eq .Class "cur"}} aria-current="step"{{end}} aria-label="{{.Aria}}">{{template "wizard-num" .}}</span>{{end}}<span class="wl">{{.Label}}</span></li>
+<li class="{{.Class}}">{{if .Href}}<a class="witem" href="{{.Href}}">{{template "wizard-step" .}}</a>{{else}}<span class="witem"{{if eq .Class "cur"}} aria-current="step"{{end}}>{{template "wizard-step" .}}</span>{{end}}</li>
 {{- end}}
 </ol>
 {{- with .Install}}{{with .Rail}}
 <ol class="subrail" aria-label="{{$.Data.Install.RailAria}}">
 {{- range .}}
-<li class="{{.Class}}"{{if eq .Class "cur"}} aria-current="step"{{end}}><span class="sn">{{template "wizard-num" .}}</span><span>{{.Label}}</span></li>
+<li class="{{.Class}}"{{if eq .Class "cur"}} aria-current="step"{{end}}><span class="sn" aria-hidden="true">{{template "wizard-num" .}}</span><span>{{.Label}}{{with .State}}<span class="sr"> ({{.}})</span>{{end}}</span></li>
 {{- end}}
 </ol>
 {{- end}}{{end}}
@@ -36,6 +36,10 @@ now" are quiet text links: a step's primary action is its only button. */}}
 {{- else}}{{template "wizard-install" .}}{{end}}
 </section>
 </div>{{end}}{{end}}
+
+{{/* wizard-step: one item of the step list, number and label, with the
+step and its state spelled out for screen readers. Data: wizStepView. */}}
+{{define "wizard-step"}}<span class="wnum" aria-hidden="true">{{template "wizard-num" .}}</span><span class="wl"><span class="sr">Step {{.Num}}: </span>{{.Label}}{{with .State}}<span class="sr"> ({{.}})</span>{{end}}</span>{{end}}
 
 {{/* wizard-num: a step's number, or a tick once it is done. Data: wizStepView. */}}
 {{define "wizard-num"}}{{if .Done}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>{{else}}{{.Num}}{{end}}{{end}}
@@ -138,7 +142,7 @@ stands; then the sub-step's page. Data: wizPage. */}}
 {{- else if eq .Sub "golive"}}{{template "wizard-golive" $}}
 {{- else if eq .Sub "download"}}{{template "wizard-download" $}}
 {{- else if eq .Sub "run"}}{{template "wizard-run-cmds" $}}
-{{- else}}<div id="setup-status" class="wform" data-live>{{template "wizard-status" $}}</div>{{end}}
+{{- else}}<div id="setup-status" class="wform" aria-live="polite" data-live>{{template "wizard-status" $}}</div>{{end}}
 {{- end}}{{end}}
 
 {{/* wizard-eyebrow: a sub-step's place, above its title. Data: wizPage. */}}
@@ -179,7 +183,7 @@ form's fields are not, so nothing typed is lost when they change. */}}
 {{template "configedit-errors" $.Install.DirErrs}}<p class="hint">Relative to the SSH user’s home.</p></div>
 </div>
 </details>
-<div class="actions"><span id="setup-verify" data-live>{{template "wizard-verify" $}}</span><span class="hint">Signs in as {{template "wizard-ssh-target" .}} and checks that docker runs there.</span></div>
+<div class="actions"><span id="setup-verify" aria-live="polite" data-live>{{template "wizard-verify" $}}</span><span class="hint">Signs in as {{template "wizard-ssh-target" .}} and checks that docker runs there.</span></div>
 </form>
 {{- if $.Install.SSHReady}}
 </details>
@@ -190,7 +194,7 @@ form's fields are not, so nothing typed is lost when they change. */}}
 <div class="actions"><button class="btn" type="submit">Make Hearthgate’s SSH key</button></div>
 </form>
 {{- end}}{{end}}{{- end}}
-<div id="setup-ssh" class="wresult" data-live>{{template "wizard-ssh" $}}</div>
+<div id="setup-ssh" class="wresult" aria-live="polite" data-live>{{template "wizard-ssh" $}}</div>
 {{- if not .SSHOn}}
 <p class="wswitch"><a href="/setup/install/download">Copy the files by hand instead</a></p>
 {{- end}}
@@ -264,7 +268,7 @@ box (setup-out) are live regions. */}}
 <h2 class="h2 wtitle">Install the edge</h2>
 <p class="ink2">Hearthgate writes four files into <span class="kbd">{{.DirShown}}</span> on {{.VPS}} and starts them with docker compose.</p></div>
 {{template "wizard-top" $}}
-<div id="setup-run" class="wresult" data-live>{{template "wizard-run" $}}</div>
+<div id="setup-run" class="wresult" aria-live="polite" data-live>{{template "wizard-run" $}}</div>
 <div id="setup-out" class="termbox" data-live>{{template "wizard-out" $}}</div>
 <details class="more"><summary>What the four files are</summary>
 <ul class="wlist">
@@ -314,7 +318,7 @@ escaped here, never parsed. app.js keeps the newest in view. A live region
 <h2 class="h2 wtitle">Go live</h2>
 <p class="ink2">Hearthgate checks the path the way a visitor would.</p></div>
 {{template "wizard-top" $}}
-<div id="setup-watch" class="wresult" data-live>{{template "wizard-watch" $}}</div>
+<div id="setup-watch" class="wresult" aria-live="polite" data-live>{{template "wizard-watch" $}}</div>
 {{template "wizard-subnav" $}}
 {{- end}}{{end}}
 
@@ -351,7 +355,7 @@ home. A live region (setup-watch). There is no "I've installed it" button:
 <h2 class="h2 wtitle">Download the edge files</h2>
 <p class="ink2">You copy one archive to the VPS; Hearthgate never connects to it.</p></div>
 {{template "wizard-top" $}}
-<div class="actions"><a class="btn" href="/edge/bundle">Download hearthgate-edge.tar.gz</a><span class="hint">Four files. It holds the edge’s WireGuard key: keep it private.</span></div>{{/* The Edge page answers only once setup is done */}}
+<div class="actions"><a class="btn" href="/edge/bundle" download>Download hearthgate-edge.tar.gz</a><span class="hint">Four files. It holds the edge’s WireGuard key: keep it private.</span></div>{{/* The Edge page answers only once setup is done */}}
 <details class="more"><summary>What the archive holds</summary>
 <ul class="wlist">
 {{- range .Files}}

@@ -433,7 +433,6 @@ type sshTest struct {
 	KeygenCmd string
 	KnownFPs  []string
 	PinnedFP  string // the key this test pinned on first contact
-	Trusted   bool   // the host key is pinned: it was before the test, this test pinned it, or the user trusted it since
 	// JustTrusted: the user trusted the key this test showed; the next test
 	// signs in with it.
 	JustTrusted bool
@@ -585,8 +584,6 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 				es.finishTest(&res)
 				return opResult{Text: "The VPS presented a different host key from the one pinned: compare it on the page before you trust it.", Link: "/edge?setup=1"}, nil
 			}
-			res.Trusted = true
-
 			fails := 0
 			es.steps.preflight(ctx, c, cand, func(f project.Finding) {
 				if f.Status == project.StatusFail {
@@ -680,7 +677,7 @@ func (s *server) trustTest(token string) error {
 		return err
 	}
 	trusted := *t
-	trusted.Trusted, trusted.JustTrusted = true, true
+	trusted.JustTrusted = true
 	trusted.KnownFPs = t.NewFPs
 	trusted.NewFPs, trusted.KeygenCmd, trusted.newKey = nil, "", nil
 	es.test = &trusted

@@ -18,8 +18,8 @@ package project
 
 // Commands and pointers the hints name.
 const (
-	composeUp = "docker compose up -d"
-	caddyLogs = "the gateway's log says more: docker compose logs caddy"
+	composeUp = "`docker compose up -d`"
+	caddyLogs = "the gateway's log says more: `docker compose logs caddy`"
 )
 
 // FindingsTo returns an onFinding callback that sends each Finding to p as

@@ -55,7 +55,7 @@ func TestEdgePageAsksBeforeReplacing(t *testing.T) {
 	}
 	body := e.page("")
 	for _, want := range []string{askedText,
-		`<form class="op-replace" method="post" action="/edge/push"><input type="hidden" name="csrf" value="` + e.csrfToken + `"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit">Replace them and install</button></form>`,
+		`<form class="op-replace" method="post" action="/edge/push"><input type="hidden" name="csrf" value="` + e.csrfToken + `"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit" data-busy>Replace them and install</button></form>`,
 		"leaves the others as they are"} {
 		if !strings.Contains(strings.ReplaceAll(body, "&#39;", "’"), want) {
 			t.Errorf("the page lacks %q", want)
