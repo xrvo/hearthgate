@@ -74,9 +74,10 @@ func (files Files) Hash() string {
 
 // The edge compose file and the whole file set.
 
-// reImage is an image reference: no space, quote, '#' or newline can reach
-// the compose file.
-var reImage = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}$`)
+// ImageRef is the image reference grammar: no space, quote, '#' or newline
+// can reach the compose file. project checks the images it is given, and
+// the ones the edge reports, against it too.
+var ImageRef = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}$`)
 
 type edgeComposeData struct {
 	Images
@@ -99,7 +100,7 @@ func renderEdgeCompose(in Input) (Files, error) {
 		return nil, fmt.Errorf("render edge compose: edge.wireguard_port %d is not a valid port", port)
 	}
 	for _, image := range []string{in.Images.WireGuard, in.Images.Nginx} {
-		if !reImage.MatchString(image) {
+		if !ImageRef.MatchString(image) {
 			return nil, fmt.Errorf("render edge compose: %q is not a valid image reference", image)
 		}
 	}

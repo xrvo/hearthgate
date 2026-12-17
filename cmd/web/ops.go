@@ -158,6 +158,12 @@ type opsState struct {
 	history []*opRun       // newest first, capped at maxOpHistory (includes cur)
 	busy    bool           // a synchronous exclusive operation (restore) is running
 	wg      sync.WaitGroup // running operations, for tests
+
+	// partsMu guards the helpers made on first use (ops_apply.go); a leaf
+	// lock.
+	partsMu sync.Mutex
+	resolve *resolveCache
+	edgeUpd *edgeUpdateState
 }
 
 func newOpsState(s *server) *opsState {
@@ -241,7 +247,7 @@ func (o *opsState) start(spec opSpec) (string, error) {
 	o.mu.Unlock()
 	o.notify(view.TopicProgress)
 
-	go func() {
+	work := func() {
 		defer o.wg.Done()
 		ctx := o.s.ctx
 		p := project.Progress(func(e project.Event) { o.event(run, e) })
@@ -255,7 +261,10 @@ func (o *opsState) start(spec opSpec) (string, error) {
 		defer o.lock.Unlock()
 		res, err := safeRun(ctx, spec.Run, p)
 		o.finish(run, spec, res, err)
-	}()
+	}
+	if !o.s.goBG(work) {
+		go work() // Close has begun: s.ctx has ended, so the run ends at once
+	}
 	return run.ID, nil
 }
 

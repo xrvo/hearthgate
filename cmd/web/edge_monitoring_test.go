@@ -128,7 +128,7 @@ func TestEdgeMonitoringWithSSH(t *testing.T) {
 			{Service: "nginx", Running: true, Started: now.Add(-3 * time.Hour), Restarts: 2, Image: "nginx:9.98-alpine"},
 			{Service: "wireguard", Running: false, Restarts: 0, Image: "linuxserver/wireguard:1.0.0"},
 		},
-		Load1: 0.14, Load5: 0.2, Load15: 0.1,
+		HasLoad: true, Load1: 0.14, Load5: 0.2, Load15: 0.1,
 		MemTotal: 2_000_000_000, MemAvailable: 1_000_000_000,
 		DiskTotal: 40_000_000_000, DiskAvailable: 2_000_000_000})
 	body := e.page("")

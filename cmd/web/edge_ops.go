@@ -126,15 +126,8 @@ type edgeLogs struct {
 	Dropped int
 }
 
-// edgeStates holds each server's edgeState; server.go has no field for it.
-var edgeStates sync.Map // *server → *edgeState
-
 func (s *server) edge() *edgeState {
-	if v, ok := edgeStates.Load(s); ok {
-		return v.(*edgeState)
-	}
-	v, _ := edgeStates.LoadOrStore(s, &edgeState{steps: defaultEdgeSteps()})
-	return v.(*edgeState)
+	return part(s, &s.parts.edge, func() *edgeState { return &edgeState{steps: defaultEdgeSteps()} })
 }
 
 func (es *edgeState) getTest() *sshTest {

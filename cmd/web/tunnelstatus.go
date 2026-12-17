@@ -213,7 +213,7 @@ func (s *server) tunnelView(csrf string) *tunnelView {
 // s.ctx. Servers without monitoring have none.
 func (s *server) startAddressWatch() {
 	s.addrwatch = s.newAddressWatch()
-	go s.addrwatch.Run(s.ctx)
+	s.goBG(func() { s.addrwatch.Run(s.ctx) })
 }
 
 func (s *server) newAddressWatch() *monitor.AddressWatch {

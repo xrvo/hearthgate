@@ -65,14 +65,7 @@ func (p *Project) readData(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	info, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(p.Dir, name))
-	}
-	return root.ReadFile(name)
+	return readRegular(root, name, filepath.Join(p.Dir, name))
 }
 
 // writeData writes name in Dir at mode, atomically (WriteAtomic).

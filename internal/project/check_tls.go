@@ -209,7 +209,7 @@ func CheckTLS(ctx context.Context, cfg *config.Settings, hostname string) Findin
 // CertificateFinding judges the certificates the gateway presented for
 // hostname through addr (EdgeHTTPS) after a handshake that succeeded with
 // TLSConfig: whether there is one, whether it is for hostname, and how long
-// it has left at now. The hop is HopCertificate.
+// it has left at now (or whether it is valid yet). The hop is HopCertificate.
 func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x509.Certificate, now time.Time) Finding {
 	f := Finding{Hop: HopCertificate, Hostname: hostname, Status: StatusFail}
 	if len(certs) == 0 {
@@ -230,6 +230,9 @@ func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x5
 	case left <= 0:
 		f.Message = fmt.Sprintf("%s: certificate expired on %s", hostname, leaf.NotAfter.Format(time.DateOnly))
 		f.Hints = notRenewing
+	case now.Before(leaf.NotBefore):
+		f.Message = fmt.Sprintf("%s: certificate is not valid until %s", hostname, leaf.NotBefore.UTC().Format(time.DateTime)+" UTC")
+		f.Hints = []string{"the home machine's clock, or this one's, may be wrong", caddyLogs}
 	case !verify:
 		f.Status = StatusOK
 		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLS.CA, days)

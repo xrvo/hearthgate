@@ -122,12 +122,13 @@ func (s *server) holdSampled() {
 	if busy {
 		return
 	}
-	go func() {
-		defer func() {
-			k.mu.Lock()
-			k.releasing = false
-			k.mu.Unlock()
-		}()
+	release := func() {
+		k.mu.Lock()
+		k.releasing = false
+		k.mu.Unlock()
+	}
+	started := s.goBG(func() {
+		defer release()
 		if s.store == nil || s.setupDone() || !s.ops.project().CaddyHeld() {
 			return
 		}
@@ -142,7 +143,10 @@ func (s *server) holdSampled() {
 			edgeAnswers(p) && tunnelUp(g) {
 			s.releaseCaddyHold("the edge answers and the tunnel is up")
 		}
-	}()
+	})
+	if !started {
+		release()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -154,11 +158,8 @@ type kickState struct {
 	releasing bool // holdSampled's check runs
 }
 
-var kickStates sync.Map // *server → *kickState
-
 func (s *server) kicks() *kickState {
-	v, _ := kickStates.LoadOrStore(s, &kickState{})
-	return v.(*kickState)
+	return part(s, &s.parts.kicks, func() *kickState { return &kickState{} })
 }
 
 // errKick is why a kick didn't happen, in words for the page.
@@ -237,7 +238,7 @@ func (s *server) onMonitorEvent(e monitor.Event) {
 	if e.Kind != monitor.EventTunnelUp {
 		return
 	}
-	go s.kickAfterTunnel()
+	s.goBG(s.kickAfterTunnel)
 }
 
 func (s *server) kickAfterTunnel() {

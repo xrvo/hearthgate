@@ -85,14 +85,8 @@ type edgeMarkControl struct {
 	gen uint64
 }
 
-var edgeMarkControls sync.Map // *server → *edgeMarkControl
-
 func (s *server) edgeMarkControl() *edgeMarkControl {
-	if v, ok := edgeMarkControls.Load(s); ok {
-		return v.(*edgeMarkControl)
-	}
-	v, _ := edgeMarkControls.LoadOrStore(s, &edgeMarkControl{})
-	return v.(*edgeMarkControl)
+	return part(s, &s.parts.marks, func() *edgeMarkControl { return &edgeMarkControl{} })
 }
 
 // resetEdgeMarks removes edge-onedge.json and bumps the server's generation so

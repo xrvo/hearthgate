@@ -25,11 +25,13 @@ func magnitude(v float64, u Unit) string {
 		switch {
 		case v == 0:
 			return "0 ms"
-		case v < 1:
+		// The bounds are where the smaller unit would round up to the next
+		// one's first value ("1,000 ms", "60 s", "60 min").
+		case v < 0.9995:
 			return short(v*1000) + " ms"
-		case v < 60:
+		case v < 59.5:
 			return short(v) + " s"
-		case v < 3600:
+		case v < 3570:
 			return short(v/60) + " min"
 		}
 		return short(v/3600) + " h"

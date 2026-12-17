@@ -260,7 +260,8 @@ func (s *HistoryStore) AddEdge(e EdgeSample) {
 	if e.Installed && !s.tooFuture(now, e.At) {
 		update(s, now, &s.edge, e.At, func(sl *edgeSlot) {
 			inc16(&sl.N)
-			if finite(e.Load1) && e.Load1 >= 0 {
+			if e.HasLoad && finite(e.Load1) && e.Load1 >= 0 {
+				inc16(&sl.LoadN)
 				sl.Load += float32(e.Load1)
 			}
 			if r, ok := usedRatio(e.MemTotal, e.MemAvailable); ok {
@@ -585,11 +586,15 @@ func combineGateway(m Metric, slots []gatewaySlot) (float64, int) {
 }
 
 func combineEdge(m Metric, slots []edgeSlot) (float64, int) {
-	var n, memN, diskN int
+	var loadN, memN, diskN int
 	var load float64
 	var mem, disk float32
 	for _, sl := range slots {
-		n += int(sl.N)
+		ln := sl.LoadN
+		if ln == 0 && sl.Load > 0 {
+			ln = sl.N // saved before LoadN: every sample counted
+		}
+		loadN += int(ln)
 		load += float64(sl.Load)
 		if sl.MemN > 0 {
 			memN += int(sl.MemN)
@@ -602,8 +607,8 @@ func combineEdge(m Metric, slots []edgeSlot) (float64, int) {
 	}
 	switch m {
 	case MetricEdgeLoad:
-		if n > 0 {
-			return load / float64(n), n
+		if loadN > 0 {
+			return load / float64(loadN), loadN
 		}
 	case MetricEdgeMemUsed:
 		if memN > 0 {

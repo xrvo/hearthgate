@@ -51,11 +51,20 @@ func esc(s string) string { return template.HTMLEscapeString(s) }
 // attr writes ` name="value"` with value escaped.
 func attr(name, value string) string { return " " + name + `="` + esc(value) + `"` }
 
+// dims is s clamped to maxSide, or def when s is unset.
 func dims(s, def Size) (w, h float64) {
 	if s.Width <= 0 || s.Height <= 0 {
 		s = def
 	}
 	return float64(min(s.Width, maxSide)), float64(min(s.Height, maxSide))
+}
+
+// Line's smallest size: room for the axes' padding and a plot of minPlot.
+const minPlot = 10
+
+func lineDims(s Size) (w, h float64) {
+	w, h = dims(s, Size{600, 200})
+	return max(w, padLeft+padRight+minPlot), max(h, padTop+padAxis+minPlot)
 }
 
 // value returns p's value clamped to ±maxAbs, and false for a gap.
@@ -297,7 +306,7 @@ func yTicks(b *buf, sc scale, unit Unit, left, right float64) {
 func xLabels(b *buf, ax taxis, points []Point, y float64) {
 	layout := ax.axisLayout()
 	for _, i := range tickIndexes(ax.n) {
-		text(b, classAxis, ax.x(i), y, "middle", points[i].T.Format(layout))
+		text(b, classAxis, ax.x(i), y, "middle", points[i].T.UTC().Format(layout))
 	}
 }
 
@@ -383,7 +392,7 @@ func sparkline(s Series, size Size) template.HTML {
 }
 
 func lineChart(s Series, opt LineOptions) template.HTML {
-	w, h := dims(opt.Size, Size{600, 200})
+	w, h := lineDims(opt.Size)
 	title := opt.Title
 	if title == "" {
 		title = s.Label
@@ -408,7 +417,7 @@ func lineChart(s Series, opt LineOptions) template.HTML {
 	if n > 0 {
 		layout := ax.readoutLayout()
 		for i, p := range s.Points {
-			r := p.T.Format(layout) + " · " + formatPoint(p, s.Unit)
+			r := p.T.UTC().Format(layout) + " · " + formatPoint(p, s.Unit)
 			hit(&b, padLeft+float64(i)*ax.slot(), padTop, ax.slot(), axisBot-padTop, ax.x(i), r)
 		}
 	}
@@ -420,7 +429,7 @@ func lineChart(s Series, opt LineOptions) template.HTML {
 	tl := tableLayout(ax.step)
 	rows := make([][]string, 0, n)
 	for _, p := range s.Points {
-		rows = append(rows, []string{p.T.Format(tl), formatPoint(p, s.Unit)})
+		rows = append(rows, []string{p.T.UTC().Format(tl), formatPoint(p, s.Unit)})
 	}
 	table(&b, title, []string{"Time", s.Label}, rows)
 	b.w(`</figure>`)
@@ -466,7 +475,7 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 	}
 	rows := make([][]string, 0, n)
 	for _, s := range slots {
-		rows = append(rows, []string{s.From.Format(layout), s.Status.Word(), s.Label})
+		rows = append(rows, []string{s.From.UTC().Format(layout), s.Status.Word(), s.Label})
 	}
 	table(&b, title, []string{"From", "Status", "Detail"}, rows)
 	b.w(`</figure>`)

@@ -259,6 +259,7 @@ type EdgeSample struct {
 	HasHandshake bool
 	HandshakeAge time.Duration
 
+	HasLoad              bool    // the poll read /proc/loadavg; without it the loads are zero and mean nothing
 	Load1, Load5, Load15 float64 // /proc/loadavg; non-negative
 	MemTotal             uint64  // bytes, /proc/meminfo MemTotal
 	MemAvailable         uint64  // bytes, /proc/meminfo MemAvailable

@@ -157,10 +157,11 @@ func (c *Client) connError(ctx context.Context, err error, l *login) error {
 	if err == context.Canceled || err == context.DeadlineExceeded {
 		return err
 	}
+	var a *authState
 	if l != nil {
-		c.auth = l.auth
+		a = l.auth
 	}
-	if e := c.explainErr(classifyConn(err), ""); e != nil {
+	if e := c.explainErr(classifyConn(err), "", a); e != nil {
 		return e
 	}
 	return fmt.Errorf("ssh %s port %d: %w", c.Target, c.Port, err)
@@ -220,15 +221,16 @@ func (c *Client) sshCommand() string {
 
 // explain turns a recognised problem into a message that says what happened
 // and what to try. It returns "" for problems it has nothing to say about.
-// output is what the remote command printed.
-func (c *Client) explain(p problem, output string) string {
+// output is what the remote command printed; a is what the login offered,
+// or nil.
+func (c *Client) explain(p problem, output string, a *authState) string {
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	settings := fmt.Sprintf("edge.ssh (%s, port %d) in hearthgate.yml", c.Target, c.Port)
 
 	switch p {
 	case problemAuth:
-		c.explainAuth(&b)
+		c.explainAuth(&b, a)
 
 	case problemTimeout, problemNoRoute:
 		line("Could not reach %s on port %d: no answer.", c.host(), c.Port)
@@ -358,10 +360,9 @@ func (c *Client) explain(p problem, output string) string {
 }
 
 // explainAuth describes a sign-in the server refused: what the client had to
-// offer, and the likely ways to fix it given that.
-func (c *Client) explainAuth(b *strings.Builder) {
+// offer (a; nil when unknown), and the likely ways to fix it given that.
+func (c *Client) explainAuth(b *strings.Builder, a *authState) {
 	line := func(format string, args ...any) { fmt.Fprintf(b, format+"\n", args...) }
-	a := c.auth
 	if a == nil {
 		a = &authState{dirMissing: true}
 	}
@@ -434,8 +435,8 @@ func (e *explainedError) Unwrap() error { return e.kind }
 
 // explainErr is explain as an error: nil when there is nothing to say,
 // otherwise the message, wrapping a sentinel for the problems that have one.
-func (c *Client) explainErr(p problem, output string) error {
-	msg := c.explain(p, output)
+func (c *Client) explainErr(p problem, output string, a *authState) error {
+	msg := c.explain(p, output, a)
 	if msg == "" {
 		return nil
 	}

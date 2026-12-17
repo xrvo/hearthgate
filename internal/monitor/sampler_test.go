@@ -116,7 +116,7 @@ func newRig(t *testing.T, root bool) *rig {
 	r.gw = &testGateway{clk: clk}
 	r.edge = &testEdge{clk: clk}
 	r.edge.Lock = r.lock
-	r.edge.Set(monitor.EdgeSample{Installed: true, Load1: 0.5}, nil)
+	r.edge.Set(monitor.EdgeSample{Installed: true, HasLoad: true, Load1: 0.5}, nil)
 	opts := monitor.SamplerOptions{
 		Store: r.store,
 		Config: func() (*config.Settings, error) {

@@ -338,14 +338,8 @@ func (wz *wizard) installOptions(cfg *config.Settings) (dir string, port int) {
 	return dir, port
 }
 
-var wizards sync.Map // *server → *wizard
-
 func (s *server) wizard() *wizard {
-	if v, ok := wizards.Load(s); ok {
-		return v.(*wizard)
-	}
-	v, _ := wizards.LoadOrStore(s, &wizard{s: s, d: newWizDraft(), kickEvery: wizKickEvery})
-	return v.(*wizard)
+	return part(s, &s.parts.wizard, func() *wizard { return &wizard{s: s, d: newWizDraft(), kickEvery: wizKickEvery} })
 }
 
 // ---------------------------------------------------------------------------

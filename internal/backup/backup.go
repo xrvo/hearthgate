@@ -41,6 +41,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -144,6 +145,11 @@ func Seal(c Contents, passphrase string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return seal(plain, passphrase)
+}
+
+// seal encrypts plain, a marshalled payload, with passphrase.
+func seal(plain []byte, passphrase string) ([]byte, error) {
 	var salt [saltLen]byte
 	var nonce [nonceLen]byte
 	if _, err := rand.Read(salt[:]); err != nil {
@@ -273,7 +279,10 @@ func Open(data []byte, passphrase string) (*Contents, error) {
 	var p payload
 	dec := json.NewDecoder(bytes.NewReader(plain))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil || dec.More() || p.Format != formatName {
+	if err := dec.Decode(&p); err != nil || p.Format != formatName {
+		return nil, ErrDamaged
+	}
+	if _, err := dec.Token(); err != io.EOF { // nothing after the payload, not even a stray '}'
 		return nil, ErrDamaged
 	}
 	if p.Files == nil {

@@ -256,11 +256,17 @@ func (v Volumes) preflightHome(keys []string) error {
 // writeHome writes the changed home files through Volumes.WriteHome (atomic,
 // HomeFileMode), home's wg0.conf last, after preflightHome.
 func (p *Project) writeHome(files render.Files, changes Changes) error {
-	v := p.volumes()
 	keys := homeOrder(changes)
-	if err := v.preflightHome(keys); err != nil {
+	if err := p.volumes().preflightHome(keys); err != nil {
 		return err
 	}
+	return p.writeHomeKeys(files, keys)
+}
+
+// writeHomeKeys is writeHome for keys in homeOrder that preflightHome has
+// passed.
+func (p *Project) writeHomeKeys(files render.Files, keys []string) error {
+	v := p.volumes()
 	for _, key := range keys {
 		if beforeWrite != nil {
 			if err := beforeWrite(key); err != nil {
@@ -316,7 +322,8 @@ func (p *Project) applyPlanLocked(plan *Plan, edgeHas map[string][]byte, saveKey
 	if err != nil {
 		return nil, err
 	}
-	if err := p.volumes().preflightHome(homeOrder(changes)); err != nil {
+	homeKeys := homeOrder(changes)
+	if err := p.volumes().preflightHome(homeKeys); err != nil {
 		return nil, err
 	}
 	if saveKeys {
@@ -339,7 +346,7 @@ func (p *Project) applyPlanLocked(plan *Plan, edgeHas map[string][]byte, saveKey
 		return nil, nil
 	}
 	progress.Emit(Event{Kind: EventStep, Step: StepWrite, Title: "Write the home files"})
-	if err := p.writeHome(plan.Files, changes); err != nil {
+	if err := p.writeHomeKeys(plan.Files, homeKeys); err != nil { // preflighted above, before the keys were saved
 		return nil, err
 	}
 	for _, c := range changes {

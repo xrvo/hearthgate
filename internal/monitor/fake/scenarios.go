@@ -85,7 +85,7 @@ func MapScenarios() []MapScenario {
 				{Service: "wireguard", Running: true, Started: started, Image: "lscr.io/linuxserver/wireguard:latest"},
 			},
 			HasHandshake: true, HandshakeAge: 20 * time.Second,
-			Load1: 0.08, Load5: 0.05, Load15: 0.01,
+			HasLoad: true, Load1: 0.08, Load5: 0.05, Load15: 0.01,
 			MemTotal: 1 << 30, MemAvailable: 600 << 20, DiskTotal: 25 << 30, DiskAvailable: 18 << 30,
 		}
 		return w

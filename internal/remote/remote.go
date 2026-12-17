@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,21 +44,16 @@ type Client struct {
 	// and standard error; past it the command is ended and fails with
 	// ErrTooMuchOutput. Zero uses DefaultMaxOutput.
 	MaxOutput int
-
-	auth *authState // what the last login offered, for explainAuth
 }
 
 // ErrTooMuchOutput is returned when a command printed more than
 // Client.MaxOutput bytes.
 var ErrTooMuchOutput = errors.New("the edge sent more output than expected")
 
-// The edge directory's grammar (formats.md, ssh.dir): it reaches the remote
-// shell, so it is checked here too, and quoted all the same.
-var reDir = regexp.MustCompile(`^[a-zA-Z0-9_/.-]{1,128}$`)
-
-func validDir(d string) bool {
-	return reDir.MatchString(d) && !strings.Contains(d, "..") && !strings.HasPrefix(d, "-")
-}
+// validDir is the edge directory's grammar (formats.md, ssh.dir): it
+// reaches the remote shell, so it is checked here too, and quoted all the
+// same.
+func validDir(d string) bool { return config.ValidSSHDir(d) }
 
 // quotedDir is a valid Dir for a shell command line. The grammar admits no
 // quote, $, ` or \, so double quotes keep it one word.
@@ -78,7 +72,7 @@ func QuoteDir(d string) (string, error) {
 // check refuses a client whose target, port or directory would not be safe
 // to use: the user, host and port must pass the settings grammar
 // (formats.md: ssh.user, ssh.host as edge.address, ssh.port) and the
-// directory reDir. The config package validated them; this keeps an
+// directory validDir. The config package validated them; this keeps an
 // unchecked caller from reaching the network or a shell with them.
 func (c *Client) check() error {
 	user, host, ok := strings.Cut(c.Target, "@")
@@ -162,7 +156,6 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 		return nil, err
 	}
 	l := c.readLogin()
-	c.auth = l.auth
 	if l.knownErr != nil {
 		return nil, fmt.Errorf("reading %s: %w", c.KnownHosts, l.knownErr)
 	}
@@ -296,14 +289,14 @@ func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live f
 	if !errors.As(runErr, &exit) {
 		// No exit status: the connection dropped under the command.
 		conns.entry(c.poolKey()).drop(cl)
-		return outBuf.Bytes(), c.explainErr(problemDropped, "")
+		return outBuf.Bytes(), c.explainErr(problemDropped, "", l.auth)
 	}
 	outText := outBuf.String()
 	if outTail != nil {
 		outText = outTail.String()
 	}
 	output := errBuf.String() + outText
-	if err := c.explainErr(classify(output), output); err != nil {
+	if err := c.explainErr(classify(output), output, l.auth); err != nil {
 		return outBuf.Bytes(), err
 	}
 	return outBuf.Bytes(), fmt.Errorf("ssh %s: the command on the edge failed (exit status %d)", c.Target, exit.ExitStatus())

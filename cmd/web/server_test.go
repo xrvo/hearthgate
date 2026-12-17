@@ -563,6 +563,7 @@ func TestLive(t *testing.T) {
 		t.Fatalf("the stream ran for a refused request: %v", got)
 	}
 
+	writeTestFile(t, filepath.Join(h.s.dir, project.ConfigName), "") // SC10: a test view streams once setup is done
 	wantStatus(t, h.get("/live?view=w2-test&host=a.example.com&host=b&evil=1&range=24h&csrf=x", token), http.StatusOK)
 	sess, _, _ := h.s.sessions.get(token, false)
 	if len(got) != 1 {

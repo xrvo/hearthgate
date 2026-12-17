@@ -522,7 +522,7 @@ func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
 	// Once Prepare succeeds, caddy.json is rendered without the hold and both
 	// caddy-hold and wizard-run are gone.
 	failDNS = false
-	resolveCaches.Delete(b.s.ops)
+	b.s.ops.dropResolveCache()
 	if w := b.upload(dnsBackup, backupPass, false); w.Code != http.StatusOK {
 		t.Fatalf("succeeding restore: %d\n%s", w.Code, w.Body)
 	}
@@ -542,7 +542,7 @@ func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
 }
 
 // Restore clears caddy-kick (and renders caddy.json without the old kick
-// @id), kickStates, wizards, cached edge status/logs, and stops/clears any
+// @id), the kick state, the wizard, cached edge status/logs, and stops/clears any
 // active Follow run.
 func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
 	file, _ := makeBackup(t)
@@ -598,11 +598,14 @@ func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
 	if bytes.Contains(caddyData, []byte(render.CaddyKickPrefix)) {
 		t.Errorf("restored caddy.json still carries pre-restore kick @id")
 	}
-	if _, loaded := kickStates.Load(b.s); loaded {
-		t.Error("kickStates entry survived restore")
+	b.s.parts.mu.Lock()
+	kicks, wz := b.s.parts.kicks, b.s.parts.wizard
+	b.s.parts.mu.Unlock()
+	if kicks != nil {
+		t.Error("kick state survived restore")
 	}
-	if _, loaded := wizards.Load(b.s); loaded {
-		t.Error("wizards entry survived restore")
+	if wz != nil {
+		t.Error("wizard survived restore")
 	}
 	es := b.s.edge()
 	es.mu.Lock()
