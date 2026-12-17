@@ -286,7 +286,7 @@ func TLSFailure(cfg *config.Settings, hostname, addr string, err error) Finding 
 			f.Message = fmt.Sprintf(PracticeCertText, hostname)
 			f.Hints = []string{
 				"Caddy asks Let's Encrypt for the real one once it has loaded the new settings; it usually comes within a minute",
-				"if it doesn't come, the gateway's log says why (rate limits, DNS, the path through the edge): docker compose logs caddy",
+				"if it doesn't come, the gateway's log says why (rate limits, DNS, the path through the edge): `docker compose logs caddy`",
 			}
 		case errors.As(err, &wrongHost):
 			f.Message = fmt.Sprintf("%s: the certificate is for a different name", hostname)
@@ -409,7 +409,7 @@ func AppFailure(cfg *config.Settings, hostname, addr string, status int, err err
 		f.Message = fmt.Sprintf("%s: the gateway completed TLS through %s, but no HTTP answer came back: %s", hostname, addr, formatTLSError(hostname, err))
 	}
 	f.Hints = []string{
-		fmt.Sprintf("check that %s is running and listening: docker compose ps", app),
+		fmt.Sprintf("check that %s is running and listening: `docker compose ps`", app),
 		caddyLogs,
 	}
 	return f

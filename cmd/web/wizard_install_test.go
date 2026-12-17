@@ -316,7 +316,7 @@ func TestWizardManualPath(t *testing.T) {
 	wantRedirect(t, w.get("/setup/install?how=manual", w.token), "/setup/install/download")
 	download := w.page("/install/download")
 	for _, want := range []string{`href="/edge/bundle"`, "wireguard/wg0.conf", "Hearthgate never connects to it", `href="/setup/install/run"`,
-		`href="/setup/install/connect"`, `aria-label="Install the edge, part 1 of 3"`, "<span>Download</span>"} {
+		`href="/setup/install/connect"`, `aria-label="Install the edge, part 1 of 3"`, `<span>Download<span class="sr"> (current)</span></span>`} {
 		if !strings.Contains(download, want) {
 			t.Errorf("Download: no %q:\n%s", want, download)
 		}
@@ -695,7 +695,7 @@ func TestWizardButtonsFollowTheOperation(t *testing.T) {
 	wantRedirect(t, r, "/setup/install/connect?user=ubuntu")
 	<-started
 	p := w.page("/install/connect?user=ubuntu")
-	for _, want := range []string{`<span id="setup-verify" data-live><button class="btn" type="submit" disabled>Verify SSH</button></span>`, "Verifying SSH as"} {
+	for _, want := range []string{`<span id="setup-verify" aria-live="polite" data-live><button class="btn" type="submit" disabled>Verify SSH</button></span>`, "Verifying SSH as"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("while the test runs, no %q:\n%s", want, p)
 		}

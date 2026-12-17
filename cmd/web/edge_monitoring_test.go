@@ -480,7 +480,7 @@ func TestEdgeSSHResultFollowsTheTest(t *testing.T) {
 	e, _ := newMonHarness(t, false)
 	wantRedirect(t, e.post("/edge/ssh/setup", nil), "/edge?setup=1")
 	body := e.page("?setup=1&user=ubuntu")
-	for _, want := range []string{`<div id="edge-ssh" class="edge-sshres" data-live>`, `data-live-query="setup=1&amp;user=ubuntu"`, `disabled>Turn on SSH access`} {
+	for _, want := range []string{`<div id="edge-ssh" class="edge-sshres" aria-live="polite" data-live>`, `data-live-query="setup=1&amp;user=ubuntu"`, `disabled>Turn on SSH access`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %s:\n%s", want, body)
 		}

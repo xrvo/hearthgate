@@ -65,12 +65,12 @@ Data: panelView. */}}
 {{- end}}
 </div>
 {{- with .Result.Replace}}
-<form class="op-replace" method="post" action="{{.}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit">Replace them and install</button></form>
+<form class="op-replace" method="post" action="{{.}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit" data-busy>Replace them and install</button></form>
 {{template "more" "Hearthgate writes its own files over any of the same name and leaves the others as they are."}}
 {{- end}}
 <div class="pfoot">
 {{- if $.RetryHash}}
-<form method="post" action="/apply"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$.RetryHash}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btn" type="submit">Try again</button></form>
+<form method="post" action="/apply"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{$.RetryHash}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btn" type="submit" data-busy>Try again</button></form>
 {{- end}}
 <form method="post" action="/ops/close"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btnq" type="submit">Dismiss</button></form>
 <a class="tlink" href="/ops?id={{.ID}}">Show the whole output</a>
@@ -132,7 +132,7 @@ Data: panelView. */}}
 {{- if .Busy}}
 <p class="small muted">An operation is running. Apply once it has finished.</p>
 {{- else}}
-<form method="post" action="/apply"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{.Hash}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btn" type="submit">Apply {{.ApplyLabel}}</button></form>
+<form method="post" action="/apply"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="hash" value="{{.Hash}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btn" type="submit" data-busy>Apply {{.ApplyLabel}}</button></form>
 {{- end}}
 {{- with (configUndo .Edits $.CSRF $.Back)}}
 <form method="post" action="/config/discard"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="config-hash" value="{{.Hash}}"><input type="hidden" name="back" value="{{.Back}}"><button class="tlink" type="submit">Undo all</button></form>
@@ -222,7 +222,7 @@ failure stays until dismissed. Data: toastView. */}}
 Data: opsView with Lines. Lines from the edge are hostile text: escaped here,
 never parsed. */}}
 {{define "ops-log"}}{{if .Show}}
-<section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}" aria-live="polite" aria-labelledby="op-title">
+<section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}" aria-labelledby="op-title">
 <div class="op-head">
 <span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else}}Stopped{{end}}</span>
 <div class="op-what"><h2 id="op-title">{{.Title}}</h2>
@@ -238,7 +238,7 @@ never parsed. */}}
 {{- end}}
 {{- if not .Running}}{{template "ops-result" .Result}}
 {{- with .Result.Replace}}
-<form class="op-replace" method="post" action="{{.}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit">Replace them and install</button></form>
+<form class="op-replace" method="post" action="{{.}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="confirm" value="replace"><button class="btn" type="submit" data-busy>Replace them and install</button></form>
 {{template "more" "Hearthgate writes its own files over any of the same name and leaves the others as they are."}}
 {{- end}}{{end}}
 </section>

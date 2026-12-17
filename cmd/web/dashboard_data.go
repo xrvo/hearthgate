@@ -124,15 +124,41 @@ func (w window) grid(from time.Time, m monitor.Metric, host string) []monitor.Po
 }
 
 // mean combines several hostnames' series step by step: the mean of those
-// with data; no data when none has any.
+// with data, each weighted by its sample count (so N is the samples behind
+// the step); no data when none has any.
 func mean(per [][]monitor.Point) []monitor.Point {
-	return combine(per, func(vs []float64) float64 {
-		var sum float64
-		for _, v := range vs {
-			sum += v
+	if len(per) == 0 {
+		return nil
+	}
+	out := make([]monitor.Point, len(per[0]))
+	for i := range out {
+		out[i].T = per[0][i].T
+		var col []monitor.Point
+		for _, p := range per {
+			if i < len(p) {
+				col = append(col, p[i])
+			}
 		}
-		return sum / float64(len(vs))
-	})
+		out[i].V, out[i].N = weighted(col)
+	}
+	return out
+}
+
+// weighted is the mean of the points that have data, each weighted by its
+// sample count N, and the samples behind it; 0, 0 when none has data.
+func weighted(p []monitor.Point) (float64, int) {
+	var sum float64
+	var n int
+	for _, x := range p {
+		if x.N > 0 {
+			sum += x.V * float64(x.N)
+			n += x.N
+		}
+	}
+	if n == 0 {
+		return 0, 0
+	}
+	return sum / float64(n), n
 }
 
 // medianOf combines like mean, with the median.
@@ -182,17 +208,11 @@ func values(p []monitor.Point) []float64 {
 	return out
 }
 
-// average is the mean of the points that have data.
+// average is the mean of the points that have data, weighted by their
+// sample counts.
 func average(p []monitor.Point) (float64, bool) {
-	vs := values(p)
-	if len(vs) == 0 {
-		return 0, false
-	}
-	var sum float64
-	for _, v := range vs {
-		sum += v
-	}
-	return sum / float64(len(vs)), true
+	v, n := weighted(p)
+	return v, n > 0
 }
 
 // chartSeries turns store points into a chart series; a step with no data is
@@ -226,21 +246,13 @@ func strip(title string, rg rangeSpec, avail []monitor.Point, size chart.Size) t
 	var slots []chart.Slot
 	for i := 0; i < len(avail); i += rg.K {
 		end := min(i+rg.K, len(avail))
-		var sum float64
-		var n int
-		for _, p := range avail[i:end] {
-			if p.N > 0 {
-				sum += p.V
-				n++
-			}
-		}
+		v, n := weighted(avail[i:end])
 		at := avail[i].T
 		when := at.Format("2 Jan 15:04")
 		if n == 0 {
 			slots = append(slots, chart.Slot{From: at, Status: chart.StatusNone, Label: when + ": no data"})
 			continue
 		}
-		v := sum / float64(n)
 		slots = append(slots, chart.Slot{From: at, Status: availStatus(v), Label: when + ": " + chart.Format(v, chart.UnitRatio) + " reachable"})
 	}
 	return chart.UptimeStrip(title, slots, size)

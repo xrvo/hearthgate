@@ -251,7 +251,7 @@ func ProbeHome(ctx context.Context, c CheckRemote, cfg *config.Settings, onFindi
 		default:
 			f.Message = fmt.Sprintf("home port %d is OPEN to the edge; the home firewall is not in effect", p)
 			f.Hints = []string{
-				"recreate the gateway so its firewall loads again: " + composeUp + " --force-recreate",
+				"recreate the gateway so its firewall loads again: `docker compose up -d --force-recreate`",
 				"if the port is still open after that, treat it as a security bug and report it privately (see SECURITY.md)",
 			}
 		}

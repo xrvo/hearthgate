@@ -542,3 +542,19 @@ func TestDashboardEdgeUpdatingWindow(t *testing.T) {
 		}
 	})
 }
+
+// TestAvailabilityWeightedBySamples: availability averages count probes, not
+// steps: a step of three probes weighs three times one of a single probe.
+func TestAvailabilityWeightedBySamples(t *testing.T) {
+	t0 := time.Unix(0, 0)
+	if v, ok := average([]monitor.Point{{T: t0, V: 1, N: 3}, {T: t0, V: 0, N: 1}, {T: t0}}); !ok || v != 0.75 {
+		t.Errorf("average = %v, %v; want 0.75", v, ok)
+	}
+	if _, ok := average([]monitor.Point{{T: t0}}); ok {
+		t.Error("average of no data has a value")
+	}
+	m := mean([][]monitor.Point{{{T: t0, V: 1, N: 3}, {T: t0}}, {{T: t0, V: 0, N: 1}, {T: t0}}})
+	if len(m) != 2 || m[0].V != 0.75 || m[0].N != 4 || m[1].N != 0 {
+		t.Errorf("mean = %+v", m)
+	}
+}

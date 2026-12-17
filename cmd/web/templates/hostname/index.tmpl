@@ -4,7 +4,7 @@ never replaces a form being used. "Stop publishing it" posts to
 POST /hostnames/remove with the config hash;
 the probe method posts to /hostname/method, "Try again now" to
 /hostname/cert/retry. */}}
-{{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
+{{define "head"}}{{if not (and .Ops .Ops.Refresh)}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}{{end}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash hostpage">
 <div><a class="btnq" href="/"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg>Dashboard</a></div>
@@ -94,7 +94,7 @@ the probe method posts to /hostname/method, "Try again now" to
 </div>
 <div class="tiles">
 {{- range .Tiles}}
-<div class="tile"><span class="lbl">{{.Label}}</span><span class="tv{{if .Warn}} t-warn{{end}}">{{.Value}}</span><span class="small ink2">{{.Sub}}</span></div>
+<div class="tile"><span class="lbl">{{.Label}}</span><span class="tv{{if .Warn}} t-warn{{end}}">{{.Value}}</span><span class="small ink2">{{template "hint-text" .Sub}}</span></div>
 {{- end}}
 </div>
 </div>

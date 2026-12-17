@@ -72,7 +72,7 @@ function waits(b, isBusy) {
 }
 
 function syncBusy() {
-  document.querySelectorAll("button[data-busy]").forEach((b) => waits(b, busy()));
+  document.querySelectorAll("button[data-busy], button[data-needs]").forEach((b) => waits(b, busy()));
 }
 
 function scrollEnd(root) {
@@ -208,17 +208,29 @@ function followed(el, raw) {
   return n === 22 ? "" : format.replace("#", String(n));
 }
 
+function follow(el, input) {
+  if (el instanceof HTMLInputElement) el.value = input.value.trim(); else el.textContent = followed(el, input.value);
+}
+
 document.addEventListener("input", (e) => {
   const input = e.target;
   if (!(input instanceof HTMLInputElement) || !input.id) return;
-  document.querySelectorAll("[data-follow]").forEach((el) => {
-    if (el.getAttribute("data-follow") !== input.id) return;
-    if (el instanceof HTMLInputElement) el.value = input.value.trim();
-    else el.textContent = followed(el, input.value);
-  });
+  document.querySelectorAll("[data-follow]").forEach((el) => el.getAttribute("data-follow") === input.id && follow(el, input));
   const isBusy = busy();
   document.querySelectorAll("button[data-needs]").forEach((b) => b.getAttribute("data-needs") === input.id && waits(b, isBusy));
 });
+
+// The browser can restore typed values on reload and back/forward: follow them.
+function syncFields() {
+  document.querySelectorAll("[data-follow]").forEach((el) => {
+    const input = document.getElementById(el.getAttribute("data-follow"));
+    if (input instanceof HTMLInputElement) follow(el, input);
+  });
+  syncBusy();
+  document.querySelectorAll("[data-ca-form]").forEach(caSync);
+}
+syncFields();
+addEventListener("pageshow", (e) => { if (e.persisted) syncFields(); });
 
 // ---- Theme & panel clicks -----------------------------------------------
 const THEME_KEY = "hg-theme", root = document.documentElement;
@@ -280,7 +292,6 @@ function caSync(form) {
   if (box) box.hidden = !le;
   btn.disabled = same && !mailChanged;
 }
-document.querySelectorAll("[data-ca-form]").forEach(caSync);
 for (const ev of ["change", "input"]) document.addEventListener(ev, (e) => {
   const form = e.target instanceof Element && e.target.closest("[data-ca-form]");
   if (form) caSync(form);

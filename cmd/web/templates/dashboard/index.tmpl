@@ -6,7 +6,7 @@ plain links, so it works
 without JS and the view's parameters follow it. Charts come from
 internal/web/chart and are escaped there. Without JS the page reloads itself
 every minute. */}}
-{{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
+{{define "head"}}{{if not (and .Ops .Ops.Refresh)}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}{{end}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
 {{template "update-notice" $.Update}}
@@ -62,22 +62,22 @@ every minute. */}}
 {{- if .NoHosts}}
 <p class="cardp muted">No hostnames published yet. Publish one under Hostnames and it appears here.</p>
 {{- else}}
-<div class="hscroll"><div class="hmin">
-<div class="hgrid hhead"><span>Hostname</span><span>Availability · {{.Range.Short}}</span><span>Round trip</span><span>Certificate</span></div>
+<div class="hscroll"><div class="hmin" role="table" aria-labelledby="hn-t">
+<div class="hgrid hhead" role="row"><span role="columnheader">Hostname</span><span role="columnheader">Availability · {{.Range.Short}}</span><span role="columnheader">Round trip</span><span role="columnheader">Certificate</span></div>
 {{- range .Hosts}}
-<div class="hgrid hrow">
-<span class="hname">
+<div class="hgrid hrow" role="row">
+<span class="hname" role="rowheader">
 <a class="mono" href="{{.Href}}">{{.Name}}</a>
 <span class="small muted mono">→ {{.Target}}</span>
 <span class="small status {{.State.Class}}">{{template "map-icon" .State}}{{.Short}}</span>
 </span>
 {{- if .HasData}}
-<div class="mini">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></div>
-<div class="mini">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></div>
+<div class="mini" role="cell">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></div>
+<div class="mini" role="cell">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></div>
 {{- else}}
-<span class="small muted nodata">No history yet. It fills in with the next probes.</span>
+<span class="small muted nodata" role="cell">No history yet. It fills in with the next probes.</span>
 {{- end}}
-<span class="small {{if .CertWarn}}t-warn{{else}}ink2{{end}}">{{.CertTxt}}</span>
+<span class="small {{if .CertWarn}}t-warn{{else}}ink2{{end}}" role="cell">{{.CertTxt}}</span>
 </div>
 {{- end}}
 </div></div>

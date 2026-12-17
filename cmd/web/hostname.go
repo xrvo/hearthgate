@@ -390,9 +390,9 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 		cert.Sub = caLabel(cfg.TLS.CA) + " · Caddy renews it with a third of its lifetime left"
 		switch {
 		case days < 0:
-			cert.Value, cert.Sub = "expired", "and not renewed: docker compose logs caddy"
+			cert.Value, cert.Sub = "expired", "and not renewed: `docker compose logs caddy`"
 		case cert.Warn:
-			cert.Sub = "left, and not renewed: docker compose logs caddy"
+			cert.Sub = "left, and not renewed: `docker compose logs caddy`"
 		}
 	}
 	d.Tiles = []hostTile{rt, cert}

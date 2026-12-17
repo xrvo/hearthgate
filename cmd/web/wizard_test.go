@@ -472,7 +472,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 		}
 	}
 	// 4-step stepper, no Review step.
-	if n := strings.Count(certs, `aria-label="Step `); n != 4 {
+	if n := strings.Count(certs, `<span class="sr">Step `); n != 4 {
 		t.Errorf("stepper has %d steps, want 4", n)
 	}
 	if strings.Contains(certs, ">Review<") {

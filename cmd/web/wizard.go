@@ -423,11 +423,12 @@ var wizMessages = map[string]wizNote{
 	"key":        {"bad", "Hearthgate couldn’t make its SSH key."},
 }
 
-// wizStepView is one dot of the step list.
+// wizStepView is one dot of the step list. State ("done", "current" or
+// empty) is read out to screen readers after the label.
 type wizStepView struct {
-	Label, Class, Aria, Href string
-	Num                      int
-	Done                     bool
+	Label, Class, State, Href string
+	Num                       int
+	Done                      bool
 }
 
 // wizPage is what templates/wizard/index.tmpl renders, for every step and for
@@ -462,17 +463,15 @@ func wizStepViews(cur int, links bool) []wizStepView {
 	out := make([]wizStepView, len(wizSteps))
 	for i, st := range wizSteps {
 		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur}
-		state := ""
 		switch {
 		case i < cur:
-			v.Class, state = "done", ", done"
+			v.Class, v.State = "done", "done"
 			if links {
 				v.Href = stepPath(i)
 			}
 		case i == cur:
-			v.Class, state = "cur", ", current"
+			v.Class, v.State = "cur", "current"
 		}
-		v.Aria = fmt.Sprintf("Step %d: %s%s", i+1, st.Label, state)
 		out[i] = v
 	}
 	return out
