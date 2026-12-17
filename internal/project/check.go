@@ -1,13 +1,13 @@
 package project
 
 // The check*.go files hold the checks the web UI runs and the edge
-// preflight (ticket R2), as functions that return Findings:
+// preflight, as functions that return Findings:
 //
 //   - check_dns.go: does each hostname resolve to the edge (CheckDNS, and
 //     CheckHostnameDNS for one hostname);
 //   - check_tls.go: does each hostname answer through the edge with a valid
 //     certificate (CheckEndpoints, CheckTLS, and the classification
-//     TLSFailure and CertificateFinding that M5's probe reuses, and
+//     TLSFailure and CertificateFinding that the public probe reuses, and
 //     AppFailure, which only the probe makes);
 //   - check_edge.go: the checks run over ssh (PreflightEdge, ProbeHome) and
 //     the tunnel's handshake age and hints.

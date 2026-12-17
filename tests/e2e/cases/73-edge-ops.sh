@@ -277,7 +277,7 @@ else
 
 	acts=$(ui_text /activity)
 	loc=$(ui_post_loc /settings/monitoring/reset /settings/monitoring/reset | cut -d' ' -f2)
-	# TR8: Activity keeps changing on its own (new monitoring events, relative
+	# Activity keeps changing on its own (new monitoring events, relative
 	# times), so check the history wasn't emptied rather than the text unchanged.
 	if [[ "$loc" == */settings/monitoring/reset ]] && ! grep -q 'No events yet' <<<"$(ui_text /activity)"; then pass "Reset history without its confirmation only asks for it"; else fail "Reset history without its confirmation only asks for it ($loc)"; fi
 	if ! grep -q 'No events yet' <<<"$acts"; then pass "before the reset Activity lists events (this case's operations)"; else fail "before the reset Activity lists events"; fi

@@ -10,7 +10,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
 )
 
-// Ticket V2: the map partial renders every prototype scenario: each hop's
+// The map partial renders every prototype scenario: each hop's
 // state, the first broken hop named with its hint, stale numbers greyed.
 
 func renderMap(t *testing.T, m monitor.MapState) string {
@@ -31,7 +31,7 @@ func TestMapPartialScenarios(t *testing.T) {
 	now := time.Date(2026, 11, 25, 14, 30, 20, 0, time.UTC)
 	want := map[string][]string{
 		"healthy": {
-			`class="link s-ok status-good"`, "41 ms round trip", `<span class="val">up <span class="age"`, // CM2: the tunnel link reads the 45899 probe, not a handshake
+			`class="link s-ok status-good"`, "41 ms round trip", `<span class="val">up <span class="age"`, // the tunnel link reads the 45899 probe, not a handshake
 			`data-stale-after="30"`,
 			"Running · up 6 d 4 h", `href="/hostnames/docs.example.com"`, "gateway:45876",
 		},
@@ -93,7 +93,7 @@ func TestMapPartialGreysStaleNumbers(t *testing.T) {
 		`<span class="val stale">38 ms round trip <span class="age stale"`,
 		`class="link s-unknown status-none"`,
 		"No recent samples",
-		"The tunnel was last probed", // CM2; CX6: a sentence of its own
+		"The tunnel was last probed", // a sentence of its own
 	} {
 		if !strings.Contains(html, w) {
 			t.Errorf("no %q in\n%s", w, html)

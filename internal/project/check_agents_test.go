@@ -1,6 +1,6 @@
 package project
 
-// CM3: the edge-side agent check.
+// The edge-side agent check.
 
 import (
 	"context"
@@ -120,7 +120,7 @@ func TestPreflightRunsAgentCheck(t *testing.T) {
 		!strings.Contains(got, "ok agent beszel") || !strings.Contains(got, "--dport 9100 -j ACCEPT") {
 		t.Errorf("ran %q:\n%s", r.called, got)
 	}
-	// SR6: a stopped/firewalled agent emits StatusWarn, not StatusFail, so it
+	// A stopped/firewalled agent emits StatusWarn, not StatusFail, so it
 	// does not block turning on SSH access.
 	for _, f := range findings {
 		if f.Status == StatusFail {
@@ -235,7 +235,7 @@ func TestAgentCheckBatches(t *testing.T) {
 	}
 }
 
-// SR6: ResultFor checks target match (including host:<port> -> EdgeHostIP:<port>)
+// ResultFor checks target match (including host:<port> -> EdgeHostIP:<port>)
 // and rejects stale checks older than AgentCheckMaxAge.
 func TestAgentCheckResultForTargetAndAge(t *testing.T) {
 	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -260,7 +260,7 @@ func TestAgentCheckResultForTargetAndAge(t *testing.T) {
 	}
 }
 
-// SR1: CheckAgentsOnEdge caps output at AgentCheckMaxOutput even when the
+// CheckAgentsOnEdge caps output at AgentCheckMaxOutput even when the
 // caller (such as PreflightAgents) passed a *remote.Client with MaxOutput 0,
 // without mutating the caller's Client.
 func TestCheckAgentsOnEdgeCapsMaxOutput(t *testing.T) {

@@ -1,4 +1,4 @@
-// Ticket UX3: the wizard first. Until setup is done (hearthgate.yml exists
+// The wizard first. Until setup is done (hearthgate.yml exists
 // and no run of the wizard is still open, wizard.go), the claim and sign-in
 // land in the wizard, every signed-in page but a few redirects to it
 // (ServeHTTP), and monitoring watches nothing: the sampler's sources see no
@@ -96,11 +96,11 @@ func (s *server) startWatching() {
 type quietStore struct {
 	*monitor.HistoryStore
 	done func() bool
-	// on, when set, sees each event kept (UX14: the tunnel back up kicks
+	// on, when set, sees each event kept (the tunnel back up kicks
 	// Caddy's certificates). It must not block.
 	on func(monitor.Event)
 	// sampled, when set, is told of each probe or gateway sample before
-	// setup is done (UX14: the wizard's certificate hold ends once the path
+	// setup is done (the wizard's certificate hold ends once the path
 	// is up, whether or not its page is open). It must not block.
 	sampled func()
 }

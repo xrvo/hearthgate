@@ -151,7 +151,7 @@ func EdgeUnresolved(edgeAddress string) Finding {
 }
 
 // CheckHostnameDNS checks one hostname against edgeAddress (edge.address),
-// without a whole configuration: P2's live DNS check and M5's probe call it.
+// without a whole configuration: the wizard's live DNS check and the public probe call it.
 // ca is tls.ca (config.CALetsEncrypt when unsure). The hostname is looked up
 // even when the edge's address does not resolve, so the answer's Addrs are
 // set; the Finding is then EdgeUnresolved.

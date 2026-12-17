@@ -16,7 +16,7 @@
 #   by the peer only, so on Linux a mgmt or dmz container must not reach
 #   it at its lan address either: Docker keeps its networks apart. Docker
 #   Desktop routes between them (see README), so that check is skipped there.
-#   Hearthgate's default route is on lan (DK3/DK4: Docker picks it by
+#   Hearthgate's default route is on lan (Docker picks it by
 #   network name), and its start-up log has no route warning.
 # - The Edge page's checks run ProbeHome against the real edge: 443 and 80
 #   answer, 22, 53, 2019, 45899 and the agent's port stay closed.
@@ -43,7 +43,7 @@ else
 	tcp_open() { docker exec "$1" nc -z -w 2 "$2" "$3" >/dev/null 2>&1; }
 	# drops <container>: packets its INPUT and FORWARD DROP policies have dropped.
 	drops() { docker exec "$1" sh -c 'iptables -nvxL INPUT; iptables -nvxL FORWARD' 2>/dev/null | awk '/^Chain .*policy DROP/ {s += $5} END {print s + 0}'; }
-	# DK8: with br_netfilter loaded (an older Docker engine, Kubernetes, or a
+	# With br_netfilter loaded (an older Docker engine, Kubernetes, or a
 	# sandbox run with one, loads it for the whole kernel), packets between
 	# containers on one Docker bridge also pass this host's own firewall, which
 	# drops a probe for another network's container before the WireGuard
@@ -65,7 +65,7 @@ else
 		after=$(drops "$3")
 		if [ "${after:-0}" -gt "${before:-0}" ]; then pass "$1"
 		elif [ "$BRIDGE_NF" = 1 ]; then
-			# TR1: E2E_STRICT=1 (CI) makes this a failure, so CI can't pass without the counter checks.
+			# E2E_STRICT=1 (CI) makes this a failure, so CI can't pass without the counter checks.
 			if [ "${E2E_STRICT:-}" = 1 ]; then fail "$1: closed, but this host's firewall sees bridged traffic first (br_netfilter), so $4's DROP counters can't show it stopped it (E2E_STRICT)"
 			else skip "$1: closed, but this host's firewall sees bridged traffic first (br_netfilter), so $4's DROP counters can't show it stopped it"; fi
 		else fail "$1: refused, but $4's DROP policies did not count it, so the probe never reached that firewall"; fi
@@ -89,8 +89,8 @@ else
 	VPS_IP=$(ip_on "$VPS" hearthgate-mgmt)
 	AGENT_IP=""
 	[ "$(docker inspect -f '{{.State.Running}}' e2e-agent 2>/dev/null)" = true ] && AGENT_IP=$(ip_on e2e-agent hearthgate-edge)
-	HOME_RULES="home-noflush.rules (internal/render/s3_home.go)"
-	EDGE_RULES="edge-noflush.rules (internal/render/s3_edge.go)"
+	HOME_RULES="home-noflush.rules (internal/render/home.go)"
+	EDGE_RULES="edge-noflush.rules (internal/render/edge.go)"
 
 	if probe e2e-probe-dmz hearthgate-dmz "10.210.2.0/24 via $HOME_WG_DMZ" "10.210.0.0/30 via $HOME_WG_DMZ" "10.211.0.0/24 via $HOME_WG_DMZ" &&
 		probe e2e-probe-mgmt hearthgate-mgmt "10.210.0.0/30 via $GATEWAY" "10.211.0.0/24 via $GATEWAY" "10.210.1.0/24 via $GATEWAY" &&
@@ -159,9 +159,9 @@ else
 	if ce2_fetch_ok app.e2e.test 30; then pass "after the probes app.e2e.test still answers"; else fail "after the probes app.e2e.test still answers"; fi
 
 	echo "-- the UI from mgmt and dmz"
-	# DK4: no gw_priority in docker-compose.yml; Docker picks by network name.
+	# No gw_priority in docker-compose.yml; Docker picks by network name.
 	# Read inside Hearthgate's namespace: the default route's interface holds
-	# its lan address, and the start-up log has no DK3 route warning.
+	# its lan address, and the start-up log has no default-route warning.
 	rt=$(docker run --rm --network "container:$hg" "$ALPINE" sh -c 'd=$(ip -4 route show default | sed -n "s/.* dev \([^ ]*\).*/\1/p;q"); ip -o -4 addr show dev "$d"' 2>&1 || true)
 	if grep -qE " inet $HG_LAN/" <<<"$rt"; then
 		pass "Hearthgate's default route is on hearthgate-lan ($HG_LAN)"

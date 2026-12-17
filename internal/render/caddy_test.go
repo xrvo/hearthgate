@@ -1,4 +1,4 @@
-// CB4: caddy.json tests. testdata/caddy.json is the golden file; check it
+// caddy.json tests. testdata/caddy.json is the golden file; check it
 // with Caddy itself (see the comment on TestCaddyGolden).
 
 package render
@@ -85,7 +85,7 @@ func TestCaddyGolden(t *testing.T) {
 }
 
 // Each of today's Caddyfile features has its JSON form; the access log,
-// disable_redirects and disable_http_challenge are gone (CB1, CS5).
+// disable_redirects and disable_http_challenge are gone.
 func TestCaddyFeatures(t *testing.T) {
 	got, v := caddyRender(t, caddySettings(t, caddySample))
 	wantAll(t, "caddy.json", got,
@@ -277,7 +277,7 @@ func TestCaddyFirstStart(t *testing.T) {
 	}
 }
 
-// UX14: the hold, the kick and the TLS log.
+// The hold, the kick and the TLS log.
 func TestCaddyHoldKickAndTLSLog(t *testing.T) {
 	s := caddySettings(t, caddySample)
 	render := func(in Input) (string, map[string]any) {
@@ -332,8 +332,7 @@ func TestCaddyHoldKickAndTLSLog(t *testing.T) {
 		}
 	}
 	// The logging block: none without the caddy-logs volume (Caddy would
-	// refuse the whole config without /logs), else the constant of
-	// spikes/ux14/FINDINGS.md § 3.
+	// refuse the whole config without /logs), else the constant.
 	if _, has := v["logging"]; has || strings.Contains(plain, "logging") {
 		t.Error("a logging block without CaddyTLSLog")
 	}

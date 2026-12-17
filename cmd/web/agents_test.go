@@ -1,4 +1,4 @@
-// CM1: the Agents page (name, target, port), moved from hostnames_test.go.
+// The Agents page (name, target, port), moved from hostnames_test.go.
 
 package main
 
@@ -140,7 +140,7 @@ func TestAgentFormsRefuseHostileValues(t *testing.T) {
 	}
 }
 
-// CM3: an edge check answering from a fixed script, counting its runs.
+// An edge check answering from a fixed script, counting its runs.
 type agentCheckRemote struct {
 	mu   sync.Mutex
 	out  string
@@ -179,7 +179,7 @@ func waitChecked(t *testing.T, c *configHarness, f *agentCheckRemote, n int) {
 	t.Fatalf("the edge check ran %d times, want %d", f.count(), n)
 }
 
-// CM3: an agent shown down says why, from the edge, at most once a minute;
+// An agent shown down says why, from the edge, at most once a minute;
 // a host agent that timed out shows its INPUT rule; without SSH nothing runs.
 func TestAgentsDownSaysWhy(t *testing.T) {
 	doc := strings.Replace(configTestDoc, "address: 198.51.100.7   # the VPS", "address: 198.51.100.7   # the VPS\n  ssh:\n    user: me", 1) +
@@ -236,7 +236,7 @@ func TestAgentsDownSaysWhy(t *testing.T) {
 	}
 }
 
-// SC4: /agents gates status on monitor.Stale (so a stalled sampler never looks
+// /agents gates status on monitor.Stale (so a stalled sampler never looks
 // green) and registers a live view whose agents-list region updates on
 // monitor.ChangeGateway.
 func TestAgentsStalenessAndLiveView(t *testing.T) {

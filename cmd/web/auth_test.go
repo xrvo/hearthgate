@@ -16,7 +16,7 @@ import (
 
 func TestPBKDF2(t *testing.T) {
 	if pbkdf2Iterations != 600_000 {
-		t.Fatalf("pbkdf2Iterations = %d, want 600000 (plan A decision 13)", pbkdf2Iterations)
+		t.Fatalf("pbkdf2Iterations = %d, want 600000", pbkdf2Iterations)
 	}
 	old := pbkdf2Iterations
 	pbkdf2Iterations = 1000
@@ -84,7 +84,7 @@ func TestPasswordRules(t *testing.T) {
 // trigger backoff.
 func TestClaim(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	wantRedirect(t, h.get("/login", ""), "/claim")
 	wantStatus(t, h.get("/claim", ""), http.StatusOK)
 
@@ -138,7 +138,7 @@ func TestClaim(t *testing.T) {
 
 func TestClaimBackoff(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	wrong := url.Values{"code": {"AAAA-AAAA-AAAA-AAAA"}, "password": {testPassword}, "confirm": {testPassword}}
 	for i := 0; i < freeFailures+1; i++ {
 		wantStatus(t, h.request("POST", "/claim", "", wrong), http.StatusForbidden)
@@ -187,7 +187,7 @@ func TestBackoffSchedule(t *testing.T) {
 
 func TestSignIn(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	claimed := h.claim()
 	wantStatus(t, h.get("/login", ""), http.StatusOK)
 	wantRedirect(t, h.get("/login", claimed), "/")
@@ -219,7 +219,7 @@ func TestSignIn(t *testing.T) {
 
 func TestSignInBackoff(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	h.claim()
 	wrong := url.Values{"password": {"wrong password!"}}
 	for i := 0; i < freeFailures+1; i++ {
@@ -243,14 +243,14 @@ func TestSignInBackoff(t *testing.T) {
 // Plan A § Verification: CSRF and Origin rejections.
 func TestCSRFAndOrigin(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	token := h.claim()
 	other := h.signIn(testPassword)
 	csrf, otherCSRF := h.csrf(token), h.csrf(other)
 	if csrf == otherCSRF {
 		t.Fatal("two sessions share a CSRF token")
 	}
-	// TR8: change the first character, whatever it is ("x"+csrf[1:] was the
+	// Change the first character, whatever it is ("x"+csrf[1:] was the
 	// real token whenever it started with x, 1 run in 64).
 	wrong := "x" + csrf[1:]
 	if csrf[0] == 'x' {
@@ -297,7 +297,7 @@ func TestCSRFAndOrigin(t *testing.T) {
 
 func TestChangePassword(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	a := h.claim()
 	b := h.signIn(testPassword)
 	csrf := h.csrf(a)
@@ -337,7 +337,7 @@ func TestChangePassword(t *testing.T) {
 // opens the claim. Every session ends with it.
 func TestResetPasswordEndsSessions(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	a := h.claim()
 	b := h.signIn(testPassword)
 	other := &SetupCode{state: h.s.state, log: io.Discard} // reset-password's process
@@ -359,7 +359,7 @@ func TestResetPasswordEndsSessions(t *testing.T) {
 // Plan A § Verification: session timeouts, 1 h idle and 12 h absolute.
 func TestSessionTimeouts(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	h.s.views.Register(testView())
 	saved := serveLive
 	t.Cleanup(func() { serveLive = saved })
@@ -409,7 +409,7 @@ func TestSessionTimeouts(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// L8: per-client backoff with a global ceiling
+// Per-client backoff with a global ceiling
 
 // postFrom posts a sign-in from the remote address addr.
 func (h *harness) postFrom(addr, pw string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -428,7 +428,7 @@ func (h *harness) postFrom(addr, pw string, hdr map[string]string) *httptest.Res
 
 func TestBackoffPerClient(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	h.claim()
 	const a, b = "198.51.100.1:5000", "198.51.100.2:5000"
 	// Spoofed forwarding headers change nothing.
@@ -477,7 +477,7 @@ func TestClientKey(t *testing.T) {
 
 func TestBackoffGlobalCeiling(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	h.claim()
 	addr := func(i int) string { return fmt.Sprintf("10.%d.%d.1:1", i/250, i%250) }
 	// Each source fails once (still free for itself); the global count trips
@@ -494,7 +494,7 @@ func TestBackoffGlobalCeiling(t *testing.T) {
 	if w.Header().Get("Retry-After") != "1" {
 		t.Errorf("Retry-After %q", w.Header().Get("Retry-After"))
 	}
-	// From here on the whole server is limited as plan A limited it: its
+	// From here on the whole server is limited as one: its
 	// wait doubles to a minute and stays there however many sources fail.
 	for i := 0; i < 12; i++ {
 		h.advance(h.s.limit.global.wait(h.s.now()))
@@ -526,13 +526,13 @@ func TestLimiterBounded(t *testing.T) {
 	}
 }
 
-// SR4: an out-of-process reset-password (creating fileSetupCode and removing
+// An out-of-process reset-password (creating fileSetupCode and removing
 // filePassword) invalidates sessions immediately, redirects /login to /claim
 // even if a stale password file is present, and prevents replacePassword from
 // resurrecting the revoked session or recreating filePassword.
 func TestResetPasswordPreventsSplitBrainAndResurrection(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	tok := h.claim()
 	sessID := idOf(tok)
 
@@ -579,7 +579,7 @@ func TestResetPasswordPreventsSplitBrainAndResurrection(t *testing.T) {
 	wantRedirect(t, h.request("POST", "/login", "", url.Values{"password": {testPassword}}), "/claim")
 }
 
-// SR4: checkPassword rejects inputs longer than maxPasswordBytes without
+// checkPassword rejects inputs longer than maxPasswordBytes without
 // running PBKDF2, and sessionStore stays bounded at maxSessions.
 func TestOversizedPasswordAndSessionCap(t *testing.T) {
 	old := pbkdf2Iterations
@@ -595,7 +595,7 @@ func TestOversizedPasswordAndSessionCap(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	first := h.claim()
 	for i := 0; i < maxSessions+5; i++ {
 		h.advance(time.Second)
@@ -609,7 +609,7 @@ func TestOversizedPasswordAndSessionCap(t *testing.T) {
 	}
 }
 
-// SEC-36: HEAD/GET /static/* (such as app.js's 60 s session probe on a 5th tab
+// HEAD/GET /static/* (such as app.js's 60 s session probe on a 5th tab
 // past liveMaxStreams) must not extend the idle session timeout.
 func TestStaticRequestsDoNotExtendIdleTimeout(t *testing.T) {
 	h := newHarness(t)
@@ -631,7 +631,7 @@ func TestStaticRequestsDoNotExtendIdleTimeout(t *testing.T) {
 	wantStatus(t, h.get("/", tok2), http.StatusOK)
 }
 
-// SC4: replacePassword preserves EndExpired (rather than EndPasswordChanged)
+// replacePassword preserves EndExpired (rather than EndPasswordChanged)
 // when keep timed out before the write ran.
 func TestReplacePasswordPreservesEndExpiredReason(t *testing.T) {
 	h := newHarness(t)
@@ -653,7 +653,7 @@ func TestReplacePasswordPreservesEndExpiredReason(t *testing.T) {
 	}
 }
 
-// SC4: if reset-password opens a new setup code while claim is running, claim
+// If reset-password opens a new setup code while claim is running, claim
 // undoes its password write, preserves reset-password's setup code, and
 // redirects to /claim without signing the caller in.
 func TestClaimSplitBrainWithConcurrentResetPassword(t *testing.T) {
@@ -698,7 +698,7 @@ func TestClaimSplitBrainWithConcurrentResetPassword(t *testing.T) {
 	}
 }
 
-// SC5: before setup is done, /password highlights its own setup-nav item;
+// Before setup is done, /password highlights its own setup-nav item;
 // after setup it highlights Settings.
 func TestPasswordNavHighlight(t *testing.T) {
 	h := newHarness(t)

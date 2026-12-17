@@ -1,7 +1,7 @@
 package project
 
 // This file extends the edge-state query with the sections the web UI's edge
-// poll needs (plan B, Decision B5; ticket M6): each container's state, the
+// poll needs: each container's state, the
 // VPS's load, memory and the disk holding edge.ssh.dir. Everything is parsed
 // into numbers and enums; the edge's text is never kept, because the edge is
 // not trusted.
@@ -54,7 +54,7 @@ df -Pk . 2>/dev/null
 `
 
 // EdgePollScript is EdgeStateScript with the edge poll's sections: one
-// command returns everything Decision B5 lists. dir and paths are as for
+// command returns all of it. dir and paths are as for
 // EdgeStateScript, from the config and the renderer, never from the edge,
 // and are checked the same way.
 func EdgePollScript(dir string, paths []string) (string, error) {

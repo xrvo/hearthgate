@@ -1,4 +1,4 @@
-// UX14: Caddy's first certificate waits for the path, a kick makes Caddy
+// Caddy's first certificate waits for the path, a kick makes Caddy
 // try again now, and Caddy's TLS log says why a certificate fails.
 //
 // The hold (project/caddyhold.go): Generate sets it, so the caddy.json it
@@ -71,7 +71,7 @@ func (s *server) certCause(cfg *config.Settings, host string) (text, raw string,
 }
 
 // withCertCause adds Caddy's reason to a failing endpoint finding: the
-// sentence first, the authority's own words after it (UX13's checks).
+// sentence first, the authority's own words after it (the certificate checks).
 func withCertCause(cfg *config.Settings, now func() time.Time, next func(project.Finding)) func(project.Finding) {
 	return func(f project.Finding) {
 		if f.Status == project.StatusFail && f.Hostname != "" && (f.Hop == project.HopCertificate || f.Hop == project.HopGateway) {

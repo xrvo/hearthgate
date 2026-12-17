@@ -1,4 +1,4 @@
-// CM1: the agents' stream servers and the 45899 server in edge nginx.conf.
+// The agents' stream servers and the 45899 server in edge nginx.conf.
 
 package render
 
@@ -137,7 +137,7 @@ func manyAgents(n int) []config.EdgeAgent {
 }
 
 // An agent change touches only nginx.conf (an nginx reload): no home file,
-// no edge WireGuard file and no edge compose.yml (plan C decision 10).
+// no edge WireGuard file and no edge compose.yml.
 func TestAgentChangeTouchesOnlyNginx(t *testing.T) {
 	base, err := RenderAll(allTestInput(t))
 	if err != nil {

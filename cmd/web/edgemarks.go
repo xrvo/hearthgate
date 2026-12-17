@@ -300,7 +300,7 @@ func (m *edgeMarker) changedAt(p string, now time.Time) time.Time {
 
 var (
 	reKeyLine   = regexp.MustCompile(`(?m)^(?:PrivateKey|PublicKey|PresharedKey)\s*=.*\n?`)
-	reNginxPort = regexp.MustCompile(`(?m)^\s*listen\s+(?:[0-9.]+:)?(\d+);`) // CB8: S3 listens on the port alone
+	reNginxPort = regexp.MustCompile(`(?m)^\s*listen\s+(?:[0-9.]+:)?(\d+);`) // the rendered nginx.conf listens on the port alone
 )
 
 // onlyKeysChanged: the keys of two wg0.conf texts differ and nothing else does.
@@ -353,7 +353,7 @@ func (m *edgeMarker) byHandshake(bundle render.Files, waiting []string, set moni
 	if !slices.Contains(waiting, pathWG) || !known || !onlyKeysChanged(was, redactKeys(bundle[pathWG].Content)) {
 		return nil
 	}
-	// CM2: a probe through the tunnel that got an answer after the change
+	// A probe through the tunnel that got an answer after the change
 	// stands for a handshake with the new keys.
 	g, ok := m.freshGateway(set, now)
 	if !ok || !g.TunnelUp() || !g.At.After(m.changedAt(pathWG, now)) {

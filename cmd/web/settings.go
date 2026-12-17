@@ -1,8 +1,7 @@
 // The Settings page:
 //
 //   - the certificate authority in use, with "Change…" to a page that saves
-//     changes to the authority and contact email into the pending edits
-//     (UX13, UX18),
+//     changes to the authority and contact email into the pending edits,
 //   - the Monitoring section link (settings_monitoring.go),
 //   - the account: change password (/password) and active sessions.
 //
@@ -35,7 +34,7 @@ var settingsMessages = map[string]string{
 }
 
 // certOption is a certificate authority as Settings and the wizard name it
-// (UX13: one source for both), with the line Settings shows under it.
+// (one source for both), with the line Settings shows under it.
 type certOption struct {
 	Value, Label, Text string
 }
@@ -107,7 +106,7 @@ func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 }
 
 // ---------------------------------------------------------------------------
-// Certificates (UX13, UX18)
+// Certificates
 
 func isLetsEncrypt(ca string) bool {
 	return ca == config.CALetsEncrypt || ca == config.CALetsEncryptStaging
@@ -170,7 +169,7 @@ func (s *server) renderCerts(w http.ResponseWriter, r *http.Request, status int,
 }
 
 // settingsCertsSave saves the chosen certificate authority and contact email
-// into hearthgate.yml as a pending edit (UX18). Apply detects any authority
+// into hearthgate.yml as a pending edit. Apply detects any authority
 // change and runs the certificate drop and wait sequence.
 func (s *server) settingsCertsSave(w http.ResponseWriter, r *http.Request) {
 	f := readConfigForm(r)

@@ -1,11 +1,11 @@
-// UX14: what Caddy's TLS log says about each hostname's certificate.
+// What Caddy's TLS log says about each hostname's certificate.
 //
 // caddy.json sends Caddy's tls loggers to render.CaddyTLSLogFile, a file in
 // the caddy-logs volume that Hearthgate mounts read only at CaddyTLSLogPath.
 // Hearthgate reads its tail only, and treats it as untrusted: a line longer
 // than caddyLogLineMax is skipped, only tls.obtain lines for a configured
 // hostname count, and the text kept is cleaned and capped like a peer's TLS
-// text (cleanTLSText). The lines it reads (spikes/ux14/FINDINGS.md § 3):
+// text (cleanTLSText). The lines it reads:
 //
 //   - "could not get certificate from issuer": identifier, error =
 //     "HTTP <status> urn:ietf:params:acme:error:<type> - <detail>";

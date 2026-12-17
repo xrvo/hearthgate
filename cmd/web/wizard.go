@@ -19,7 +19,7 @@
 // passes or "Skip for now" removes it. The install step watches for the edge
 // by itself: it reads the store's latest probe and gateway samples and kicks
 // the sampler while it waits (wizard_install.go). The install step is three
-// sub-steps, each a page of its own (UX12).
+// sub-steps, each a page of its own.
 package main
 
 import (
@@ -45,8 +45,8 @@ func init() {
 	for _, st := range wizSteps {
 		addRoute("GET", "/setup/"+st.Key, (*server).setupPage)
 	}
-	addRoute("GET", "/setup/review", (*server).setupPage) // UX19: old Review step redirects to Certificates
-	for _, sub := range wizSubKeys {                      // UX12: the install step's sub-steps
+	addRoute("GET", "/setup/review", (*server).setupPage) // old Review step redirects to Certificates
+	for _, sub := range wizSubKeys {                      // the install step's sub-steps
 		addRoute("GET", subPath(sub), (*server).setupInstallSub)
 	}
 	addRoute("POST", "/setup/save", (*server).setupSave)
@@ -64,7 +64,7 @@ func init() {
 
 // fileWizardRun, in Hearthgate's data volume, marks the run that generated
 // this project: the wizard may finish its install step while it exists.
-const fileWizardRun = project.WizardRunFile // UX14: project reads it for the certificate hold
+const fileWizardRun = project.WizardRunFile // project reads it for the certificate hold
 
 // setupNeeded reports whether Hearthgate's data directory has no
 // hearthgate.yml yet, so the dashboard offers a link to the wizard. A config
@@ -108,7 +108,7 @@ func stepIndex(key string) int {
 // wizDraft is what the first three steps collect. Values are kept as typed
 // (trimmed), so a page shows them again; doc turns them into a configDoc.
 type wizDraft struct {
-	Addr, WG     string // CB8: the edge always serves 443 and 80
+	Addr, WG     string // the edge always serves 443 and 80
 	Host, Target string
 	CA           string
 	CATouched    bool // the user picked an authority: the DNS result no longer decides
@@ -218,7 +218,7 @@ func (d *wizDraft) errors(upTo int) fieldErrors {
 
 // addressText says a problem with the VPS address in the wizard's words:
 // config's messages start with the key edge.address, which the wizard never
-// shows (CX6).
+// shows.
 func addressText(msg, addr string) string {
 	rest, ok := strings.CutPrefix(msg, "edge.address ")
 	switch {
@@ -920,14 +920,14 @@ func (s *server) generateSpec() opSpec {
 // render again after the project changed on disk.
 const monitorChanges = monitor.ChangeProbe | monitor.ChangeGateway | monitor.ChangeEdge
 
-// generateProject is the first install (project.Setup, CB8): both key
+// generateProject is the first install (project.Setup): both key
 // pairs unless state.json has them, the VPS address resolved, home's files
 // written into the volumes and vps-ip.json, then the edge files kept in
 // edge-applied.json for the install step. A name that doesn't resolve stops
 // it before anything is saved.
 func (s *server) generateProject(ctx context.Context, cfg *config.Settings, progress project.Progress) error {
 	p := s.ops.project()
-	// UX14: caddy.json asks for no certificate until Go live sees the path.
+	// caddy.json asks for no certificate until Go live sees the path.
 	if err := p.HoldCaddy(); err != nil {
 		return err
 	}
@@ -1059,10 +1059,10 @@ func (s *server) setupFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wizard().settle()
-	s.releaseCaddyHold("the setup was finished") // UX14
+	s.releaseCaddyHold("the setup was finished")
 	if err := s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Printf("setup: %v", err)
 	}
-	s.startWatching() // UX3
+	s.startWatching()
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

@@ -1,6 +1,6 @@
 package main
 
-// CR1: the tunnel's status messages (the step 4 table) and the changed VPS
+// The tunnel's status messages (the step 4 table) and the changed VPS
 // address.
 
 import (
@@ -86,7 +86,7 @@ func TestTunnelMessages(t *testing.T) {
 	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelUnknown)}); len(msgs) != 0 {
 		t.Errorf("an unknown tunnel says %+v", msgs)
 	}
-	// UX17: TunnelOldFiles warning is suppressed while an SSH Apply updates the edge,
+	// TunnelOldFiles warning is suppressed while an SSH Apply updates the edge,
 	// whereas a real TunnelDown still warns.
 	if msgs := tunnelMessages(tunnelInput{Have: true, Gateway: g(monitor.TunnelOldFiles), SSH: true, Updating: true}); len(msgs) != 0 {
 		t.Errorf("old files while edge updating says %+v", msgs)
@@ -120,7 +120,7 @@ func newTunnelHarness(t *testing.T, doc string, lookup project.Lookup) *tunnelHa
 	o := newOpsHarness(t)
 	o.s.wizard().lookup = lookup
 	o.pending.set(doc)
-	setUpS3(t, o.s, doc)
+	setUpRendered(t, o.s, doc)
 	if err := os.WriteFile(filepath.Join(o.s.dir, project.ConfigName), []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestAddressChangeWithSSHUpdatesTheEdge(t *testing.T) {
 	}
 }
 
-// TestAddressChangeSkipsWhileOpRuns verifies SEC-29: rewriteAddress refuses
+// TestAddressChangeSkipsWhileOpRuns verifies that rewriteAddress refuses
 // while another exclusive operation (beginExclusive) or background operation
 // (ops.start) holds ops, then succeeds once it finishes.
 func TestAddressChangeSkipsWhileOpRuns(t *testing.T) {

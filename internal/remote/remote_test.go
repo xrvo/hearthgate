@@ -128,7 +128,7 @@ func TestCommandsShareOneConnection(t *testing.T) {
 	}
 }
 
-// CS4's first pitfall: a host offering RSA as well as its pinned ED25519
+// First pitfall of x/crypto/ssh: a host offering RSA as well as its pinned ED25519
 // key connects, because the handshake asks only for what is pinned. Left to
 // x/crypto's own order, the same host looks changed.
 func TestPinnedED25519WithRSAOffered(t *testing.T) {
@@ -230,7 +230,7 @@ func TestChangedHostKeyRefused(t *testing.T) {
 	}
 }
 
-// SR1: PinnedKeys skips malformed lines, honors @revoked, normalizes
+// PinnedKeys skips malformed lines, honors @revoked, normalizes
 // [host]:22 and IPv6 literals, and oversized known_hosts fails closed.
 func TestPinnedKeysEdgeCases(t *testing.T) {
 	srv, c := setup(t, echoHandler, remotetest.Options{RSA: true})
@@ -269,7 +269,7 @@ func TestPinnedKeysEdgeCases(t *testing.T) {
 	}
 }
 
-// SR1: CaptureHostKey falls back to firstContactAlgorithms if a reinstalled
+// CaptureHostKey falls back to firstContactAlgorithms if a reinstalled
 // VPS dropped the previously pinned key algorithm, and passes no client key.
 func TestCaptureHostKeyFallbackAlgorithm(t *testing.T) {
 	// Server offers ONLY ED25519, while known_hosts pins an unrelated RSA key.
@@ -295,7 +295,7 @@ func TestCaptureHostKeyFallbackAlgorithm(t *testing.T) {
 	}
 }
 
-// SR1: MaxOutput == 0 defaults to DefaultMaxOutput so callers that omit it
+// MaxOutput == 0 defaults to DefaultMaxOutput so callers that omit it
 // cannot be OOM-killed by a flooding VPS.
 func TestDefaultMaxOutputCapsFlood(t *testing.T) {
 	_, c := setup(t, func(cmd string, _ io.Reader, stdout, _ io.Writer) int {
@@ -318,7 +318,7 @@ func TestDefaultMaxOutputCapsFlood(t *testing.T) {
 	}
 }
 
-// SR1: cl.NewSession() honors ctx.Done() and timing.connect even when a
+// cl.NewSession() honors ctx.Done() and timing.connect even when a
 // compromised VPS answers keepalives but never replies to channel open.
 func TestNewSessionHonorsContextAndTimeout(t *testing.T) {
 	setTiming(t, 250*time.Millisecond, remote.IdleTimeout, 50*time.Millisecond, 10)
@@ -398,7 +398,7 @@ func TestNewSessionHonorsContextAndTimeout(t *testing.T) {
 	}
 }
 
-// SC1: on ctx.Done(), if a stalled/hostile VPS never replies to SIGKILL or
+// On ctx.Done(), if a stalled/hostile VPS never replies to SIGKILL or
 // CHANNEL_CLOSE, (*Client).run drops the shared connection after closeGrace
 // instead of deadlocking forever on <-done.
 func TestRunUnblocksStalledExecOnCancel(t *testing.T) {
@@ -440,7 +440,7 @@ func TestRunUnblocksStalledExecOnCancel(t *testing.T) {
 	}
 }
 
-// SC1: on capWriter breach, if a stalled/hostile VPS ignores SIGKILL and
+// On capWriter breach, if a stalled/hostile VPS ignores SIGKILL and
 // CHANNEL_CLOSE, (*Client).run drops the shared connection after closeGrace
 // and returns ErrTooMuchOutput instead of deadlocking forever.
 func TestRunUnblocksStalledChannelOnCapBreach(t *testing.T) {
@@ -478,7 +478,7 @@ func TestRunUnblocksStalledChannelOnCapBreach(t *testing.T) {
 	}
 }
 
-// SC1: the default SSH dialer enforces config.ValidEndpointIP before TCP
+// The default SSH dialer enforces config.ValidEndpointIP before TCP
 // connect, refusing loopback, link-local, and Hearthgate's internal subnets.
 func TestDialRefusesDisallowedEndpointIP(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -511,7 +511,7 @@ func TestDialRefusesDisallowedEndpointIP(t *testing.T) {
 	}
 }
 
-// SR1: RunStream/Stderr callbacks are serialized so concurrent stdout and
+// RunStream/Stderr callbacks are serialized so concurrent stdout and
 // stderr output never races in project.Progress.
 func TestRunSerializesStdoutAndStderrCallbacks(t *testing.T) {
 	_, c := setup(t, func(_ string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -558,7 +558,7 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// SR1: idle timer firing concurrently with acquire never closes an active
+// Idle timer firing concurrently with acquire never closes an active
 // command's connection.
 func TestIdleExpireDoesNotKillActiveCommand(t *testing.T) {
 	setTiming(t, remote.ConnectTimeout, 5*time.Millisecond, remote.KeepaliveInterval, remote.KeepaliveMisses)
@@ -582,7 +582,7 @@ func TestIdleExpireDoesNotKillActiveCommand(t *testing.T) {
 	}
 }
 
-// SR1: caller context.DeadlineExceeded during dial is preserved, not
+// Caller context.DeadlineExceeded during dial is preserved, not
 // swallowed into an unwrapped generic timeout error.
 func TestConnErrorPreservesCallerDeadline(t *testing.T) {
 	setTiming(t, 5*time.Second, remote.IdleTimeout, remote.KeepaliveInterval, remote.KeepaliveMisses)
@@ -599,7 +599,7 @@ func TestConnErrorPreservesCallerDeadline(t *testing.T) {
 	}
 }
 
-// CS4's second pitfall: a server that accepts TCP and never answers fails
+// Second pitfall of x/crypto/ssh: a server that accepts TCP and never answers fails
 // within the handshake deadline, and the hint says what that means.
 func TestSilentServerFailsWithinDeadline(t *testing.T) {
 	setTiming(t, 300*time.Millisecond, remote.IdleTimeout, remote.KeepaliveInterval, remote.KeepaliveMisses)
@@ -861,7 +861,7 @@ func newFreezer(t *testing.T, to int) *freezer {
 	return f
 }
 
-// Hearthgate runs no outside program (plan C decision 9): nothing in this
+// Hearthgate runs no outside program: nothing in this
 // package imports os/exec, tests included.
 func TestRunsNoProgram(t *testing.T) {
 	for _, dir := range []string{".", "remotetest"} {

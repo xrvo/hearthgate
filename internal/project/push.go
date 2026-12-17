@@ -1,8 +1,8 @@
 package project
 
 // This file holds installing the edge over SSH and waiting for home to
-// connect afterwards: the S3 send the web UI's Apply and Edge page use (CH2:
-// SendEdge, below).
+// connect afterwards: the send the web UI's Apply and Edge page use
+// (SendEdge, below).
 
 import (
 	"archive/tar"
@@ -90,8 +90,7 @@ func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Settings, wai
 }
 
 // ---------------------------------------------------------------------------
-// CH2: installing and updating the S3 edge over SSH (S3-step2-ssh.md § What
-// Hearthgate writes on the VPS).
+// Installing and updating the edge over SSH.
 //
 // What reaches the VPS's shell: the edge directory, checked by the ssh.dir
 // grammar and double-quoted (remote.QuoteDir), and refused when it names no
@@ -102,7 +101,7 @@ func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Settings, wai
 // are sent and whether to ask first; no name, path or text from the edge is
 // ever put on a command line.
 
-// EdgeFilePaths are the S3 edge files, by path in the edge directory
+// EdgeFilePaths are the edge files, by path in the edge directory
 // (render's edge keys minus render.EdgePrefix), in the order they are sent
 // and moved into place.
 var EdgeFilePaths = []string{
@@ -136,17 +135,17 @@ type EdgeSend struct {
 	// an action failed after that.
 	Copied bool
 	// Restored is set when `nginx -t` refused the sent nginx.conf and the
-	// edge's previous one was put back (CX5): the edge doesn't have the
+	// edge's previous one was put back: the edge doesn't have the
 	// sent nginx.conf.
 	Restored bool
 	// nginxUntested is set when SendEdge scheduled ActionEdgeNginxReload and
-	// failed before `nginx -t` passed (SR6), so Has() excludes untested nginx.conf.
+	// failed before `nginx -t` passed, so Has() excludes untested nginx.conf.
 	nginxUntested bool
 }
 
 // Has lists the files the edge has now with the content sent: Same, and
 // Sent once Copied, less nginx.conf when it was Restored or left untested
-// because an earlier action failed before `nginx -t` passed (SR6).
+// because an earlier action failed before `nginx -t` passed.
 func (r *EdgeSend) Has() []string {
 	has := slices.Clone(r.Same)
 	if r.Copied {
@@ -175,7 +174,7 @@ var ErrNginxRefused = errors.New("nginx -t refused the new nginx.conf, so nginx 
 var edgeNginxPath = strings.TrimPrefix(render.EdgeNginxConf, render.EdgePrefix)
 
 // edgeNginxKept is where edgeSendScript keeps the edge's nginx.conf, in the
-// edge directory, while the new one is tested (CX5).
+// edge directory, while the new one is tested.
 const edgeNginxKept = ".nginx.conf.old"
 
 // SendEdge installs or updates the edge: it asks the edge for the checksums
@@ -256,7 +255,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 		return res, nil
 	}
 	res.Actions = EdgeSendActions(res.Sent, res.Install)
-	// SR6: if nginx is stopped on an installed edge, `docker compose exec -T nginx`
+	// If nginx is stopped on an installed edge, `docker compose exec -T nginx`
 	// would fail and falsely roll back a valid nginx.conf; use `up -d` instead.
 	if !res.Install && !st.Running["nginx"] && slices.Contains(res.Actions, render.ActionEdgeNginxReload) {
 		res.Actions = slices.DeleteFunc(res.Actions, func(a render.Action) bool { return a == render.ActionEdgeNginxReload })
@@ -332,7 +331,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 
 // edgeMarkers returns the copied, restored and action-prefix markers for a
 // send run. Each marker embeds the per-run 128-bit nonce so untrusted
-// container stdout/stderr cannot spoof it (SR6).
+// container stdout/stderr cannot spoof it.
 func edgeMarkers(nonce string) (copied, restored, actionPrefix string) {
 	p := "hearthgate:" + nonce + ":"
 	return p + "copied", p + "restored", p + "action "
@@ -403,7 +402,7 @@ func edgeSendScript(dir string, sent []string, actions []render.Action, owner, n
 	copiedMark, restoredMark, actionPrefix := edgeMarkers(nonce)
 	in := render.EdgeIncomingDir
 	var b strings.Builder
-	// SR6: umask 077 eliminates the brief 0755 window on new edge dirs and
+	// Umask 077 eliminates the brief 0755 window on new edge dirs and
 	// `[ ! -L ]` refuses a symlinked edge directory.
 	fmt.Fprintf(&b, "set -eu\nexec 2>&1\numask 077\n[ ! -L %[1]s ]\nmkdir -p %[1]s\nchmod %#o %[1]s\ncd %[1]s\n", qdir, render.EdgeDirMode)
 	fmt.Fprintf(&b, "rm -rf %[1]s\nmkdir -m %#o %[1]s\ntar -x -f - -C %[1]s\n", in, render.EdgeDirMode)

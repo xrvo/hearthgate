@@ -131,11 +131,11 @@ func commands(cs project.Changes) []string {
 	return out
 }
 
-// project is the S3 project: the settings, keys and edge-applied.json in the
+// project is the project: the settings, keys and edge-applied.json in the
 // data folder, the home files under Out, edge.address resolved through
 // lookup.
 func (o *opsState) project() *project.Project {
-	return &project.Project{Dir: o.s.dir, Out: o.s.out, Resolve: o.lookup, WizardOpen: o.s.wizardMarked} // UX14: WizardOpen
+	return &project.Project{Dir: o.s.dir, Out: o.s.out, Resolve: o.lookup, WizardOpen: o.s.wizardMarked} // WizardOpen
 }
 
 // compute renders hearthgate.yml (Prepare) and compares the result with
@@ -234,7 +234,7 @@ func (o *opsState) lookupUncached(ctx context.Context, name string) ([]string, e
 
 // edgeUpdateWindow caps how long after an SSH Apply ends the UI treats
 // TunnelOldFiles / AgentNotOnEdge as "updating" before a fresh gateway probe
-// lands (UX17).
+// lands.
 const edgeUpdateWindow = 60 * time.Second
 
 type edgeUpdateState struct {
@@ -527,19 +527,19 @@ type applySteps struct {
 	// whether the edge was modified (on nil err: edge has them now; on
 	// non-nil err: files were copied onto the edge and need rollback).
 	// nil, the default, is sendEdgeOverSSH with SSH on and the manual path
-	// without (CH2); tests set a fake.
+	// without; tests set a fake.
 	sendEdge func(ctx context.Context, o *opsState, pd *pending, p project.Progress) (sent bool, err error)
 	// rollbackEdge puts the previous edge files back on the VPS after a
-	// stopped Apply that already copied files to the edge (UX21a). nil
+	// stopped Apply that already copied files to the edge. nil
 	// defaults to rollbackEdgeOverSSH when SSH is on.
 	rollbackEdge func(ctx context.Context, o *opsState, cfg *config.Settings, prev render.Files, p project.Progress) error
 	// checks runs the checks; c is nil without SSH.
 	checks func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
 	// checksAfterCA is checks right after tls.ca changed: the endpoint
-	// check waits for the new certificates (UX13). nil runs checks.
+	// check waits for the new certificates. nil runs checks.
 	checksAfterCA func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress)
 	// dropCerts waits, after a change of CA wrote caddy.json with the
-	// certificates held back, until Caddy has dropped the old ones (UX16).
+	// certificates held back, until Caddy has dropped the old ones.
 	// nil writes no hold.
 	dropCerts func(ctx context.Context, cfg *config.Settings, p project.Progress)
 }
@@ -552,7 +552,7 @@ var (
 	// when it can't see the probes (the store isn't wired), and a third of
 	// how long it waits for a probe round when it can.
 	homeReloadWait = monitor.GatewayStatusInterval
-	// TR2: how often waitHomeReload looks for a probe round, and the
+	// How often waitHomeReload looks for a probe round, and the
 	// lookup runChecks resolves names with; tests replace both.
 	homeReloadTick                = time.Second
 	checksLookup   project.Lookup = net.DefaultResolver.LookupHost
@@ -563,7 +563,7 @@ func defaultApplySteps() applySteps {
 }
 
 // waitCertsDropped waits until Caddy presents no certificate for cfg's
-// hostnames, or a bounded while (UX16, project.WaitCertsDropped).
+// hostnames, or a bounded while (project.WaitCertsDropped).
 func waitCertsDropped(ctx context.Context, cfg *config.Settings, p project.Progress) {
 	say := func(text string) { p.Emit(project.Event{Kind: project.EventLog, Step: stepDrop, Text: text}) }
 	if project.WaitCertsDropped(ctx, cfg, project.DropWait, project.DropBlind, project.DropEvery, say) {
@@ -572,7 +572,7 @@ func waitCertsDropped(ctx context.Context, cfg *config.Settings, p project.Progr
 }
 
 // waitHomeReload gives Caddy time to load caddy.json (--watch picks it up in
-// a second or two; written counts as applied, plan C § Open items) until a
+// a second or two; written counts as applied) until a
 // probe round has run since the write, or, without the store, for one
 // interval, so the checks after it see the new config.
 func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project.Progress) {
@@ -588,10 +588,10 @@ func waitHomeReload(ctx context.Context, o *opsState, since time.Time, p project
 		return
 	}
 	timer.Reset(3 * homeReloadWait)
-	tick := time.NewTicker(homeReloadTick) // TR2
+	tick := time.NewTicker(homeReloadTick)
 	defer tick.Stop()
 	for {
-		if g, ok := o.s.store.LatestGateway(); ok && g.At.After(since) { // CM2: a probe round since the write
+		if g, ok := o.s.store.LatestGateway(); ok && g.At.After(since) { // a probe round since the write
 			p.Emit(project.Event{Kind: project.EventLog, Step: step, Text: "Hearthgate has probed the path since the write."})
 			return
 		}
@@ -614,7 +614,7 @@ func runChecks(ctx context.Context, cfg *config.Settings, c *remote.Client, p pr
 }
 
 // How long, and how often, the endpoint check after a change of tls.ca
-// tries again for the new certificates (UX13). Let's Encrypt decides how
+// tries again for the new certificates. Let's Encrypt decides how
 // long issuing takes, so these aren't scaled for the test timing.
 var (
 	certWait      = 3 * time.Minute
@@ -629,9 +629,9 @@ func runChecksAfterCA(ctx context.Context, cfg *config.Settings, c *remote.Clien
 
 func runChecksWith(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress, waitCerts bool) {
 	p.Emit(project.Event{Kind: project.EventStep, Step: "dns", Title: "DNS"})
-	project.CheckDNS(ctx, checksLookup, cfg, project.FindingsTo(p, "dns")) // TR2: was net.DefaultResolver.LookupHost
+	project.CheckDNS(ctx, checksLookup, cfg, project.FindingsTo(p, "dns")) // was net.DefaultResolver.LookupHost
 	p.Emit(project.Event{Kind: project.EventStep, Step: "endpoints", Title: "Public endpoints"})
-	endpoints := withCertCause(cfg, time.Now, project.FindingsTo(p, "endpoints")) // UX14: Caddy's reason
+	endpoints := withCertCause(cfg, time.Now, project.FindingsTo(p, "endpoints")) // Caddy's reason
 	if waitCerts {
 		say := func(text string) { p.Emit(project.Event{Kind: project.EventLog, Step: "endpoints", Text: text}) }
 		project.WaitEndpoints(ctx, cfg, certWait, certWaitEvery, say, endpoints)
@@ -648,10 +648,10 @@ func runChecksWith(ctx context.Context, cfg *config.Settings, c *remote.Client, 
 const (
 	stepHome = "home" // Caddy loads caddy.json
 	stepEdge = "edge" // the edge part: sent, or handed to the user
-	stepDrop = "drop" // UX16: Caddy drops the old CA's certificates
+	stepDrop = "drop" // Caddy drops the old CA's certificates
 )
 
-// dropText is the drop step's title (UX16).
+// dropText is the drop step's title.
 const dropText = "Asking Caddy to drop the old certificate"
 
 // homeWireGuardText is Apply's result when home's WireGuard has new files
@@ -659,7 +659,7 @@ const dropText = "Asking Caddy to drop the old certificate"
 const homeWireGuardText = "Home has its new files: home’s WireGuard picks them up by itself within seconds, which can drop the tunnel briefly."
 
 // edgeRollbackTimeout bounds putting the previous edge files back over SSH
-// after a stopped Apply (UX21a).
+// after a stopped Apply.
 var edgeRollbackTimeout = 30 * time.Second
 
 // applyHomeKeys are the home files Apply snapshots before writing, in
@@ -845,8 +845,8 @@ func rollbackSummary(homeErr error, edgeTouched bool, edgeErr error) string {
 
 // applySpec is Apply for pd: write the home files, keep the edge files,
 // give the edge part to sendEdge or to the user, and run the checks when
-// nothing is left for the user to do. A stopped Apply undoes what it wrote
-// (UX21a): home's files, vps-ip.json, edge-applied.json and, when already
+// nothing is left for the user to do. A stopped Apply undoes what it wrote:
+// home's files, vps-ip.json, edge-applied.json and, when already
 // sent over SSH, the edge's files go back to their previous content while
 // hearthgate.yml keeps the pending edits ready to fix or retry.
 func (o *opsState) applySpec(pd *pending) opSpec {
@@ -854,12 +854,12 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	home, edge := pd.home(), pd.edge()
 	homeWG := needs(home, render.ActionHomeWireGuard)
 	caddy := needs(home, render.ActionNone)
-	newCA := caddy && o.caChanges(pd) // UX13: read before the write
-	// UX16: a cached certificate outlives a reload that only changes the
+	newCA := caddy && o.caChanges(pd) // read before the write
+	// A cached certificate outlives a reload that only changes the
 	// CA, so Caddy is first asked to manage none, then the new CA's.
 	drop := newCA && len(cfg.Publish) > 0 && o.apply.dropCerts != nil
 	send := o.apply.sendEdge
-	if send == nil && cfg.Edge.SSH != nil { // CH2
+	if send == nil && cfg.Edge.SSH != nil {
 		send = sendEdgeOverSSH
 	}
 	willSend := len(edge) > 0 && send != nil
@@ -874,7 +874,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 	}
 	if len(edge) > 0 {
 		title := "Hand over the edge files"
-		if send != nil { // CH2
+		if send != nil {
 			title = "Update the edge"
 		}
 		steps = append(steps, opStep{Key: stepEdge, Title: title})
@@ -902,7 +902,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			} else if len(edge) > 0 {
 				o.endEdgeUpdate(false)
 			}
-			// L6/UX17: a finished Apply asks for fresh samples, so the dashboard
+			// A finished Apply asks for fresh samples, so the dashboard
 			// doesn't show the state from before it until the next tick.
 			defer func() {
 				if willSend {
@@ -1032,7 +1032,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 }
 
 // caChanges reports whether Apply would change the certificate authority
-// in caddy.json: the issuer pd renders against the one in place (UX13).
+// in caddy.json: the issuer pd renders against the one in place.
 func (o *opsState) caChanges(pd *pending) bool {
 	f, ok := pd.plan.Files[render.HomeCaddyJSON]
 	if !ok {

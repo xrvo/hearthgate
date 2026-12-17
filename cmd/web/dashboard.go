@@ -155,7 +155,7 @@ func (s *server) hostHref(h string) string { return "/hostname?name=" + url.Quer
 
 // dashMap is the map partial's data: the latest samples, hostnames linking
 // to their pages.
-// Before setup is done it is neutral: no samples, "Not set up yet" (UX3).
+// Before setup is done it is neutral: no samples, "Not set up yet".
 func (s *server) dashMap(cfg *config.Settings) monitor.MapState {
 	return s.dashMapWith(cfg, s.setupDone() && s.edgeUpdating())
 }
@@ -191,7 +191,7 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 		}
 	}
 	switch {
-	case !s.setupDone(): // UX3: neutral, with the way to the wizard
+	case !s.setupDone(): // neutral, with the way to the wizard
 		d.State, d.Title, d.Sub = monitor.MapUnknown, "Not set up yet", "Finish the setup, and the dashboard fills in."
 		d.Setup = true
 	case cfg == nil:
@@ -220,8 +220,7 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 }
 
 // noticeCause is Caddy's reason, after a space, when the notice is a
-// hostname's certificate (or its gateway answer) and Caddy's TLS log has one
-// (UX14).
+// hostname's certificate (or its gateway answer) and Caddy's TLS log has one.
 func (s *server) noticeCause(cfg *config.Settings, n *monitor.MapNotice) string {
 	if n.Hostname == "" || (n.Hop != project.HopCertificate && n.Hop != project.HopGateway) {
 		return ""

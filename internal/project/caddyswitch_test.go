@@ -16,10 +16,10 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// UX16: the held caddy.json is the final one with certificates held back,
+// The held caddy.json is the final one with certificates held back,
 // and undo puts back the file that was in place unless it changed since.
 func TestHoldCaddyCerts(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	ctx := context.Background()
 	if _, err := p.Setup(ctx, s, nil); err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestHoldCaddyCerts(t *testing.T) {
 		return data
 	}
 	before := read()
-	s2, err := config.ParseSettings([]byte(s3TestYAML + "tls:\n  ca: letsencrypt-staging\n"))
+	s2, err := config.ParseSettings([]byte(applyTestYAML + "tls:\n  ca: letsencrypt-staging\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

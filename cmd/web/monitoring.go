@@ -22,14 +22,14 @@ func newMonitoredServer(st Startup) (UI, error) {
 		return nil, err
 	}
 	if s.setupDone() {
-		s.releaseCaddyHold("start-up after setup") // UX14: a hold left by a crash
+		s.releaseCaddyHold("start-up after setup") // a hold left by a crash
 	}
 	if s.monitored, err = s.startMonitoring(st.Version); err != nil {
 		s.Close()
 		return nil, err
 	}
-	go s.updates.run(s.ctx) // CX4: asks nothing while the check is off
-	s.startAddressWatch()   // CR1
+	go s.updates.run(s.ctx) // asks nothing while the check is off
+	s.startAddressWatch()
 	return s, nil
 }
 
@@ -50,13 +50,13 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		Project: s.ops.project(), Keys: s.ops.keys(), Lock: s.opLock,
 	})
 	var smp *monitor.Sampler
-	gateway := monitor.NewPathProber(monitor.PathProberOptions{ // CM2: probes gateway:45899 and the agents from mgmt
+	gateway := monitor.NewPathProber(monitor.PathProberOptions{ // probes gateway:45899 and the agents from mgmt
 		AgentPorts: func() []int { return smp.AgentPorts() }, // read only once smp runs
 		EdgeHash:   s.lastEdgeHash,
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
-		Store:   quietStore{HistoryStore: store, done: s.setupDone, on: s.onMonitorEvent, sampled: s.holdSampled}, // UX3: no events before setup is done; UX14
-		Config:  s.monitorConfig,                                                                                  // UX3: nothing sampled before there is a project to watch
+		Store:   quietStore{HistoryStore: store, done: s.setupDone, on: s.onMonitorEvent, sampled: s.holdSampled}, // no events before setup is done, nor while the certificate hold waits
+		Config:  s.monitorConfig,                                                                                  // nothing sampled before there is a project to watch
 		Probe:   probe,
 		Gateway: gateway,
 		Edge:    edge,
@@ -81,7 +81,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		var saver sync.WaitGroup
 		saver.Go(func() { store.Run(s.ctx) })
 		saver.Go(func() { s.runEdgeMarks(s.ctx) }) // marks edge files whose effect home observes
-		saver.Go(func() { s.runOpSettle(s.ctx) })  // CX6: an install that only timed out waiting for home ends well once home connects
+		saver.Go(func() { s.runOpSettle(s.ctx) })  // an install that only timed out waiting for home ends well once home connects
 		smp.Run(s.ctx)
 		saver.Wait()
 		// Run saved as s.ctx ended; this saves what the sampler recorded

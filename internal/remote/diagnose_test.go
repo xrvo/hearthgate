@@ -58,7 +58,7 @@ func (timeoutErr) Error() string   { return "i/o timeout" }
 func (timeoutErr) Timeout() bool   { return true }
 func (timeoutErr) Temporary() bool { return true }
 
-// Each failure in CS4's table is told from the error's type, not its text.
+// Each SSH failure diagnose names is told from the error's type, not its text.
 func TestClassifyConn(t *testing.T) {
 	op := func(err error) error {
 		return &net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: err}}
@@ -100,7 +100,7 @@ func TestLineWriter(t *testing.T) {
 	}
 }
 
-// SR1: a newline-free stream is split at maxLineBytes so lineWriter never
+// A newline-free stream is split at maxLineBytes so lineWriter never
 // buffers unboundedly.
 func TestLineWriterCapsNewlineFreeFlood(t *testing.T) {
 	var got []string
@@ -216,7 +216,7 @@ func TestExplainOtherProblems(t *testing.T) {
 	wantAll(t, c.explain(problemPortInUse, "Bind for 0.0.0.0:443 failed: port is already allocated"), "port 443 is already in use", "grep ':443 '")
 	wantAll(t, c.explain(problemPortInUse, "listen tcp4 0.0.0.0:51820: bind: address already in use"), "port 51820 is already in use", "grep ':51820 '")
 	wantAll(t, c.explain(problemPortInUse, "address already in use"), "a port it needs is already in use")
-	// SC1: rePortInUse caps port digits at 5 so a compromised edge cannot inject huge digit strings.
+	// rePortInUse caps port digits at 5 so a compromised edge cannot inject huge digit strings.
 	huge := "Bind for 0.0.0.0:" + strings.Repeat("9", 64) + " failed: port is already allocated"
 	if got := c.explain(problemPortInUse, huge); !strings.Contains(got, "a port it needs is already in use") || strings.Contains(got, "999999") {
 		t.Errorf("oversized port in use not rejected:\n%s", got)

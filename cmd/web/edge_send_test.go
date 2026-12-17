@@ -1,6 +1,6 @@
 package main
 
-// CH2: Apply sends the edge its files over SSH (one Apply covers home and
+// Apply sends the edge its files over SSH (one Apply covers home and
 // edge), marks what the edge has, and waits for home only after a tunnel
 // restart; the Edge page offers "Update the edge to match" when a poll finds
 // the edge differs from what Hearthgate wrote.
@@ -74,7 +74,7 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 	}
 
 	// nginx -t refuses: Apply fails, rolls back home and edge-applied.json,
-	// says so, and leaves the pending edit ready to fix or retry (UX21a).
+	// says so, and leaves the pending edit ready to fix or retry.
 	o.calls = nil
 	o.pending.set(sshDoc + strings.Replace(opsTestAgent, "45801", "45803", 1))
 	result = &project.EdgeSend{Same: []string{"compose.yml"}, Sent: []string{"nginx/nginx.conf"},

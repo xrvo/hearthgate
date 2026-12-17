@@ -1,4 +1,4 @@
-// Rendered files of design S3: home (WireGuard, iptables rules, Caddy) and
+// Rendered files: home (WireGuard, iptables rules, Caddy) and
 // edge (compose, WireGuard, iptables rules, nginx).
 
 package render
@@ -15,7 +15,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
-// Keys of the S3 Files. A home key minus HomePrefix is its path under /out
+// Keys of the rendered Files. A home key minus HomePrefix is its path under /out
 // (project.OutWireGuardDir, project.OutCaddyDir); an edge key minus
 // EdgePrefix is its path under the edge directory (SSH dir) on the VPS.
 const (
@@ -58,26 +58,26 @@ const (
 	ChainPost = "HG-POST" // jumped to from nat POSTROUTING: the SNATs
 )
 
-// Template names of the S3 files. Caddy's file has none: CB4 builds it with
-// encoding/json.
+// Template names of the rendered files. Caddy's file has none: caddy.go builds
+// it with encoding/json.
 const (
-	TmplHomeWireGuard = "s3-home-wg0.conf.tmpl"      // CB3
-	TmplHomeRules     = "s3-home-noflush.rules.tmpl" // CB3; static, no value from settings
-	TmplEdgeWireGuard = "s3-edge-wg0.conf.tmpl"      // CB5
-	TmplEdgeRules     = "s3-edge-noflush.rules.tmpl" // CB5; static, no value from settings
-	TmplEdgeNginx     = "s3-edge-nginx.conf.tmpl"    // CB5 (443, 80), CM1 (agents, 45899)
-	TmplEdgeCompose   = "s3-edge-compose.yml.tmpl"   // CB7 from the sketch, CB9 hardens it
+	TmplHomeWireGuard = "home-wg0.conf.tmpl"
+	TmplHomeRules     = "home-noflush.rules.tmpl" // static, no value from settings
+	TmplEdgeWireGuard = "edge-wg0.conf.tmpl"
+	TmplEdgeRules     = "edge-noflush.rules.tmpl" // static, no value from settings
+	TmplEdgeNginx     = "edge-nginx.conf.tmpl"    // 443, 80, the agents and 45899
+	TmplEdgeCompose   = "edge-compose.yml.tmpl"   // hardened like the home compose file
 )
 
 // CaddyFirstStart is caddy.json as Hearthgate writes it at first start when
-// there is none (plan C decision 6).
+// there is none, so Caddy can start.
 const CaddyFirstStart = "{}\n"
 
 // EdgeAnswerPrefix starts what edge nginx returns on config.EdgeHashPort:
 // EdgeAnswerPrefix + EdgeHash, no newline, then it closes.
 const EdgeAnswerPrefix = "hearthgate-edge files=sha256:"
 
-// Input is everything the S3 renderers read. The renderers check every
+// Input is everything the renderers read. The renderers check every
 // value against its grammar again and refuse before writing any output.
 type Input struct {
 	Settings *config.Settings
@@ -86,7 +86,7 @@ type Input struct {
 	// EdgeIP:Settings.Edge.WireGuardPort. It must pass config.ValidEndpointIP.
 	EdgeIP netip.Addr
 	Images Images
-	// UX14, caddy.json only. CaddyHold holds certificates back (srv0's
+	// caddy.json only. CaddyHold holds certificates back (srv0's
 	// automatic_https.disable_certificates) while the wizard waits for the
 	// path to exist. CaddyKick, when set, is the TLS policy's "@id",
 	// render.CaddyKickPrefix and up to 12 digits: changing it makes Caddy
@@ -100,23 +100,22 @@ type Input struct {
 	CaddyTLSLog bool
 }
 
-// CB3: RenderHomeTunnel (HomeWireGuardConf and HomeRules) is in s3_home.go.
+// RenderHomeTunnel (HomeWireGuardConf and HomeRules) is in home.go.
 
-// RenderCaddy renders HomeCaddyJSON with encoding/json (CB4: caddy.go).
+// RenderCaddy renders HomeCaddyJSON with encoding/json (caddy.go).
 func RenderCaddy(in Input) (Files, error) { return renderCaddy(in) }
 
-// RenderEdgeTunnel renders EdgeWireGuardConf and EdgeRules (CB5).
+// RenderEdgeTunnel renders EdgeWireGuardConf and EdgeRules.
 func RenderEdgeTunnel(in Input) (Files, error) { return renderEdgeTunnel(in) }
 
 // RenderEdgeNginx renders EdgeNginxConf, whose 45899 server returns
-// EdgeAnswer(edgeHash); edgeHash "" renders the form EdgeHash covers (CB5,
-// CM1).
+// EdgeAnswer(edgeHash); edgeHash "" renders the form EdgeHash covers.
 func RenderEdgeNginx(in Input, edgeHash string) (Files, error) { return renderEdgeNginx(in, edgeHash) }
 
-// RenderEdgeCompose renders EdgeCompose (CB7, CB9). It holds no hash.
+// RenderEdgeCompose renders EdgeCompose. It holds no hash.
 func RenderEdgeCompose(in Input) (Files, error) { return renderEdgeCompose(in) }
 
-// RenderAll renders the seven S3 files (CB7): the edge files with nginx.conf
+// RenderAll renders the seven files: the edge files with nginx.conf
 // rendered with "", EdgeHash over them, then nginx.conf again with the hash.
 func RenderAll(in Input) (Files, error) { return renderAll(in) }
 
@@ -153,7 +152,7 @@ const (
 	ActionEdgeNginxReload                    // a failing nginx -t stops before the reload
 )
 
-// FileAction maps each S3 file to its action.
+// FileAction maps each rendered file to its action.
 var FileAction = map[string]Action{
 	HomeCaddyJSON:     ActionNone,
 	HomeWireGuardConf: ActionHomeWireGuard,

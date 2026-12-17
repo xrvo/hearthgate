@@ -16,7 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Fixed networks and addresses (plan C decision 8). Compose fixes them and
+// Fixed networks and addresses. Compose fixes them and
 // nothing in either compose file is edited, so they are not settings.
 const (
 	TunnelSubnet = "10.210.0.0/30"
@@ -30,7 +30,7 @@ const (
 	DMZCaddyIP = "10.210.1.3"
 
 	MgmtNetwork  = "hearthgate-mgmt"
-	MgmtSubnet   = "10.210.2.0/24" // CY9: the UI resets connections from an address in it
+	MgmtSubnet   = "10.210.2.0/24" // the UI resets connections from an address in it
 	MgmtRange    = "10.210.2.128/25"
 	MgmtHomeIP   = "10.210.2.2" // home WireGuard, network alias GatewayAlias
 	GatewayAlias = "gateway"    // hubs and Hearthgate's probes dial gateway:<port>
@@ -46,7 +46,7 @@ const (
 // Fixed ports.
 const (
 	PublicHTTPSPort = 443  // edge nginx and Caddy
-	PublicHTTPPort  = 80   // edge nginx and Caddy (CB10)
+	PublicHTTPPort  = 80   // edge nginx and Caddy
 	UIPort          = 8484 // the UI, published on the LAN
 	// WireGuard listens on DefaultWireGuardPort inside the edge container;
 	// edge.wireguard_port is only the port the VPS publishes it on.
@@ -83,7 +83,7 @@ const (
 	MaxResolvedSize = 1 << 10 // bytes of vps-ip.json
 )
 
-// Settings are the stored settings after S3, with defaults applied.
+// Settings are the stored settings, with defaults applied.
 // Encode writes them back; ParseSettings(Encode()) gives them again.
 type Settings struct {
 	Edge    EdgeSettings
@@ -178,7 +178,7 @@ func (a EdgeAgent) Upstream() string {
 	return net.JoinHostPort(host, strconv.Itoa(a.Target.Port))
 }
 
-// CM1: the agent grammar, for the Agents page and the edge nginx renderer.
+// The agent grammar, for the Agents page and the edge nginx renderer.
 // ParseSettings applies the same rules to the file; these check agents held
 // in memory, where Encode's map would hide a duplicate name.
 
@@ -266,7 +266,7 @@ type rawSettings struct {
 	Agents  map[string]rawEdgeAgent `yaml:"agents,omitempty"`
 	TLS     rawTLS                  `yaml:"tls"`
 
-	// Removed in S3, kept only to refuse them with the reason.
+	// Removed settings, kept only to refuse them with the reason.
 	Networks any `yaml:"networks,omitempty"`
 	Tunnel   any `yaml:"tunnel,omitempty"`
 }
@@ -476,8 +476,8 @@ func ValidSSHDir(d string) bool {
 }
 
 // ResolvedEdge is /data/vps-ip.json: the IP home's Endpoint uses, and the
-// edge.address it was resolved from. CB7 writes it at Apply; CR1 rewrites
-// it when the VPS's address changes. It is stale when Address differs from
+// edge.address it was resolved from. Apply writes it; the address watch
+// rewrites it when the VPS's address changes. It is stale when Address differs from
 // the settings' edge.address.
 type ResolvedEdge struct {
 	Address string     `json:"address"`
@@ -527,7 +527,7 @@ func (r *ResolvedEdge) check() error {
 }
 
 // endpointBlockedPrefixes are IP ranges that must never be used as home
-// WireGuard's Endpoint (SR3): RFC 1122 "this network", limited broadcast,
+// WireGuard's Endpoint: RFC 1122 "this network", limited broadcast,
 // and Hearthgate's internal subnets/addresses. On hearthgate-mgmt, the
 // bridge gateway (10.210.2.1), home WireGuard (MgmtHomeIP) and the Docker
 // container range (MgmtRange) are blocked while leaving the unallocated
@@ -546,7 +546,7 @@ var endpointBlockedPrefixes = []netip.Prefix{
 // ValidEndpointIP reports whether ip may go into home's Endpoint: a valid
 // IPv4 or IPv6 address (not IPv4-mapped IPv6) with no zone, not unspecified,
 // loopback, multicast, link-local, 0.0.0.0/8, broadcast, or one of
-// Hearthgate's internal subnets/addresses (SR3).
+// Hearthgate's internal subnets/addresses.
 func ValidEndpointIP(ip netip.Addr) bool {
 	if !ip.IsValid() || ip.Zone() != "" || ip.Is4In6() {
 		return false

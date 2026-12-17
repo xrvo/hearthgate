@@ -241,7 +241,7 @@ func TestAppFailure(t *testing.T) {
 	}
 }
 
-// TestCertificateFindingAndTLSFailureBoundPeerText verifies SEC-28: a hostile
+// TestCertificateFindingAndTLSFailureBoundPeerText verifies that a hostile
 // peer certificate with a huge SAN list or huge/control-char Issuer CN never
 // leaks unbounded or raw control-character text into Finding.Message.
 func TestCertificateFindingAndTLSFailureBoundPeerText(t *testing.T) {
@@ -341,7 +341,7 @@ func TestCertificateFindingAndTLSFailureBoundPeerText(t *testing.T) {
 		TLSFailure(trusted, host, addr, hugeErr),
 		AppFailure(trusted, host, addr, 0, hugeErr),
 	} {
-		for _, text := range append([]string{gf.Message}, gf.Hints...) { // UX13: Go's text is a hint now
+		for _, text := range append([]string{gf.Message}, gf.Hints...) { // Go's text is a hint now
 			if len(text) > 512 {
 				t.Errorf("error text not bounded (len=%d): %q", len(text), text)
 			}
@@ -352,7 +352,7 @@ func TestCertificateFindingAndTLSFailureBoundPeerText(t *testing.T) {
 	}
 }
 
-// TestCheckTLSRefusesBlockedEndpointIPs verifies SEC-33: the default CheckTLS
+// TestCheckTLSRefusesBlockedEndpointIPs verifies that the default CheckTLS
 // dialer enforces config.ValidEndpointIP before connecting, blocking loopback,
 // link-local and Hearthgate internal subnets while still allowing e2e IPs.
 func TestCheckTLSRefusesBlockedEndpointIPs(t *testing.T) {

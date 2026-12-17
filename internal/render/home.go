@@ -1,4 +1,4 @@
-// CB3: home WireGuard's wg0.conf and its firewall rules (design S3).
+// Home WireGuard's wg0.conf and its firewall rules.
 
 package render
 
@@ -19,7 +19,7 @@ import (
 // from settings: the rules file it loads is static.
 const HomePostUp = "iptables-restore --noflush " + HomeRulesInContainer
 
-// homeWireGuardData is what s3-home-wg0.conf.tmpl reads. Endpoint is the only
+// homeWireGuardData is what home-wg0.conf.tmpl reads. Endpoint is the only
 // field that comes from settings (the resolved IP and the port); the keys
 // come from state and pass state.Parse's grammar first.
 type homeWireGuardData struct {
@@ -30,7 +30,7 @@ type homeWireGuardData struct {
 	PostUp                             string
 }
 
-// homeRulesData is what s3-home-noflush.rules.tmpl reads: config constants
+// homeRulesData is what home-noflush.rules.tmpl reads: config constants
 // only.
 type homeRulesData struct {
 	Pre, Post                      string
@@ -40,10 +40,10 @@ type homeRulesData struct {
 	HTTPS, HTTP, FwdFirst, FwdLast int
 }
 
-// RenderHomeTunnel renders HomeWireGuardConf and HomeRules (CB3). Every value
+// RenderHomeTunnel renders HomeWireGuardConf and HomeRules. Every value
 // that reaches wg0.conf is checked before anything is rendered: the keys
 // against state.Parse's grammar, in.EdgeIP against config.ValidEndpointIP (a
-// hostname never gets here: the caller resolves it, plan C decision 7) and
+// hostname never gets here: the caller resolves it) and
 // the WireGuard port against 1-65535. The rules file is static.
 func RenderHomeTunnel(in Input) (Files, error) {
 	d, err := homeWireGuardInput(in)
@@ -126,7 +126,7 @@ func checkHomePostUp(conf []byte) error {
 }
 
 // checkWireGuardPostUp verifies that a rendered wg0.conf contains exactly
-// one PostUp line equal to wantPostUp and no other wg-quick hook (SR3).
+// one PostUp line equal to wantPostUp and no other wg-quick hook.
 func checkWireGuardPostUp(who, wantPostUp string, conf []byte) error {
 	n := 0
 	for _, line := range strings.Split(string(conf), "\n") {

@@ -1,7 +1,6 @@
 package project
 
-// The volume writer (plan C decisions 4 and 6; spikes/formats.md, "/data"
-// and "Rendered files"). Hearthgate writes only into its own volume (DataDir)
+// The volume writer. Hearthgate writes only into its own volume (DataDir)
 // and the two volumes home's stock containers mount read-only (OutDir's
 // wireguard/ and caddy/). Every file goes to a temporary file in the same
 // directory, gets its mode with fchmod (so the umask never decides it) and is
@@ -88,7 +87,7 @@ func WriteAtomic(root *os.Root, name string, data []byte, mode fs.FileMode) erro
 	return nil
 }
 
-// OpenDir opens dir as an os.Root, refusing symlinks and non-directories (SR6).
+// OpenDir opens dir as an os.Root, refusing symlinks and non-directories.
 func OpenDir(dir string) (*os.Root, error) { return openDir(dir) }
 
 // openDir opens dir as an os.Root. It refuses a dir that is a link or not a
@@ -218,13 +217,13 @@ func (v Volumes) RemoveData(name string) error {
 }
 
 // FirstStart writes render.CaddyFirstStart ("{}") as caddy.json when there
-// is none, so Caddy, which waits on Hearthgate's health, can start (decision
-// 6). It never rewrites an existing file, whatever it holds: configs come
+// is none, so Caddy, which waits on Hearthgate's health, can start. It
+// never rewrites an existing file, whatever it holds: configs come
 // only from saved settings, at Apply. It reports whether it wrote.
 func (v Volumes) FirstStart() (wrote bool, err error) {
 	info, err := v.statHome(render.HomeCaddyJSON)
 	if err == nil {
-		// SR6: match CaddyReady by refusing a non-regular caddy.json (symlink/dir)
+		// Match CaddyReady by refusing a non-regular caddy.json (symlink/dir)
 		// immediately instead of silently succeeding while health checks fail forever.
 		if !info.Mode().IsRegular() {
 			return false, fmt.Errorf("%s is not a regular file", filepath.Join(v.Out, strings.TrimPrefix(render.HomeCaddyJSON, render.HomePrefix)))

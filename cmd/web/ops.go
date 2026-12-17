@@ -45,8 +45,8 @@ func init() {
 const (
 	opMaxLines    = 2000             // the oldest lines go first
 	opMaxLineRune = 400              // runes per line
-	maxOpHistory  = 20               // UX21b: operations kept in memory with their output
-	toastTTL      = 10 * time.Second // UX21b: how long after ending a success toast is rendered
+	maxOpHistory  = 20               // operations kept in memory with their output
+	toastTTL      = 10 * time.Second // how long after ending a success toast is rendered
 	// opRefreshSeconds is how often a page refreshes itself without JS
 	// while an operation runs.
 	opRefreshSeconds = 3
@@ -100,7 +100,7 @@ type opResult struct {
 	Next []string // commands the user runs next at home, each shown as code
 	// NextWhy says why Next is the user's to run.
 	NextWhy string
-	// EdgeNext are commands the user runs on the VPS, in EdgeDir (CB8: the
+	// EdgeNext are commands the user runs on the VPS, in EdgeDir (the
 	// manual edge path).
 	EdgeNext []string
 	EdgeDir  string
@@ -113,7 +113,7 @@ type opResult struct {
 	// error, with FailTitle as its heading (checks that failed).
 	Failed    bool
 	FailTitle string
-	// Rollback says what was put back after a stopped Apply (UX21a), or "".
+	// Rollback says what was put back after a stopped Apply, or "".
 	Rollback string
 }
 
@@ -125,7 +125,7 @@ type opRun struct {
 	Started time.Time
 	Ended   time.Time // zero while it runs
 	OK      bool
-	Wizard  bool // started while the setup wizard was open (UX21a)
+	Wizard  bool // started while the setup wizard was open
 	Steps   []opStep
 	Lines   []opLine
 	Dropped int    // lines dropped from the front
@@ -133,7 +133,7 @@ type opRun struct {
 	Fail1   string // the first failed check, as one sentence
 	Result  opResult
 	closed  bool      // the user dismissed the finished operation
-	done    string    // spec.Done, for settleTunnelWait (CX6)
+	done    string    // spec.Done, for settleTunnelWait
 	toastAt time.Time // when the outcome became ready to toast (Ended, or settleTunnelWait)
 }
 
@@ -155,8 +155,8 @@ type opsState struct {
 
 	mu      sync.Mutex
 	cur     *opRun
-	history []*opRun       // UX21b: newest first, capped at maxOpHistory (includes cur)
-	busy    bool           // SR2: a synchronous exclusive operation (restore) is running
+	history []*opRun       // newest first, capped at maxOpHistory (includes cur)
+	busy    bool           // a synchronous exclusive operation (restore) is running
 	wg      sync.WaitGroup // running operations, for tests
 }
 
@@ -186,7 +186,7 @@ func (o *opsState) running() bool {
 }
 
 // beginExclusive reserves the operation runner and OpLock for a synchronous
-// operation (backup restore; SR2), refusing while another operation or
+// operation (backup restore), refusing while another operation or
 // restore is running so neither Apply nor a second restore can race with it.
 func (o *opsState) beginExclusive(ctx context.Context) (func(), error) {
 	o.mu.Lock()
@@ -446,7 +446,7 @@ func sentence(s string) string {
 	return s
 }
 
-// settleTunnelWait (CX6) ends an edge install or update well after all when
+// settleTunnelWait ends an edge install or update well after all when
 // it stopped only at "Wait for home to connect" and a probe through the
 // tunnel answered after it stopped: the edge took its files and home has
 // connected since (say, once home WireGuard brought its tunnel up), so the strip,
@@ -486,7 +486,7 @@ func (r *opRun) onlyTunnelWaitFailed() bool {
 }
 
 // runOpSettle calls settleTunnelWait after each gateway sample, until ctx
-// ends (CX6).
+// ends.
 func (s *server) runOpSettle(ctx context.Context) {
 	if s.store == nil {
 		return
@@ -606,7 +606,7 @@ func ago(d time.Duration) string {
 	return fmt.Sprintf("%d h ago", int(d/time.Hour))
 }
 
-// controlView is the one top-bar control for change state (UX21a):
+// controlView is the one top-bar control for change state:
 // running, failed, pending changes, edge files to copy, or empty when idle.
 type controlView struct {
 	State   string // "", "run", "fail", "pending", "copy"
@@ -739,7 +739,7 @@ func opOutcomeTitle(r *opRun) string {
 	return base
 }
 
-// recentItem is one row in the Recent tab of the Changes panel (UX21b).
+// recentItem is one row in the Recent tab of the Changes panel.
 type recentItem struct {
 	ID    string
 	State string // "ok", "fail", "run"
@@ -786,7 +786,7 @@ func (o *opsState) recent() []recentItem {
 	return out
 }
 
-// toastView is the bottom-right outcome toast (#ops-toast, UX21b).
+// toastView is the bottom-right outcome toast (#ops-toast).
 type toastView struct {
 	Kind    string // "", "ok", "fail"
 	ID      string

@@ -255,7 +255,7 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// CB6: a new file renamed over the old one, so a reader never sees part
+	// A new file renamed over the old one, so a reader never sees part
 	// of one, at project.DataFileMode.
 	if os.SameFile(before, after) || after.Mode().Perm() != project.DataFileMode {
 		t.Errorf("not replaced atomically at %v: %v %v", project.DataFileMode, before.Mode(), after.Mode())
@@ -345,7 +345,7 @@ func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 	}
 }
 
-// CB6: there is no top-level link any more. A link planted at
+// There is no top-level link any more. A link planted at
 // hearthgate.yml is neither read nor written through.
 func TestConfigLinkIsNotFollowed(t *testing.T) {
 	c := newConfigHarness(t, "")
@@ -386,7 +386,7 @@ func TestConfigHostileValuesRenderInert(t *testing.T) {
 	c.adopt()
 	w := c.post("/settings/certificates", url.Values{configHashField: {c.hash()}, "ca": {evil}, "email": {`"><svg onload=alert(3)>@x.example`}})
 	wantStatus(t, w, http.StatusUnprocessableEntity)
-	// UX1: the layout's theme toggle draws its icons with <svg>, so look for the injected one.
+	// The layout's theme toggle draws its icons with <svg>, so look for the injected one.
 	if b := w.Body.String(); strings.Contains(b, evil) || strings.Contains(b, "<svg onload") {
 		t.Errorf("form errors unescaped:\n%s", b)
 	}
@@ -397,7 +397,7 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
 	c := newConfigHarness(t, configTestDoc)
 	// Set up, so Review can work out what is pending.
-	setUpS3(t, c.s, configTestDoc)
+	setUpRendered(t, c.s, configTestDoc)
 	c.writeConfig(configTestDoc)
 	c.adopt()
 	e := c.s.configEdit()
@@ -461,7 +461,7 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 		t.Errorf("after applying all: %+v", got)
 	}
 
-	// P4's SSH switch keeps the file the UI's, and can't be undone.
+	// The Edge page's SSH switch keeps the file the UI's, and can't be undone.
 	save("Set the email to six", "six@example.net")
 	if err := c.s.setEdgeSSH(&config.SSHSettings{User: "ubuntu"}); err != nil {
 		t.Fatal(err)
@@ -489,7 +489,7 @@ func TestConfigEditsUndoDiscardAndApplied(t *testing.T) {
 
 func TestConfigSaveCreatesMissingFile(t *testing.T) {
 	c := newConfigHarness(t, "")
-	// UX3: without a hearthgate.yml, the page sends the browser to the wizard.
+	// Without a hearthgate.yml, the page sends the browser to the wizard.
 	wantRedirect(t, c.get("/config", c.token), "/setup")
 	if _, err := (configPending{c.s}).Config(); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Config: %v", err)
@@ -535,7 +535,7 @@ func postForm(form url.Values) *http.Request {
 	return r
 }
 
-// Plan C decision 8: the subnets are fixed. A file with networks: can't be
+// The subnets are fixed. A file with networks: can't be
 // adopted and the page says why; the editor never writes or shows them.
 func TestConfigRefusesNetworks(t *testing.T) {
 	c := newConfigHarness(t, configTestDoc)
@@ -555,7 +555,7 @@ func TestConfigRefusesNetworks(t *testing.T) {
 	}
 }
 
-// TestConfigLastWriteSymlinkRefusedAndReplaced verifies SEC-34: a symlinked
+// TestConfigLastWriteSymlinkRefusedAndReplaced verifies that a symlinked
 // last-write.sha256 is not followed on read (leaving hearthgate.yml as
 // outside-managed) and is atomically replaced on write without touching the
 // symlink target.

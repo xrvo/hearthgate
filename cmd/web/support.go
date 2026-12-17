@@ -1,4 +1,4 @@
-// Ticket CX3: the support bundle (plan C § Web UI "Added", step 5). The
+// The support bundle. The
 // image has no shell, so this is how a user hands over what a bug report
 // needs: one .tar.gz with the version, the settings, the rendered home and
 // edge files, the last probe and edge-poll results and recent activity.
@@ -64,8 +64,8 @@ const (
 // holds.
 type supportFile struct{ Name, What string }
 
-// supportSecrets are never copied into the bundle (spikes/formats.md, "For
-// CX2/CX3"). Each one present gets a marker under data/, and its contents
+// supportSecrets are never copied into the bundle (the backup and
+// support bundle's secrets). Each one present gets a marker under data/, and its contents
 // are only read to scrub them from everything else.
 var supportSecrets = []supportFile{
 	{project.StateFile, "both WireGuard private keys and the preshared key"},
@@ -86,13 +86,13 @@ var supportData = []supportFile{
 	{fileEdgeCopied, "What Hearthgate last knew the edge to have, as hashes"},
 	{fileEdgeOnEdge, "The edge files at their last mark, keys as SHA-256"},
 	{fileWizardRun, "Whether the setup wizard has run"},
-	{project.CaddyHoldFile, "Whether caddy.json holds certificates back until the wizard sees the path (UX14)"},
-	{project.CaddyKickFile, "When Caddy was last asked to try for its certificates again (UX14)"},
+	{project.CaddyHoldFile, "Whether caddy.json holds certificates back until the wizard sees the path"},
+	{project.CaddyKickFile, "When Caddy was last asked to try for its certificates again"},
 	{lastWriteName, "The hash of the config editor's last write"},
 	{fileTLSCert, "The UI's certificate (public)"},
 }
 
-// supportOutDirs are the S3 home files' directories (formats.md "Rendered
+// supportOutDirs are the home files' directories (formats.md "Rendered
 // files"), by their place in the bundle. Missing ones are skipped. Tests
 // point them elsewhere.
 var supportOutDirs = []supportDir{
@@ -213,7 +213,7 @@ func (s *server) supportEntries(r *http.Request) []supportEntry {
 			add(d.Prefix+e.Path, "A rendered file", e.Content)
 		}
 	}
-	// CB8: the edge files are kept in edge-applied.json, not on disk.
+	// The edge files are kept in edge-applied.json, not on disk.
 	if edge, err := s.readEdgeFiles(); err == nil {
 		for _, p := range edge.Paths() {
 			add("files/edge/"+p, "A rendered edge file, as the last Apply made it", edge[p].Content)
@@ -253,7 +253,7 @@ func (s *server) supportRoots() []*os.Root {
 }
 
 // readRegularSupport reads name from rt only when it is a regular file (never
-// following symlinks; SR5).
+// following symlinks).
 func readRegularSupport(rt *os.Root, name string) ([]byte, bool) {
 	linfo, err := rt.Lstat(name)
 	if err != nil || !linfo.Mode().IsRegular() {
@@ -285,7 +285,7 @@ func readSupportFile(roots []*os.Root, name string) ([]byte, bool) {
 }
 
 // readAllSupportFiles returns regular-file contents for name across every
-// root so a secondary root's secrets are never shadowed (SR5).
+// root so a secondary root's secrets are never shadowed.
 func readAllSupportFiles(roots []*os.Root, name string) [][]byte {
 	var out [][]byte
 	for _, rt := range roots {
@@ -307,7 +307,7 @@ func supportFileExists(roots []*os.Root, name string) bool {
 
 // isSupportSecret reports whether a file by this base name is never copied,
 // wherever it is found: the secrets, edge-applied.json (holds edge wg0.conf),
-// and state.json's old backups (SR5).
+// and state.json's old backups.
 func isSupportSecret(name string) bool {
 	if name == fileEdgeApplied || strings.HasPrefix(name, fileEdgeApplied+".") {
 		return true
@@ -351,7 +351,7 @@ func readSupportDir(dir string) []supportEntry {
 // keys in state.json (across all roots, with fallback extraction if corrupt),
 // edge-applied.json WireGuard keys, the password and setup-code hashes,
 // PEM key lines and overlapping base64 windows, and the asking session's
-// token and CSRF token (SR5).
+// token and CSRF token.
 func (s *server) supportNeedles(roots []*os.Root, r *http.Request) []string {
 	var raw, pemNeedles []string
 	for _, b := range readAllSupportFiles(roots, project.StateFile) {
@@ -483,16 +483,16 @@ func expandSupportNeedles(general, pemNeedles []string) []string {
 
 var (
 	// supportKeyValue is a WireGuard key line's value, including JSON-escaped
-	// tabs (\t) and stopping at the backslash of an escaped newline (SR5).
+	// tabs (\t) and stopping at the backslash of an escaped newline.
 	supportKeyValue        = regexp.MustCompile(`(?i)\b((?:Private|Preshared)Key(?:[ \t]|\\t)*=(?:[ \t]|\\t)*)[^\s"\\]+`)
 	supportKeyValueExtract = regexp.MustCompile(`(?i)\b(?:Private|Preshared)Key[ \t]*=[ \t]*([^\s"\\]{16,})`)
 	// supportKeyField and supportKeyFieldEscaped match state.json's key fields,
-	// both raw JSON and JSON-escaped strings inside activity.json/status.json (SR5).
+	// both raw JSON and JSON-escaped strings inside activity.json/status.json.
 	supportKeyField        = regexp.MustCompile(`("(?:home_private_key|edge_private_key|preshared_key|private_key)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
 	supportKeyFieldEscaped = regexp.MustCompile(`(\\"(?:home_private_key|edge_private_key|preshared_key|private_key)\\"(?:\s|\\[tnr])*:(?:\s|\\[tnr])*\\")(?:[^"\\]|\\[^"])*\\"`)
 	supportCorruptStateKey = regexp.MustCompile(`"(?:home_private_key|edge_private_key|preshared_key|private_key)"\s*:\s*"([^"\\]{16,})"`)
 	// supportPEM is any complete PEM private key block; supportPEMTruncated
-	// catches a PEM private key whose END marker was truncated (SR5).
+	// catches a PEM private key whose END marker was truncated.
 	supportPEM          = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	supportPEMTruncated = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\r|\n|\\r|\\n|[ \t])*[A-Za-z0-9+/=]{12,}(?:\\r|\\n|[A-Za-z0-9+/=\r\n \t])*`)
 	// supportHash is a password hash as auth.go writes it.
@@ -501,7 +501,7 @@ var (
 
 // scrubSupport replaces every secret in b with supportMarker. Regexes run
 // before needles so a needle match inside a PEM block cannot break
-// supportPEMTruncated (SR5).
+// supportPEMTruncated.
 func scrubSupport(b []byte, needles []string) []byte {
 	b = supportPEM.ReplaceAll(b, []byte(supportMarker))
 	b = supportPEMTruncated.ReplaceAll(b, []byte(supportMarker))
@@ -517,7 +517,7 @@ func scrubSupport(b []byte, needles []string) []byte {
 
 // scrubEdgeOnEdge decodes edge-onedge.json's base64-marshaled Files map,
 // scrubs each decoded file's plaintext bytes, re-marshals, and scrubs the
-// resulting JSON (SR5). Falls back to scrubSupport on non-standard JSON.
+// resulting JSON. Falls back to scrubSupport on non-standard JSON.
 func scrubEdgeOnEdge(raw []byte, needles []string) []byte {
 	var rec edgeOnEdgeRecord
 	if err := json.Unmarshal(raw, &rec); err == nil && rec.Files != nil {

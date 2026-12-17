@@ -327,7 +327,7 @@ func TestSSHCancelSticksWhileTheTestRuns(t *testing.T) {
 	wantRedirect(t, e.post("/edge/ssh/on", nil), "/edge?setup=1&msg=test-first")
 }
 
-// Key rotation was removed (plan C decision 12): the route is gone, the keys
+// Key rotation was removed: the route is gone, the keys
 // stay, and the Edge page offers nothing of it.
 func TestNoKeyRotation(t *testing.T) {
 	e := newEdgeHarness(t, false)
@@ -343,7 +343,7 @@ func TestNoKeyRotation(t *testing.T) {
 	}
 }
 
-// SR1: pinHostKey strips only the matching host from a comma-separated line,
+// pinHostKey strips only the matching host from a comma-separated line,
 // preserving co-listed hosts, comments and @marker lines.
 func TestPinHostKeyPreservesColistedHostsAndComments(t *testing.T) {
 	e := newEdgeHarness(t, false)
@@ -378,7 +378,7 @@ func TestPinHostKeyPreservesColistedHostsAndComments(t *testing.T) {
 	}
 }
 
-// SR1: invalid or out-of-range port query parameters never reach AuthCmd.
+// Invalid or out-of-range port query parameters never reach AuthCmd.
 func TestSetupViewIgnoresInvalidPortQuery(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	for _, bad := range []string{"-1", "0", "65536", "999999", "abc"} {
@@ -389,7 +389,7 @@ func TestSetupViewIgnoresInvalidPortQuery(t *testing.T) {
 	}
 }
 
-// SR1: concurrent trustTest and cancel never pin a cancelled test's
+// Concurrent trustTest and cancel never pin a cancelled test's
 // changed key.
 func TestTrustTestSerializedWithCancel(t *testing.T) {
 	e := newEdgeHarness(t, false)
@@ -423,7 +423,7 @@ func TestTrustTestSerializedWithCancel(t *testing.T) {
 	}
 }
 
-// SC4: ensureDeployKey verifies id_ed25519 is a regular file before accepting
+// ensureDeployKey verifies id_ed25519 is a regular file before accepting
 // an existing id_ed25519.pub.
 func TestEnsureDeployKeyRequiresRegularPrivateKey(t *testing.T) {
 	e := newEdgeHarness(t, false)
@@ -446,7 +446,7 @@ func TestEnsureDeployKeyRequiresRegularPrivateKey(t *testing.T) {
 	}
 }
 
-// SC4: sshOn refuses a cached test whose implicit host (Host == "") no longer
+// sshOn refuses a cached test whose implicit host (Host == "") no longer
 // matches edge.address, while still accepting a test with an explicit Host.
 func TestSSHOnRejectsStaleEdgeAddress(t *testing.T) {
 	e := newEdgeHarness(t, false)

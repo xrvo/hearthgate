@@ -14,7 +14,7 @@ import (
 // replace them.
 var ErrInitialized = errors.New("the project is already set up: state.json exists")
 
-// Setup sets up the project (CB7): with the project lock held, it
+// Setup sets up the project: with the project lock held, it
 // generates the tunnel keys, resolves the VPS address and renders the seven
 // files (Prepare), then saves the keys, vps-ip.json and the home files
 // (ApplyPlan). It returns the plan; its edge files are for SSH or
@@ -29,7 +29,7 @@ func (p *Project) Setup(ctx context.Context, s *config.Settings, progress Progre
 		return nil, err
 	}
 	defer unlock()
-	// SC1: Lstat state.json and only generate new keys when it truly does not
+	// Lstat state.json and only generate new keys when it truly does not
 	// exist; permission/I/O errors or non-regular entries must not be treated
 	// as a missing file.
 	if info, err := p.statData(stateName); err == nil {

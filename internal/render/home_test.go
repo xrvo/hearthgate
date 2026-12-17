@@ -214,7 +214,7 @@ func TestHomeTunnelRefusesHostileInput(t *testing.T) {
 	}
 }
 
-// The rules allow only what plan.md § Security model lists for home.
+// The rules allow only the two paths home needs.
 func TestHomeRulesAllowOnlyTheTwoPaths(t *testing.T) {
 	files, err := RenderHomeTunnel(homeTestInput())
 	if err != nil {

@@ -64,7 +64,7 @@ type hostData struct {
 	CSRF   string
 	Method hostMethod
 	Remove hostRemove
-	Retry  hostRetry // UX14: "Try again now" for a failing certificate
+	Retry  hostRetry // "Try again now" for a failing certificate
 	Msg    string
 }
 
@@ -82,11 +82,11 @@ type hostHop struct {
 	State monitor.MapStatus
 	Sub   string
 	Hints []string
-	More  string // UX13: Go's own words for a TLS failure, folded under More
+	More  string // Go's own words for a TLS failure, folded under More
 }
 
 // splitExact takes TLSFailure's last hint, Go's own words for the error, out
-// of hints, for the row's More (UX13).
+// of hints, for the row's More.
 func splitExact(hints []string) ([]string, string) {
 	if n := len(hints); n > 0 && strings.HasPrefix(hints[n-1], project.ExactErrorHint) {
 		return hints[:n-1], sentence(hints[n-1])
@@ -229,7 +229,7 @@ func (s *server) hostStatus(name string, cfg *config.Settings) hostStatusData {
 	p, ok := s.reader().LatestProbe(d.Name)
 	handshake := slices.Contains(set.HandshakeOnly, d.Name) || (ok && p.HandshakeOnly)
 	d.Hops = hopRows(cfg, p, ok, set.Stale(monitor.SourceProbe, p.At, now), handshake)
-	// UX14: where the certificate fails, Caddy's own reason first.
+	// Where the certificate fails, Caddy's own reason first.
 	if row := &d.Hops[3]; row.State == monitor.MapBad || row.State == monitor.MapWarn {
 		if text, raw, ok := s.certCause(cfg, d.Name); ok {
 			row.Hints = append([]string{text}, row.Hints...)
@@ -403,4 +403,4 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 	return d
 }
 
-// UX13: caLabel is in settings.go, with the options it names.
+// caLabel is in settings.go, with the options it names.

@@ -76,12 +76,12 @@ func newEdgeHarness(t *testing.T, ssh bool) *edgeHarness {
 	t.Setenv("HEARTHGATE_NGINX_IMAGE", "nginx:9.98-alpine")
 	h := newHarness(t)
 	e := &edgeHarness{harness: h, dir: h.s.dir, store: &edgeStore{}}
-	e.store.Reader = noStore{} // P7: the Edge page reads the store
+	e.store.Reader = noStore{} // the Edge page reads the store
 	doc := edgeTestConfig
 	if ssh {
 		doc = strings.Replace(doc, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: ubuntu\n", 1)
 	}
-	setUpS3(t, h.s, doc)
+	setUpRendered(t, h.s, doc)
 	if err := os.WriteFile(filepath.Join(e.dir, "hearthgate.yml"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +590,7 @@ func TestEdgeHostileLogLinesRenderInert(t *testing.T) {
 	}
 }
 
-// Every edge action runs as a P1 operation, with a client of its own, and
+// Every edge action runs as an operation, with a client of its own, and
 // the stop needs its confirmation.
 func TestEdgeActionsRunAsOperations(t *testing.T) {
 	e := newEdgeHarness(t, true)
@@ -751,7 +751,7 @@ func TestTopBarControlStaleEdgeFiles(t *testing.T) {
 	e.s.store = nil
 	body := e.get("/hostnames", e.token).Body.String()
 	n := len(edgeFiles)
-	// UX21a: the Edge nav badge is gone; the amber top-bar control is the only signal.
+	// The Edge nav badge is gone; the amber top-bar control is the only signal.
 	if strings.Contains(body, `class="badge"`) {
 		t.Errorf("Edge nav badge should be removed: %q", body)
 	}

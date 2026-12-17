@@ -12,7 +12,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// BundleEdge (CB7) is the S3 edge files as a gzipped tarball, for the manual
+// BundleEdge is the edge files as a gzipped tarball, for the manual
 // path: the web UI's download, to unpack in the edge directory on the VPS (tar -xpzf).
 // Only the keys under render.EdgePrefix go in, at their paths below it, each
 // at its rendered mode (render.EdgeFileMode); each directory they need comes

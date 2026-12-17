@@ -71,7 +71,7 @@ func TestCheckRoute(t *testing.T) {
 // The Dashboard shows the notice only when the route was wrong at start.
 func TestRouteNotice(t *testing.T) {
 	h := newHarness(t)
-	markSetUp(t, h.s) // UX3
+	markSetUp(t, h.s)
 	token := h.claim()
 	if body := h.get("/", token).Body.String(); strings.Contains(body, "default route") {
 		t.Fatal("notice with the route fine")

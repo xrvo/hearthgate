@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// UX6: the UI port speaks HTTPS only, so a plain http:// request used to get
+// The UI port speaks HTTPS only, so a plain http:// request used to get
 // Go's "400 Client sent an HTTP request to an HTTPS server". redirectPlainHTTP
 // answers it with a 308 to https://<Host><path?query> on the same port
 // instead, then closes the connection.

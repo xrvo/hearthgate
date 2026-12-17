@@ -1,5 +1,5 @@
 // Package backup seals Hearthgate's settings and keys into one file
-// protected by a passphrase, and opens it again (plan C step 5, CX2). It uses
+// protected by a passphrase, and opens it again. It uses
 // the standard library only: PBKDF2-SHA256 stretches the passphrase, AES-256-GCM
 // encrypts.
 //
@@ -19,7 +19,7 @@
 //	                     of the above) as additional data
 //	sum        32 bytes  SHA-256 of everything before it
 //
-// PBKDF2 derives a 32-byte master key (single block, version 2; SR2), and
+// PBKDF2 derives a 32-byte master key (single block, version 2), and
 // HKDF-SHA256 expands it into independent AES and check keys so defender and
 // offline attacker pay the same PBKDF2 cost. Version 1 backups (64-byte
 // PBKDF2) remain readable by Open. The two unkeyed sums let Open say a file
@@ -48,7 +48,7 @@ const (
 	// Magic starts every backup file.
 	Magic = "HGBACKUP"
 	// Version is the format this package writes and the newest it reads.
-	// SR2: version 2 uses single-block PBKDF2 + HKDF-SHA256 key expansion;
+	// Version 2 uses single-block PBKDF2 + HKDF-SHA256 key expansion;
 	// Open still reads version 1 backups.
 	Version    = 2
 	minVersion = 1
@@ -58,7 +58,7 @@ const (
 	FileExt = ".hgbackup"
 
 	// minIterations and maxIterations bound the rounds a file may ask for.
-	// SR2: lowered from 10_000_000 to bound CPU cost on untrusted headers.
+	// Lowered from 10_000_000 to bound CPU cost on untrusted headers.
 	minIterations = 1000
 	maxIterations = 2_000_000
 
@@ -221,7 +221,7 @@ func Open(data []byte, passphrase string) (*Contents, error) {
 		return nil, ErrDamaged
 	}
 	off := len(Magic) + 1
-	// SR2: check uint32 bounds before converting to int so 32-bit platforms
+	// Check uint32 bounds before converting to int so 32-bit platforms
 	// cannot wrap values >= 0x80000000 negative and panic on slicing.
 	iterU := binary.BigEndian.Uint32(h[off:])
 	off += 4

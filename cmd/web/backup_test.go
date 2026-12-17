@@ -291,7 +291,7 @@ func TestRestoreOverExistingSettingsAsksFirst(t *testing.T) {
 	b.noPassphraseLogged()
 }
 
-// CX5: a body over the server's cap gets the size message, not the CSRF
+// A body over the server's cap gets the size message, not the CSRF
 // refusal; another site's upload is still refused first, and a small one
 // without the token is refused. None writes anything.
 func TestRestoreUploadIsCapped(t *testing.T) {
@@ -332,9 +332,9 @@ func equalFiles(a, b map[string]string) bool {
 	return true
 }
 
-// CZ2: the stored hearthgate.yml is the pages' document, with edge.ssh as
+// The stored hearthgate.yml is the pages' document, with edge.ssh as
 // user@host and an agent's listen port; a backup of it passes the restore
-// check and carries over to the S3 settings.
+// check and carries over to the settings.
 func TestCheckRestoreReadsTheStoredDocument(t *testing.T) {
 	file, _ := makeBackup(t)
 	c, err := backup.Open(file, backupPass)
@@ -352,7 +352,7 @@ func TestCheckRestoreReadsTheStoredDocument(t *testing.T) {
 	}
 }
 
-// SR2: restoring a backup that omits SSH key or known_hosts removes
+// Restoring a backup that omits SSH key or known_hosts removes
 // pre-existing id_ed25519, id_ed25519.pub, known_hosts, edge marks and any
 // cached SSH test (on both fresh installs and replace=yes).
 func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
@@ -408,7 +408,7 @@ func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
 	}
 }
 
-// SR2: beginExclusive blocks both opsState.start (Apply/SSH ops) and
+// beginExclusive blocks both opsState.start (Apply/SSH ops) and
 // concurrent restorePost so neither can interleave or overwrite with a stale
 // plan.
 func TestRestoreExclusiveBlocksConcurrentApplyAndRestore(t *testing.T) {
@@ -437,7 +437,7 @@ func TestRestoreExclusiveBlocksConcurrentApplyAndRestore(t *testing.T) {
 	}
 }
 
-// SR2: checkRestore rejects unknown files, missing required files, non-ed25519
+// checkRestore rejects unknown files, missing required files, non-ed25519
 // SSH keys and invalid known_hosts lines.
 func TestCheckRestoreRejectsInvalidContents(t *testing.T) {
 	st, _ := newTestState(t).Encode()
@@ -472,7 +472,7 @@ func TestCheckRestoreRejectsInvalidContents(t *testing.T) {
 	}
 }
 
-// SC4: a restore whose Prepare fails leaves an active wizard's caddy-hold
+// A restore whose Prepare fails leaves an active wizard's caddy-hold
 // intact; a succeeding restore renders caddy.json without the hold and drops
 // caddy-hold only after Prepare/ApplyPlan succeed.
 func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
@@ -541,7 +541,7 @@ func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
 	}
 }
 
-// SC4: restore clears caddy-kick (and renders caddy.json without the old kick
+// Restore clears caddy-kick (and renders caddy.json without the old kick
 // @id), kickStates, wizards, cached edge status/logs, and stops/clears any
 // active Follow run.
 func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
@@ -613,7 +613,7 @@ func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
 	}
 }
 
-// SC5: before setup is done, Backup highlights its own setup-nav item and links
+// Before setup is done, Backup highlights its own setup-nav item and links
 // back to /setup instead of /settings; after setup it uses Settings.
 func TestBackupNavAndBackLink(t *testing.T) {
 	b := newBackupHarness(t)

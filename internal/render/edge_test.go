@@ -19,7 +19,7 @@ import (
 )
 
 // go test ./internal/render -run TestEdgeGolden -args -update-edge-golden
-var updateEdgeGolden = flag.Bool("update-edge-golden", false, "rewrite testdata/s3-edge/*")
+var updateEdgeGolden = flag.Bool("update-edge-golden", false, "rewrite testdata/edge/*")
 
 const edgeTestYAML = `edge:
   address: vps.example.com
@@ -85,7 +85,7 @@ func TestEdgeGolden(t *testing.T) {
 		if f.Mode != EdgeFileMode {
 			t.Errorf("%s: mode %o, want %o", key, f.Mode, EdgeFileMode)
 		}
-		golden := filepath.Join("testdata", "s3-edge", filepath.Base(key))
+		golden := filepath.Join("testdata", "edge", filepath.Base(key))
 		if *updateEdgeGolden {
 			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 				t.Fatal(err)
@@ -133,7 +133,7 @@ func TestEdgeRulesAreStatic(t *testing.T) {
 	if !bytes.Equal(a[EdgeRules].Content, b[EdgeRules].Content) {
 		t.Errorf("%s depends on the settings or the state", EdgeRules)
 	}
-	// CM1: nginx.conf depends on the agents and the edge hash, and on nothing else.
+	// nginx.conf depends on the agents and the edge hash, and on nothing else.
 	in.Settings.Agents = edgeTestInput(t).Settings.Agents
 	if c := renderEdgeFiles(t, in, ""); !bytes.Equal(a[EdgeNginxConf].Content, c[EdgeNginxConf].Content) {
 		t.Errorf("%s depends on more than the agents and the hash", EdgeNginxConf)
@@ -171,7 +171,7 @@ func TestEdgeWireGuardConf(t *testing.T) {
 			t.Errorf("wg0.conf has %q", bad)
 		}
 	}
-	// SR3: checkEdgePostUp enforces the exact PostUp line and refuses any
+	// checkEdgePostUp enforces the exact PostUp line and refuses any
 	// extra wg-quick hooks, matching checkHomePostUp.
 	if err := checkEdgePostUp(renderEdgeFiles(t, in, "")[EdgeWireGuardConf].Content); err != nil {
 		t.Errorf("checkEdgePostUp on rendered edge wg0.conf: %v", err)
@@ -209,7 +209,7 @@ func TestEdgeNginxConf(t *testing.T) {
 	if !strings.Contains(conf, "\nstream {\n") || !strings.Contains(conf, server) {
 		t.Errorf("nginx.conf lacks the 443 pass-through:\n%s", conf)
 	}
-	// Read-only nginx (S3 sketch): /etc/nginx holds only this file, and
+	// Read-only nginx: /etc/nginx holds only this file, and
 	// only /tmp and /var/cache/nginx are writable.
 	for _, bad := range []string{"include", "http {", "access_log /", "ssl"} {
 		if strings.Contains(conf, bad) {

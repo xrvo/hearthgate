@@ -79,10 +79,10 @@ func mgmtTestRequest(c net.Conn) (string, error) {
 	return string(b), err
 }
 
-// CM2 / SR8 / CY9: connections from mgmt, DMZ or link-local peers, or with an
+// Connections from mgmt, DMZ or link-local peers, or with an
 // unparseable peer, are closed before TLS or HTTP, whichever local address
 // they reached; any other peer is served, on the mgmt address too (Docker
-// Desktop forwards the published port there at random, CY8).
+// Desktop forwards the published port there at random).
 func TestRefuseMgmt(t *testing.T) {
 	ln := pipeListener{conns: make(chan net.Conn, 4), closed: make(chan struct{}), once: &sync.Once{}}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "served") })}
@@ -127,7 +127,7 @@ func TestRefuseMgmt(t *testing.T) {
 		}
 	}
 
-	// CY9: a LAN peer is served whichever local address it reached, the mgmt
+	// A LAN peer is served whichever local address it reached, the mgmt
 	// address included (Docker Desktop's forward from 192.168.65.1, a LAN
 	// client, the lan gateway).
 	for _, local := range []string{
@@ -157,7 +157,7 @@ func TestRefuseMgmt(t *testing.T) {
 	}
 }
 
-// SR8 / CY9: a peer on any network of an interface carrying a
+// A peer on any network of an interface carrying a
 // config.MgmtSubnet address (such as an IPv6 ULA) or with that interface's
 // zone is refused; a peer on another ULA is served, whatever it reached.
 func TestRefuseMgmtInterfaceAddrsAndZones(t *testing.T) {
@@ -194,7 +194,7 @@ func TestRefuseMgmtInterfaceAddrsAndZones(t *testing.T) {
 	}
 }
 
-// CY9: interface addresses become their masked networks, whatever form the
+// Interface addresses become their masked networks, whatever form the
 // kernel reports them in.
 func TestIfacePrefix(t *testing.T) {
 	v4 := net.ParseIP("10.210.2.129") // 16-byte form

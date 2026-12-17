@@ -50,7 +50,7 @@ const (
 type edgeSteps struct {
 	compose func(ctx context.Context, c *remote.Client, cfg *config.Settings, p project.Progress, action string) error
 	// send installs or updates the edge with edge's files (by path in the
-	// edge directory), sending only those that differ (CH2), after asking
+	// edge directory), sending only those that differ, after asking
 	// what the edge directory holds (project.SendEdge).
 	send       func(ctx context.Context, c *remote.Client, cfg *config.Settings, edge render.Files, owner project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error)
 	waitTunnel func(ctx context.Context, c *remote.Client, cfg *config.Settings, wait time.Duration, p project.Progress) error
@@ -58,7 +58,7 @@ type edgeSteps struct {
 	query      func(ctx context.Context, c *remote.Client, cfg *config.Settings, paths []string) (*project.EdgeState, error)
 	preflight  func(ctx context.Context, c *remote.Client, cfg *config.Settings, onFinding func(project.Finding)) []project.Finding
 	probeHome  func(ctx context.Context, c *remote.Client, cfg *config.Settings, onFinding func(project.Finding)) []project.Finding
-	// capture is the connection test's first contact (CH1): the host key
+	// capture is the connection test's first contact: the host key
 	// the VPS presents, without signing in.
 	capture func(ctx context.Context, c *remote.Client) (*remote.HostKey, error)
 	// public runs the checks that need no SSH: DNS and the public endpoints.
@@ -303,8 +303,8 @@ func (s *server) edgeDownPost(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Install the edge files
 
-// pushSpec installs the edge files as the last Apply rendered them (CB8:
-// edge-applied.json), sending only those that differ on the edge (CH2), and
+// pushSpec installs the edge files as the last Apply rendered them
+// (edge-applied.json), sending only those that differ on the edge, and
 // waits for home to connect when the tunnel restarted. update retitles it
 // "Update the edge to match": the edge drifted from what Hearthgate wrote,
 // or runs older images.
@@ -361,7 +361,7 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remot
 	return opResult{}, nil
 }
 
-// sendEdgeFiles sends the edge bundle's files that differ there (CH2), then
+// sendEdgeFiles sends the edge bundle's files that differ there, then
 // marks the files the edge has now, sent or already there, in
 // edge-copied.json. Its error says whether the edge took the files; it is a
 // *project.EdgeDirTaken when the edge directory holds files Hearthgate
@@ -396,7 +396,7 @@ func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Settings, c *re
 	return err
 }
 
-// sendEdgeOverSSH is Apply's edge half (CB8's seam): with SSH on, it sends
+// sendEdgeOverSSH is Apply's edge half: with SSH on, it sends
 // the edge the files Apply just kept and runs what they need, then waits
 // for home to connect when the tunnel restarted. A tunnel that doesn't come
 // back is left to the checks after it. Without SSH it is the manual path.
@@ -420,7 +420,7 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 }
 
 // rollbackEdgeOverSSH sends prev (the previous edge files from before Apply)
-// back to the edge over SSH after a stopped Apply (UX21a).
+// back to the edge over SSH after a stopped Apply.
 func rollbackEdgeOverSSH(ctx context.Context, o *opsState, cfg *config.Settings, prev render.Files, p project.Progress) error {
 	if cfg.Edge.SSH == nil {
 		return nil
@@ -665,7 +665,7 @@ type remoteView struct {
 	Access      sshAccessView
 	Status      *edgeStatusView
 	Stale       []string // edge files changed while SSH was off
-	Drift       []string // edge files changed on the VPS since Hearthgate wrote them (CH2)
+	Drift       []string // edge files changed on the VPS since Hearthgate wrote them
 	Outdated    []imageRow
 	ConfirmStop bool
 	Running     bool // the last answer says both containers run

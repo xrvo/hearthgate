@@ -119,7 +119,7 @@ func (p *Project) Prepare(ctx context.Context, s *config.Settings, st *state.Sta
 	if err != nil {
 		return nil, err
 	}
-	// UX14: caddy.json with the hold and the kick in place (caddyhold.go).
+	// caddy.json with the hold and the kick in place (caddyhold.go).
 	files, err := render.RenderAll(p.caddyMarks().input(render.Input{Settings: s, State: st, EdgeIP: edge.IP, Images: images}))
 	if err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func (v Volumes) homeDiffers(key string, f render.File) (old []byte, mode fs.Fil
 	return old, info.Mode().Perm(), !bytes.Equal(old, f.Content) || info.Mode().Perm() != f.Mode, nil
 }
 
-// Compare lists the S3 files that differ from what is in place, each with
+// Compare lists the rendered files that differ from what is in place, each with
 // its action: home files against the volumes under Out, and, when edgeHas
 // isn't nil, edge files against edgeHas (the edge's files by key, as last
 // sent or marked; a key missing from it is pending, so an empty map makes
@@ -165,7 +165,7 @@ func (p *Project) Compare(files render.Files, edgeHas map[string][]byte) (Change
 		f := files[key]
 		action, ok := render.FileAction[key]
 		if !ok {
-			return nil, fmt.Errorf("%s is not an S3 file", key)
+			return nil, fmt.Errorf("%s is not a file Hearthgate renders", key)
 		}
 		var (
 			old     []byte
@@ -298,7 +298,7 @@ func (p *Project) ApplyPlan(plan *Plan, edgeHas map[string][]byte, saveKeys bool
 
 func (p *Project) applyPlanLocked(plan *Plan, edgeHas map[string][]byte, saveKeys bool, progress Progress) (Changes, error) {
 	if !saveKeys {
-		// SC1: check state.json directly so permission/I/O errors or
+		// Check state.json directly so permission/I/O errors or
 		// non-regular entries are propagated instead of skipping ErrKeysChanged.
 		if data, err := p.readData(stateName); err == nil {
 			cur, err := state.Parse(data, p.StatePath())

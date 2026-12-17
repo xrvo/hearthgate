@@ -13,7 +13,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// UX21a: when SendEdge fails before copying to the edge, Apply puts home's
+// When SendEdge fails before copying to the edge, Apply puts home's
 // files, vps-ip.json and edge-applied.json back to their previous content and
 // keeps the pending edits intact so "Try again" works.
 func TestApplyRollbackHomeWhenSendEdgeFails(t *testing.T) {
@@ -92,7 +92,7 @@ func TestApplyRollbackHomeWhenSendEdgeFails(t *testing.T) {
 	}
 }
 
-// UX21a: when SendEdge already copied files onto the edge before failing (or a
+// When SendEdge already copied files onto the edge before failing (or a
 // post-send step fails/cancels), Apply restores BOTH home files AND edge files
 // using the pre-Apply snapshot (with a non-cancelled context on cancellation).
 func TestApplyRollbackHomeAndEdgeAfterEdgeCopied(t *testing.T) {
@@ -159,7 +159,7 @@ func TestApplyRollbackHomeAndEdgeAfterEdgeCopied(t *testing.T) {
 	}
 }
 
-// UX21a: when a post-send cancellation happens during checks, Apply still rolls
+// When a post-send cancellation happens during checks, Apply still rolls
 // back both home and edge using a fresh bounded context (context.WithoutCancel).
 func TestApplyRollbackOnPostSendCancel(t *testing.T) {
 	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
@@ -204,7 +204,7 @@ func TestApplyRollbackOnPostSendCancel(t *testing.T) {
 	}
 }
 
-// UX21a: if restoring the edge fails during rollback, the message says honestly
+// If restoring the edge fails during rollback, the message says honestly
 // that home was restored while the edge could not be put back.
 func TestApplyRollbackPartialFailureHonestMessage(t *testing.T) {
 	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
@@ -223,7 +223,7 @@ func TestApplyRollbackPartialFailureHonestMessage(t *testing.T) {
 	}
 }
 
-// UX21a: while the setup wizard is open, the top-bar control and slide-over
+// While the setup wizard is open, the top-bar control and slide-over
 // drawer are hidden, and wizard operations do not show as a red failure control
 // once the wizard closes.
 func TestTopBarControlHiddenDuringWizardAndIgnoresWizardOps(t *testing.T) {

@@ -1,5 +1,5 @@
 // The wizard's last step, Install the edge, in three sub-steps with a page
-// each (/setup/install/<sub>, UX12).
+// each (/setup/install/<sub>).
 //
 // Over SSH ("recommended"): Connect (the user names the SSH user, authorises
 // Hearthgate's own deploy key and verifies SSH, which pins the host key on
@@ -253,7 +253,7 @@ type wizWatch struct {
 }
 
 // wizItem is one line of the checklist. State is ok, warn, run, wait or fail.
-type wizItem struct{ ID, Label, Sub, State, More string } // More: UX14, the authority's own words
+type wizItem struct{ ID, Label, Sub, State, More string } // More: the authority's own words
 
 // wizardInstallPage builds the install step for the page and for its live
 // regions: sub-step sub, or Generate's status page with "". how is the path
@@ -665,7 +665,7 @@ type watchInput struct {
 	// the tunnel first seen up; zero while they aren't.
 	EdgeSince, TunnelSince time.Time
 
-	// UX14: Held while caddy.json asks for no certificate yet; Cert is what
+	// Held while caddy.json asks for no certificate yet; Cert is what
 	// Caddy's TLS log says about Host.
 	Held bool
 	Cert project.CertLog
@@ -682,7 +682,7 @@ func edgeAnswers(p monitor.ProbeSample) bool {
 }
 
 // tunnelUp reports whether Hearthgate's probe of gateway:45899 got the edge's
-// answer through the tunnel (CM2).
+// answer through the tunnel.
 func tunnelUp(g monitor.GatewaySample) bool { return g.TunnelUp() }
 
 // certAnswers reports whether the probe saw the hostname answer with a
@@ -696,7 +696,7 @@ func certAnswers(p monitor.ProbeSample) bool {
 }
 
 // watchItems is the checklist: the three things home can see, each waiting
-// for the one before. (The install itself is the sub-step before, UX12.)
+// for the one before. (The install itself is the sub-step before.)
 func watchItems(in watchInput) []wizItem {
 	cfg := in.Cfg
 	var items []wizItem
@@ -747,7 +747,7 @@ func watchItems(in watchInput) []wizItem {
 	if in.Held {
 		cert.Sub = "Caddy asks for it once the edge answers and the tunnel is up"
 	}
-	// UX14: Caddy's own reason, from a try made since the tunnel came up.
+	// Caddy's own reason, from a try made since the tunnel came up.
 	cause, raw, hasCause := "", "", false
 	if !in.TunnelSince.IsZero() && !in.Cert.ErrAt.Before(in.TunnelSince) {
 		cause, raw, hasCause = project.CertCause(in.Cert, host, cfg.TLS.CA, in.Now)
@@ -774,7 +774,7 @@ func watchItems(in watchInput) []wizItem {
 	return items
 }
 
-// askingText is the certificate row while Caddy asks for it (UX14).
+// askingText is the certificate row while Caddy asks for it.
 func askingText(ca, host string) string {
 	switch ca {
 	case config.CAInternal:
@@ -828,9 +828,9 @@ func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
 	edgeOK := in.HasPro && edgeAnswers(in.Probe)
 	tunOK := in.HasGW && tunnelUp(in.GW)
 	if tunOK {
-		s.ops.settleTunnelWait(in.GW) // CX6: an install that only timed out waiting for home ended well
+		s.ops.settleTunnelWait(in.GW) // an install that only timed out waiting for home ended well
 	}
-	// UX14: the path exists, so Caddy's first try can succeed.
+	// The path exists, so Caddy's first try can succeed.
 	if edgeOK && tunOK {
 		s.releaseCaddyHold("the edge answers and the tunnel is up")
 	}
@@ -1000,11 +1000,11 @@ func (wz *wizard) complete() {
 	if already && !wz.s.wizardMarked() {
 		return
 	}
-	wz.s.releaseCaddyHold("the setup is done") // UX14: already released at Go live, unless it failed then
+	wz.s.releaseCaddyHold("the setup is done") // already released at Go live, unless it failed then
 	if err := wz.s.state.Remove(fileWizardRun); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		wz.s.log.Printf("setup: %v", err)
 	}
-	wz.s.startWatching() // UX3
+	wz.s.startWatching()
 }
 
 // edgeAppliedAt returns edge-applied.json's timestamp when wz.genEnd is zero

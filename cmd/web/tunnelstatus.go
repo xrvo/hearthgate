@@ -1,11 +1,10 @@
-// Ticket CR1: what the UI says when the tunnel is down, and the changed VPS
-// address (plan C step 4; S3-step4-recovery.md § What the UI says, § A
-// changed VPS address). tunnelMessages turns the latest probe of
+// What the UI says when the tunnel is down, and the changed VPS address.
+// tunnelMessages turns the latest probe of
 // gateway:45899, with SSH the latest edge poll, and the address watch
 // (internal/monitor/addrwatch.go) into the notices of the "tunnel-status"
 // partial (templates/partials/tunnelstatus.tmpl), on the Dashboard and the
 // Edge page. rewriteAddress is the watch's Rewrite: it puts the VPS's new IP
-// into home's wg0.conf through Prepare and ApplyPlan (CB7), and with SSH
+// into home's wg0.conf through Prepare and ApplyPlan, and with SSH
 // starts "Install the edge files", which sends only what differs there.
 
 package main
@@ -58,7 +57,7 @@ type tunnelInput struct {
 	Edge     *monitor.EdgeSample // the latest edge poll when SSH is on and it is fresh, else nil
 	WGPort   int
 	Change   *monitor.AddressChange
-	Updating bool // UX17: an SSH Apply is updating the edge; suppress TunnelOldFiles warning
+	Updating bool // an SSH Apply is updating the edge; suppress TunnelOldFiles warning
 }
 
 // tunnelMessages is the step 4 table, row by row, plus the changed address.
@@ -180,7 +179,7 @@ func addressMessage(c monitor.AddressChange, ssh bool) tunnelMsg {
 
 // tunnelView is the notices for the Dashboard and the Edge page.
 func (s *server) tunnelView(csrf string) *tunnelView {
-	if !s.setupDone() { // UX3: no tunnel to report on before setup
+	if !s.setupDone() { // no tunnel to report on before setup
 		return nil
 	}
 	rd := s.reader()
@@ -222,7 +221,7 @@ func (s *server) newAddressWatch() *monitor.AddressWatch {
 		Name:   s.vpsName,
 		Lookup: s.ops.lookupUncached,
 		Latest: func() (monitor.GatewaySample, bool) {
-			if !s.setupDone() { // UX3: no VPS address to watch before setup
+			if !s.setupDone() { // no VPS address to watch before setup
 				return monitor.GatewaySample{}, false
 			}
 			return s.reader().LatestGateway()

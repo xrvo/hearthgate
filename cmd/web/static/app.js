@@ -118,7 +118,7 @@ if (main && window.EventSource) {
   addEventListener("pageshow", (e) => { if (e.persisted && !es) startStream(); });
 }
 
-// ---- Changes panel (UX21a, UX21b) ---------------------------------------
+// ---- Changes panel ------------------------------------------------------
 function syncTab(box, tab) {
   if (!box || !tab) return;
   box.dataset.tab = tab;
@@ -268,7 +268,7 @@ document.addEventListener("click", (e) => {
   pressed();
 });
 
-// ---- Certificate switch (UX13, UX18) ------------------------------------
+// ---- Certificate switch -------------------------------------------------
 function caSync(form) {
   const picked = form.querySelector("input[name=ca]:checked"), btn = form.querySelector("[data-switch]");
   if (!picked || !btn) return;

@@ -19,7 +19,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// Ticket P2: the install step, over SSH and by hand, and the watch for the
+// The install step, over SSH and by hand, and the watch for the
 // edge.
 
 const wizHostKey = wizAddr + " ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -73,7 +73,7 @@ func TestWizardSSHPath(t *testing.T) {
 			t.Errorf("no %q:\n%s", want, p)
 		}
 	}
-	// UX19: Connect reads top to bottom: user -> authorise -> Advanced -> Verify SSH -> result.
+	// Connect reads top to bottom: user -> authorise -> Advanced -> Verify SSH -> result.
 	order := []string{`id="su"`, "Authorise Hearthgate’s key", `id="ssh-port"`, `id="setup-verify"`, `id="setup-ssh"`}
 	for i := 1; i < len(order); i++ {
 		a, b := strings.Index(p, order[i-1]), strings.Index(p, order[i])
@@ -107,7 +107,7 @@ func TestWizardSSHPath(t *testing.T) {
 	}
 	p = w.page("/install/connect?user=ubuntu")
 	// Passed: Continue is the action; Verify SSH is quiet, folded away and
-	// not disabled now that the test has ended (UX12).
+	// not disabled now that the test has ended.
 	for _, want := range []string{"Signed in as", `<a class="btn" href="/setup/install/install">Continue</a>`, "Pinned the VPS’s host key <span class=\"mono wrap\">" + htmlText(fpOf(t, wizHostKey)),
 		"<summary>Change the user or check again</summary>", `<button class="btn2" type="submit">Verify SSH</button>`} {
 		if !strings.Contains(p, want) {
@@ -285,7 +285,7 @@ func TestWizardAdvancedOptions(t *testing.T) {
 	if !strings.Contains(withoutSpans(p), "ssh -p 2222 ubuntu@"+wizAddr) || !strings.Contains(p, `value="edge2"`) {
 		t.Errorf("the authorising command ignores the port or dir:\n%s", p)
 	}
-	// A stale form is refused, like every P0 save.
+	// A stale form is refused, like every config save.
 	r = w.post("/setup/ssh/test", url.Values{"user": {"ubuntu"}, "dir": {"edge3"}, configHashField: {strings.Repeat("0", 64)}})
 	wantStatus(t, r, http.StatusConflict)
 	if dir, port := w.s.wizard().installOptions(parseOK(t, w.configText())); dir != "edge2" || port != 2222 {
@@ -418,7 +418,7 @@ func TestWatchItems(t *testing.T) {
 			"edge=ok tunnel=run cert=wait", nil},
 		{"tunnel up", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, EdgeSince: now.Add(-time.Minute), TunnelSince: now.Add(-10 * time.Second)},
 			"edge=ok tunnel=ok cert=run", map[string]string{"tunnel": "the edge answered through the tunnel 4 s ago", "cert": "Asking Let’s Encrypt for " + wizHost + "’s certificate"}},
-		// UX14: the hold, and Caddy's own reason from its TLS log.
+		// The hold, and Caddy's own reason from its TLS log.
 		{"tunnel up, still held", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-time.Second), Held: true},
 			"edge=ok tunnel=ok cert=run", map[string]string{"cert": "Caddy asks for it once the edge answers and the tunnel is up"}},
 		{"self-signed, asking", watchInput{HasPro: true, Probe: answering, HasGW: true, GW: up, TunnelSince: now.Add(-time.Second),
@@ -508,7 +508,7 @@ func TestWizardWatchesFromTheStore(t *testing.T) {
 	if strings.Contains(html, `http-equiv="refresh"`) {
 		t.Errorf("Go live still refreshes once done:\n%s", html)
 	}
-	// UX19: rendering the all-pass state closes the wizard (POST-free) and
+	// Rendering the all-pass state closes the wizard (POST-free) and
 	// marks the manual edge files as copied.
 	if w.s.wizardMarked() {
 		t.Error("the wizard is still open after all-pass Go live")
@@ -523,7 +523,7 @@ func TestWizardWatchesFromTheStore(t *testing.T) {
 	wantRedirect(t, w.post("/setup/finish", nil), "/")
 }
 
-// UX19: when SSE renders setup-watch with all three rows passing, the server
+// When SSE renders setup-watch with all three rows passing, the server
 // finishes the wizard AND subsequent SSE renders keep showing the finished
 // checklist + data-go="/" (never blanking it after fileWizardRun is removed).
 func TestWizardSSEKeepsWatchAfterComplete(t *testing.T) {
@@ -679,7 +679,7 @@ func TestWizardLiveRegions(t *testing.T) {
 	}
 }
 
-// UX12: a button that waits for an operation is in a live region, so it
+// A button that waits for an operation is in a live region, so it
 // comes back when the operation ends; while one runs it is disabled.
 func TestWizardButtonsFollowTheOperation(t *testing.T) {
 	w := newGeneratedHarness(t)
@@ -785,7 +785,7 @@ func TestWizardInstallSubSteps(t *testing.T) {
 			t.Errorf("%s: no rail or no Skip link:\n%s", sub, p)
 		}
 	}
-	// UX19: the first sub-step of each path links Back to Certificates.
+	// The first sub-step of each path links Back to Certificates.
 	for _, sub := range []string{subConnect, subDownload} {
 		if p := w.page("/install/" + sub); !strings.Contains(p, `<a class="tlink" href="/setup/certificates">Back</a>`) {
 			t.Errorf("%s does not link Back to /setup/certificates:\n%s", sub, p)
@@ -982,7 +982,7 @@ func (w *wizHarness) timedOutInstall(pushFails bool) *opRun {
 	return run
 }
 
-// CX6: an install that only timed out waiting for home ends well once a
+// An install that only timed out waiting for home ends well once a
 // probe through the tunnel answers after it; a failed send, or a tunnel
 // still down, keeps the failure.
 func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
@@ -1008,7 +1008,7 @@ func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
 	if it := install(); it.OK {
 		t.Fatalf("install with the tunnel down: %+v", it)
 	}
-	if body := w.page("/install/install"); !strings.Contains(body, "Home has not connected") { // UX12/UX21a: wizard ops live in the wizard's Install page
+	if body := w.page("/install/install"); !strings.Contains(body, "Home has not connected") { // wizard ops live in the wizard's Install page
 		t.Errorf("the wizard hides a real failure:\n%s", body)
 	}
 
@@ -1032,7 +1032,7 @@ func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
 	}
 }
 
-// CX6: the server settles on gateway samples without any page open.
+// The server settles on gateway samples without any page open.
 func TestOpSettleFollowsTheStore(t *testing.T) {
 	w := newGeneratedHarness(t)
 	run := w.timedOutInstall(false)

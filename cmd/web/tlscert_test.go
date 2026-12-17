@@ -173,7 +173,7 @@ func TestFingerprintAndPinFormat(t *testing.T) {
 	}
 }
 
-// TestCertRefusesSymlinksAndOversized verifies SEC-34: symlinked or directory
+// TestCertRefusesSymlinksAndOversized verifies that symlinked or directory
 // tls.crt/tls.key and files exceeding maxCertFileBytes are refused cleanly.
 func TestCertRefusesSymlinksAndOversized(t *testing.T) {
 	// Generate a valid cert+key pair in a separate directory.

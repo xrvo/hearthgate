@@ -26,7 +26,7 @@ stream {
 		proxy_pass {{.WireGuardIP}}:{{.HTTPPort}};
 		proxy_protocol on;
 	}
-{{- /* CM1: every value below passed config.CheckAgents or is a constant. */}}
+{{- /* Every value below passed config.CheckAgents or is a constant. */}}
 {{- if .Agents}}
 
 	# Monitoring agents. Hubs at home dial gateway:<port>; both WireGuards forward the port here. Each

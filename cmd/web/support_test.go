@@ -72,12 +72,12 @@ func supportFixture(t *testing.T, c *configHarness, st *fake.Store) (secrets []s
 	public, _ = keys.Public(s3.EdgePrivate)
 
 	b, _ := planB.Encode()
-	writeTestFile(t, filepath.Join(c.s.dir, "state.json"), string(b)) // CB6: flat in the data directory
+	writeTestFile(t, filepath.Join(c.s.dir, "state.json"), string(b)) // flat in the data directory
 	writeTestFile(t, filepath.Join(gen, "state.json.bak"), string(b))
 	b, _ = s3.Encode()
 	writeTestFile(t, filepath.Join(data, "state.json"), string(b))
 
-	// Rendered files, home's and the kept edge ones (CB8), and a stray copy
+	// Rendered files, home's and the kept edge ones, and a stray copy
 	// of the keys.
 	edge := render.Files{render.EdgeNginxConf: {Content: []byte("return \"" + render.EdgeAnswer(strings.Repeat("a", 64)) + "\";\n")}}
 	for _, k := range []string{render.EdgeCompose, render.EdgeRules} {
@@ -129,7 +129,7 @@ func supportFixture(t *testing.T, c *configHarness, st *fake.Store) (secrets []s
 	now := c.s.now()
 	st.AddEvent(monitor.Event{At: now.Add(-time.Hour), Kind: monitor.EventApplied, Message: "pasted " + s3.EdgePrivate + "\n" + sshKey + " " + string(pw)})
 	st.AddEvent(monitor.Event{At: now.Add(-2 * time.Hour), Kind: monitor.EventTunnelDown})
-	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp}) // CM2: the sample is the 45899 probe now
+	st.AddGateway(monitor.GatewaySample{At: now, Status: monitor.TunnelUp}) // the sample is the 45899 probe now
 	st.AddEdge(monitor.EdgeSample{At: now, Installed: true})
 
 	for _, k := range []*state.State{planB, s3} {
@@ -235,7 +235,7 @@ func TestSupportBundleHoldsNoKeyMaterial(t *testing.T) {
 		}
 	}
 
-	// SR4: setup-code invalidates HTTP sessions when present, so check its
+	// Setup-code invalidates HTTP sessions when present, so check its
 	// redaction directly through supportEntries.
 	codeHash := hashCode("ABCDEFGHJKLMNPQR")
 	writeTestFile(t, filepath.Join(c.s.state.Name(), fileSetupCode), codeHash)
@@ -287,10 +287,10 @@ func TestSupportBundleNeedsASession(t *testing.T) {
 	}
 }
 
-// SR5: cover 76-col & truncated PEM blocks (SEC-10b), JSON-escaped/URL/HTML/
-// unpadded variants & base64-encoded edge-onedge.json Files (SEC-10c), and
+// Cover 76-col & truncated PEM blocks, JSON-escaped/URL/HTML/
+// unpadded variants & base64-encoded edge-onedge.json Files, and
 // multi-root scanning, symlink refusal, corrupt state.json fallback, sess.csrf
-// and edge-applied.json in isSupportSecret (SEC-17b).
+// and edge-applied.json in isSupportSecret.
 func TestSupportRedactionHardening(t *testing.T) {
 	c, st, _ := p6(t)
 	data := c.s.state.Name()
@@ -433,7 +433,7 @@ func TestSupportRedactionHardening(t *testing.T) {
 	}
 }
 
-// SC5: before setup is done, Support bundle highlights its own setup-nav item
+// Before setup is done, Support bundle highlights its own setup-nav item
 // and links back to /setup; after setup it uses Settings.
 func TestSupportNavAndBackLink(t *testing.T) {
 	h := newHarness(t)

@@ -24,7 +24,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/render"
 )
 
-// Ticket P2: the setup wizard.
+// The setup wizard.
 
 const (
 	wizAddr = "203.0.113.5"
@@ -297,7 +297,7 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	if !strings.Contains(r.Body.String(), "“not an address!” isn’t an IP address or a hostname. Enter the VPS’s public IP address") {
 		t.Errorf("config.ParseSettings's message is lost:\n%s", r.Body)
 	}
-	if strings.Contains(r.Body.String(), "edge.address") { // CX6: the internal key stays out of sight
+	if strings.Contains(r.Body.String(), "edge.address") { // the internal key stays out of sight
 		t.Errorf("the message names edge.address:\n%s", r.Body)
 	}
 	r = w.save("vps", url.Values{"addr": {"vps\x01.example.com"}, "wg-port": {"51820"}})
@@ -313,7 +313,7 @@ func TestWizardStepsValidateByField(t *testing.T) {
 	if !strings.Contains(r.Body.String(), "<details open>") {
 		t.Error("Advanced stays closed over its own problem")
 	}
-	// CB8: 443 and 80 are fixed; the step asks for neither.
+	// 443 and 80 are fixed; the step asks for neither.
 	if body := w.page("/vps"); strings.Contains(body, "https-port") || !strings.Contains(body, "443/tcp, 80/tcp") || !strings.Contains(body, `placeholder="203.0.113.7 or vps.example.net"`) {
 		t.Errorf("the VPS step still asks for the web ports:\n%s", body)
 	}
@@ -471,7 +471,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 			t.Errorf("certificates: no %q\n%s", want, certs)
 		}
 	}
-	// UX19: 4-step stepper, no Review step.
+	// 4-step stepper, no Review step.
 	if n := strings.Count(certs, `aria-label="Step `); n != 4 {
 		t.Errorf("stepper has %d steps, want 4", n)
 	}
@@ -495,7 +495,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 	if !strings.HasPrefix(w.readConfigFile(), "# Managed by the Hearthgate web UI") {
 		t.Error("the file isn't the UI's canonical form")
 	}
-	// The file is the UI's: P0 sees it as managed, and nothing is pending.
+	// The file is the UI's: the config editor sees it as managed, and nothing is pending.
 	if f, err := w.s.configEdit().load(); err != nil || !f.Managed() {
 		t.Errorf("load: %v %v", f, err)
 	}
@@ -503,7 +503,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 		t.Errorf("the wizard's own save is pending: %v", edits)
 	}
 	// Both key pairs, the resolved address, home's files in their volumes
-	// and the edge files kept (CB8).
+	// and the edge files kept.
 	for _, p := range []string{filepath.Join(w.s.dir, "state.json"), filepath.Join(w.s.dir, "vps-ip.json"),
 		filepath.Join(w.s.state.Name(), fileEdgeApplied), filepath.Join(w.s.out, "wireguard", "wg0.conf"),
 		filepath.Join(w.s.out, "wireguard", "home-noflush.rules"), filepath.Join(w.s.out, "caddy", "caddy.json")} {
@@ -521,7 +521,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 	if p := w.page("/install"); !strings.Contains(run.Result.More, "Home’s WireGuard and Caddy pick up their files by themselves") || strings.Contains(p, "restart wireguard") {
 		t.Errorf("the install step should say home's WireGuard needs no restart:\n%s", p)
 	}
-	// CB2: there is no .env, and nothing advises about one.
+	// There is no .env, and nothing advises about one.
 	if _, err := os.Stat(filepath.Join(w.s.dir, ".env")); !os.IsNotExist(err) {
 		t.Errorf(".env: %v", err)
 	}
@@ -543,7 +543,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 	if !strings.Contains(p, "Let Hearthgate sign in to your VPS") {
 		t.Errorf("not at the install step:\n%s", p)
 	}
-	// UX19: after Generate, stepper links back to VPS, Hostname, and Certificates,
+	// After Generate, stepper links back to VPS, Hostname, and Certificates,
 	// and Connect has a Back link to Certificates.
 	for _, want := range []string{`href="/setup/vps"`, `href="/setup/hostname"`, `href="/setup/certificates"`, `<a class="tlink" href="/setup/certificates">Back</a>`} {
 		if !strings.Contains(p, want) {
@@ -552,7 +552,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 	}
 }
 
-// UX19: after Generate, the user can step back to VPS/Hostname/Certificates
+// After Generate, the user can step back to VPS/Hostname/Certificates
 // (seeded from hearthgate.yml even after a restart), edit values, and
 // "Generate again" while keeping the existing tunnel keys.
 func TestWizardBackAfterGenerateKeepsKeys(t *testing.T) {
@@ -620,7 +620,7 @@ func TestWizardBackAfterGenerateKeepsKeys(t *testing.T) {
 	}
 }
 
-// Traffic stats were removed (plan C decision 12): the certificates preview
+// Traffic stats were removed: the certificates preview
 // has no toggle, and the file the wizard writes has no monitoring section.
 func TestWizardWritesNoTraffic(t *testing.T) {
 	w := newWizHarness(t)
@@ -707,7 +707,7 @@ func TestWizardFinishClosesTheWizard(t *testing.T) {
 	}
 }
 
-// UX12: no map anywhere in the wizard; Back is a quiet text link.
+// No map anywhere in the wizard; Back is a quiet text link.
 func TestWizardHasNoMap(t *testing.T) {
 	w := newWizHarness(t)
 	for _, step := range []string{"vps", "hostname", "certificates"} {
@@ -780,7 +780,7 @@ func TestWizardColourPairs(t *testing.T) {
 	}
 }
 
-// TestWizardRunMarkerSymlinkRefusedAndReplaced verifies SEC-34: a symlinked
+// TestWizardRunMarkerSymlinkRefusedAndReplaced verifies that a symlinked
 // wizard-run is not treated as marked by wizardMarked and is atomically
 // replaced (never followed) when setupGenerate writes it.
 func TestWizardRunMarkerSymlinkRefusedAndReplaced(t *testing.T) {

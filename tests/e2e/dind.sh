@@ -35,7 +35,7 @@
 # - Engines before 28 (DIND_IMAGE=docker:25.0-dind) load br_netfilter, which
 #   is the host's kernel module: it stays loaded after the sandbox goes, and
 #   case 80 on this host then skips its DROP-counter checks until
-#   `sudo modprobe -r br_netfilter` (DK8).
+#   `sudo modprobe -r br_netfilter`.
 set -euo pipefail
 
 BACKEND=${1:-iptables}

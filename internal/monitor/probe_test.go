@@ -306,7 +306,7 @@ func TestProbeClassification(t *testing.T) {
 		{name: "certificate: wrong name, verified", setup: probeSetup{roots: roots},
 			port: func(t *testing.T) int { return gatewayPort(t, other, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: other.Leaf.NotAfter,
-			message: "the certificate is for a different name"}, // UX13: was Go's "is not valid"
+			message: "the certificate is for a different name"}, // was Go's "is not valid"
 		{name: "certificate: expired, not verified", ca: config.CAInternal,
 			port: func(t *testing.T) int { return gatewayPort(t, expired, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: expired.Leaf.NotAfter,
@@ -314,7 +314,7 @@ func TestProbeClassification(t *testing.T) {
 		{name: "certificate: expired, verified", setup: probeSetup{roots: roots},
 			port: func(t *testing.T) int { return gatewayPort(t, expired, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: expired.Leaf.NotAfter,
-			message: "the certificate expired on 2026-11-24"}, // UX13: was Go's "is not valid"
+			message: "the certificate expired on 2026-11-24"}, // was Go's "is not valid"
 		{name: "certificate: untrusted chain",
 			port: func(t *testing.T) int { return gatewayPort(t, good, status(200)) },
 			hop:  project.HopCertificate, status: project.StatusFail, expiry: good.Leaf.NotAfter,
@@ -783,7 +783,7 @@ func TestProbeConcurrent(t *testing.T) {
 	}
 }
 
-// TestProbeRefusesBlockedEndpointIPs verifies SEC-33: PublicProbe's default
+// TestProbeRefusesBlockedEndpointIPs verifies that PublicProbe's default
 // dialer enforces config.ValidEndpointIP before connecting, refusing loopback,
 // link-local and Hearthgate internal subnets.
 func TestProbeRefusesBlockedEndpointIPs(t *testing.T) {
@@ -820,7 +820,7 @@ func TestProbeRefusesBlockedEndpointIPs(t *testing.T) {
 }
 
 // withoutExact is hints without TLSFailure's last one, Go's own words for the
-// error (UX13), which a made-up error can't match.
+// error, which a made-up error can't match.
 func withoutExact(hints []string) []string {
 	var out []string
 	for _, h := range hints {

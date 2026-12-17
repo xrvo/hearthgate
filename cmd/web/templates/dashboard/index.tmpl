@@ -9,9 +9,9 @@ every minute. */}}
 {{define "head"}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
-{{template "update-notice" $.Update}}{{/* CX4 */}}
-{{template "route-notice" $.Route}}{{/* DK3 */}}
-<div id="dash-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>{{/* CR1 */}}
+{{template "update-notice" $.Update}}
+{{template "route-notice" $.Route}}
+<div id="dash-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>
 <div class="dashhead">
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
 <div class="seg" role="group" aria-label="Time range">

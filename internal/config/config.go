@@ -56,7 +56,7 @@ func orDefault(v, def int) int {
 func validPort(p int) bool { return p >= 1 && p <= 65535 }
 
 // ValidAddress and ValidSSHUser are the grammars of an SSH host (as
-// edge.address) and user. CH1: internal/remote checks them again before a
+// edge.address) and user. internal/remote checks them again before a
 // value reaches x/crypto/ssh.
 func ValidAddress(s string) bool { return len(s) <= MaxAddressLen && validAddress(s) }
 
@@ -72,7 +72,7 @@ func validAddress(s string) bool {
 }
 
 // ValidTargetHost reports whether host is a valid single-label Docker
-// container/service name (or HostTarget for agents). SR3: dots are refused
+// container/service name (or HostTarget for agents). Dots are refused
 // so IPv4 literals and external/metadata FQDNs cannot reach Caddy or edge
 // nginx; integer/hex/octal IPv4 encodings and Hearthgate's own service names
 // are refused too.

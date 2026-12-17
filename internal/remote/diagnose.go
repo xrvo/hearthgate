@@ -18,8 +18,7 @@ import (
 )
 
 // maxLineBytes caps what lineWriter buffers without seeing a newline, so a
-// newline-free stream from a compromised VPS cannot grow memory unboundedly
-// (SR1).
+// newline-free stream from a compromised VPS cannot grow memory unboundedly.
 const maxLineBytes = 16 << 10
 
 // lineWriter hands what is written to it to fn one line at a time, cleaned.
@@ -117,7 +116,7 @@ var (
 )
 
 // classifyConn recognises why a connection failed, from the error's type
-// (CS4: no OpenSSH text to match any more).
+// (no OpenSSH text to match any more).
 func classifyConn(err error) problem {
 	var keyErr *knownhosts.KeyError
 	var dnsErr *net.DNSError
@@ -150,7 +149,7 @@ func classifyConn(err error) problem {
 // connError explains a failed connection, wrapping a sentinel where callers
 // need one. l is what the login offered, or nil. A cancelled or expired
 // caller context is returned verbatim rather than unwrapped into a generic
-// timeout message (SR1).
+// timeout message.
 func (c *Client) connError(ctx context.Context, err error, l *login) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()

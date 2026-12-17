@@ -685,7 +685,7 @@ func TestStoreConcurrentUse(t *testing.T) {
 	}
 }
 
-// TestStoreAddEventBoundsForReload verifies SEC-28: AddEvent truncates
+// TestStoreAddEventBoundsForReload verifies that AddEvent truncates
 // oversized fields (including >8 KiB messages and oversized slices) to
 // validEvents' limits so Save + reload never wipes history.json.gz.
 func TestStoreAddEventBoundsForReload(t *testing.T) {
@@ -747,7 +747,7 @@ func TestStoreAddEventBoundsForReload(t *testing.T) {
 	}
 }
 
-// TestStoreConfinesSymlinks verifies SEC-34: a symlinked metrics directory is
+// TestStoreConfinesSymlinks verifies that a symlinked metrics directory is
 // refused on load and save (never reading or writing outside), and a symlinked
 // history.json.gz is refused on load and atomically replaced on save without
 // touching its target.
@@ -840,7 +840,7 @@ func TestStoreConfinesSymlinks(t *testing.T) {
 	}
 }
 
-// TestStoreAvailabilityStartsAtFirstSuccess verifies UX20: failed probes
+// TestStoreAvailabilityStartsAtFirstSuccess verifies that failed probes
 // before a hostname's first success leave no availability data (while
 // LatestProbe, latency and certificate expiry still record them), failures
 // after the first success count, and the flag survives a snapshot reload

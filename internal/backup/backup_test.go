@@ -131,7 +131,7 @@ func TestErrorsDontEchoThePassphrase(t *testing.T) {
 	}
 }
 
-// SR2: format v2 uses single-block PBKDF2 + HKDF-SHA256 while Open stays
+// Format v2 uses single-block PBKDF2 + HKDF-SHA256 while Open stays
 // backward-compatible with legacy format v1 backups.
 func TestV1BackupBackwardCompatible(t *testing.T) {
 	c := sample()
@@ -184,7 +184,7 @@ func TestV1BackupBackwardCompatible(t *testing.T) {
 	}
 }
 
-// SR2: crafted uint32 length/iteration bounds (including 0xFFFFFFFF that
+// Crafted uint32 length/iteration bounds (including 0xFFFFFFFF that
 // wrapped to -1 on 32-bit platforms) and malformed decrypted JSON payloads
 // return ErrDamaged cleanly without panicking.
 func TestOpenRejectsBoundsAndMalformedPayloads(t *testing.T) {

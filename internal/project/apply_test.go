@@ -20,7 +20,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
-const s3TestYAML = "edge:\n  address: 198.51.100.7\npublish:\n  photos.example.net: immich-server:2283\n"
+const applyTestYAML = "edge:\n  address: 198.51.100.7\npublish:\n  photos.example.net: immich-server:2283\n"
 
 // noLookup fails the test if a name is looked up.
 func noLookup(t *testing.T) Lookup {
@@ -30,9 +30,9 @@ func noLookup(t *testing.T) Lookup {
 	}
 }
 
-// s3TestProject is applyTestProject with its own empty /out (both volumes)
+// outTestProject is applyTestProject with its own empty /out (both volumes)
 // and no real DNS, and settings parsed from yml.
-func s3TestProject(t *testing.T, yml string) (*Project, *config.Settings) {
+func outTestProject(t *testing.T, yml string) (*Project, *config.Settings) {
 	t.Helper()
 	p, _ := applyTestProject(t)
 	p.Out = t.TempDir()
@@ -69,7 +69,7 @@ func mustPrepare(t *testing.T, p *Project, s *config.Settings, st *state.State) 
 }
 
 func TestSetupWritesKeysHomeFilesAndTheIP(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	progress, events := recordProgress()
 	plan, err := p.Setup(context.Background(), s, progress)
 	if err != nil {
@@ -109,7 +109,7 @@ func TestSetupWritesKeysHomeFilesAndTheIP(t *testing.T) {
 }
 
 func TestSetupSavesNothingWhenRenderFails(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	t.Setenv("HEARTHGATE_WIREGUARD_IMAGE", "")
 	if _, err := p.Setup(context.Background(), s, nil); err == nil {
 		t.Fatal("Setup without edge images succeeded")
@@ -126,7 +126,7 @@ func TestSetupSavesNothingWhenRenderFails(t *testing.T) {
 }
 
 func TestApplyPlanReportsEachFilesAction(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	if _, err := p.Setup(context.Background(), s, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestApplyPlanReportsEachFilesAction(t *testing.T) {
 
 func TestApplyPlanResolvesTheNameAndKeepsIt(t *testing.T) {
 	const yml = "edge:\n  address: vps.example.com\npublish:\n  photos.example.net: immich-server:2283\n"
-	p, s := s3TestProject(t, yml)
+	p, s := outTestProject(t, yml)
 	var asked []string
 	p.Resolve = func(_ context.Context, host string) ([]string, error) {
 		asked = append(asked, host)
@@ -214,7 +214,7 @@ func TestApplyPlanResolvesTheNameAndKeepsIt(t *testing.T) {
 
 // A name that doesn't resolve stops before anything is written.
 func TestPrepareStopsWhenTheNameDoesNotResolve(t *testing.T) {
-	p, s := s3TestProject(t, "edge:\n  address: vps.example.com\n")
+	p, s := outTestProject(t, "edge:\n  address: vps.example.com\n")
 	p.Resolve = func(context.Context, string) ([]string, error) { return nil, errors.New("no such host") }
 	st, _ := state.New()
 	plan, err := p.Prepare(context.Background(), s, st)
@@ -233,7 +233,7 @@ func TestPrepareStopsWhenTheNameDoesNotResolve(t *testing.T) {
 }
 
 func TestCompareRedactsKeysAndTakesTheEdgeBaseline(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	st, _ := state.New()
 	plan := mustPrepare(t, p, s, st)
 	changes, err := p.Compare(plan.Files, map[string][]byte{})
@@ -278,7 +278,7 @@ func TestCompareRedactsKeysAndTakesTheEdgeBaseline(t *testing.T) {
 }
 
 func TestApplyPlanChecksEveryTargetBeforeWriting(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	st, _ := state.New()
 	plan := mustPrepare(t, p, s, st)
 	if err := os.Mkdir(homePath(p, render.HomeWireGuardConf), 0o755); err != nil {
@@ -302,7 +302,7 @@ func TestApplyPlanChecksEveryTargetBeforeWriting(t *testing.T) {
 }
 
 func TestApplyPlanFailureMidwayCanBeRerun(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	st, _ := state.New()
 	plan := mustPrepare(t, p, s, st)
 	var order []string
@@ -336,7 +336,7 @@ func TestApplyPlanFailureMidwayCanBeRerun(t *testing.T) {
 // and a volume that is a link is refused.
 func TestApplyPlanStaysInTheVolumes(t *testing.T) {
 	t.Run("file link", func(t *testing.T) {
-		p, s := s3TestProject(t, s3TestYAML)
+		p, s := outTestProject(t, applyTestYAML)
 		st, _ := state.New()
 		target := filepath.Join(t.TempDir(), "evil")
 		if err := os.Symlink(target, homePath(p, render.HomeCaddyJSON)); err != nil {
@@ -353,7 +353,7 @@ func TestApplyPlanStaysInTheVolumes(t *testing.T) {
 		}
 	})
 	t.Run("volume a link", func(t *testing.T) {
-		p, s := s3TestProject(t, s3TestYAML)
+		p, s := outTestProject(t, applyTestYAML)
 		st, _ := state.New()
 		outside := t.TempDir()
 		os.Remove(filepath.Join(p.Out, "wireguard"))
@@ -400,9 +400,9 @@ func TestChangesActions(t *testing.T) {
 }
 
 // The manual path's archive holds the four edge files and their two
-// directories at CC1's modes, and nothing from home.
+// directories at their modes, and nothing from home.
 func TestBundleEdge(t *testing.T) {
-	p, s := s3TestProject(t, s3TestYAML)
+	p, s := outTestProject(t, applyTestYAML)
 	st, _ := state.New()
 	plan := mustPrepare(t, p, s, st)
 	data, err := BundleEdge(plan.Files, time.Unix(1700000000, 0))
@@ -440,11 +440,11 @@ func TestBundleEdge(t *testing.T) {
 	}
 }
 
-// SC1: Setup and applyPlanLocked must not treat non-regular entries or
+// Setup and applyPlanLocked must not treat non-regular entries or
 // permission/I/O errors on state.json as a missing file.
 func TestStateErrorsNotTreatedAsMissing(t *testing.T) {
 	t.Run("Setup refuses symlink state.json", func(t *testing.T) {
-		p, s := s3TestProject(t, s3TestYAML)
+		p, s := outTestProject(t, applyTestYAML)
 		target := filepath.Join(t.TempDir(), "other")
 		if err := os.Symlink(target, p.StatePath()); err != nil {
 			t.Fatal(err)
@@ -458,7 +458,7 @@ func TestStateErrorsNotTreatedAsMissing(t *testing.T) {
 	})
 
 	t.Run("Setup refuses directory state.json", func(t *testing.T) {
-		p, s := s3TestProject(t, s3TestYAML)
+		p, s := outTestProject(t, applyTestYAML)
 		if err := os.Mkdir(p.StatePath(), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -468,7 +468,7 @@ func TestStateErrorsNotTreatedAsMissing(t *testing.T) {
 	})
 
 	t.Run("Setup refuses unreadable regular state.json as ErrInitialized", func(t *testing.T) {
-		p, s := s3TestProject(t, s3TestYAML)
+		p, s := outTestProject(t, applyTestYAML)
 		if err := os.WriteFile(p.StatePath(), []byte("existing"), 0o000); err != nil {
 			t.Fatal(err)
 		}
@@ -479,7 +479,7 @@ func TestStateErrorsNotTreatedAsMissing(t *testing.T) {
 	})
 
 	t.Run("ApplyPlan refuses non-regular state.json without skipping key check", func(t *testing.T) {
-		p, s := s3TestProject(t, s3TestYAML)
+		p, s := outTestProject(t, applyTestYAML)
 		st, _ := state.New()
 		plan := mustPrepare(t, p, s, st)
 		if err := os.Symlink(filepath.Join(t.TempDir(), "other"), p.StatePath()); err != nil {
@@ -492,7 +492,7 @@ func TestStateErrorsNotTreatedAsMissing(t *testing.T) {
 
 	if os.Geteuid() != 0 {
 		t.Run("ApplyPlan propagates permission error on state.json", func(t *testing.T) {
-			p, s := s3TestProject(t, s3TestYAML)
+			p, s := outTestProject(t, applyTestYAML)
 			st, _ := state.New()
 			plan := mustPrepare(t, p, s, st)
 			if err := os.WriteFile(p.StatePath(), []byte("{}"), 0o000); err != nil {

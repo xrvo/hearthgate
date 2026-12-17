@@ -1,6 +1,6 @@
 package project
 
-// The edge-side agent check (ticket CM3; S3-step3-agents.md, option A): one
+// The edge-side agent check: one
 // command on the shared SSH client runs a connect test from inside the edge's
 // nginx container to each agent's target, so a hub's "down" can say why: the
 // name isn't found, the port is closed, or the connection times out. A
@@ -37,13 +37,13 @@ const (
 	// MaxOutput. A real answer is a line per agent.
 	AgentCheckMaxOutput = 64 << 10
 	// agentCheckBatch is how many agents are tested at once. Each test is
-	// up to three processes, and edge nginx has pids_limit 64 (CB9/SR6:
-	// capped at 5 to leave headroom for nginx workers on high-core VPSes).
+	// up to three processes, and edge nginx has pids_limit 64
+	// (capped at 5 to leave headroom for nginx workers on high-core VPSes).
 	agentCheckBatch = 5
-	// AgentCheckMaxAge is how long an agent check result stays fresh (SR6).
+	// AgentCheckMaxAge is how long an agent check result stays fresh.
 	AgentCheckMaxAge = 15 * time.Minute
 	// agentConnectWait is the seconds each name lookup and connect may take
-	// on the edge; nginx gives up on an agent after 2 s (CM1).
+	// on the edge; nginx gives up on an agent after 2 s.
 	agentConnectWait = 3
 	// Edge text kept in an error's detail: lines, and runes per line (the
 	// web UI's log line cap).
@@ -195,7 +195,7 @@ func ParseAgentCheck(out string, agents []config.EdgeAgent) []AgentCheckResult {
 // CheckAgentsOnEdge runs the check for cfg's agents on the edge. Without SSH
 // nothing runs. It always bounds the call with AgentCheckTimeout and, for a
 // *remote.Client, caps output at AgentCheckMaxOutput so callers such as
-// PreflightAgents cannot run uncapped (SR1).
+// PreflightAgents cannot run uncapped.
 func CheckAgentsOnEdge(ctx context.Context, c CheckRemote, cfg *config.Settings) ([]AgentCheckResult, error) {
 	if cfg.Edge.SSH == nil {
 		return nil, errEdgeNoSSH
@@ -239,7 +239,7 @@ func EdgeDetail(s string) string {
 
 // AgentFindings turns results into findings: one per agent, with the
 // firewall rule for a host agent that timed out. Unreachable agents emit
-// StatusWarn so a stopped monitoring agent does not block enabling SSH (SR6).
+// StatusWarn so a stopped monitoring agent does not block enabling SSH.
 func AgentFindings(results []AgentCheckResult) []Finding {
 	var out []Finding
 	for _, r := range results {
@@ -285,7 +285,7 @@ type AgentCheck struct {
 	Err     string // cleaned and capped (EdgeDetail); "" when it ran
 }
 
-// FreshAt reports whether c was taken within AgentCheckMaxAge of now (SR6).
+// FreshAt reports whether c was taken within AgentCheckMaxAge of now.
 func (c AgentCheck) FreshAt(now time.Time) bool {
 	if c.At.IsZero() || now.IsZero() {
 		return true
@@ -295,7 +295,7 @@ func (c AgentCheck) FreshAt(now time.Time) bool {
 }
 
 // ResultFor returns the result for name/port matching target ("container:port"
-// or "host:port") if c is still fresh at now (SR6).
+// or "host:port") if c is still fresh at now.
 func (c AgentCheck) ResultFor(name string, port int, target string, now time.Time) (AgentCheckResult, bool) {
 	if !c.FreshAt(now) {
 		return AgentCheckResult{}, false

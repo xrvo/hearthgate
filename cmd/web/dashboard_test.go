@@ -18,7 +18,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
-// Ticket P5: the dashboard and the hostname page render from a fake store
+// The dashboard and the hostname page render from a fake store
 // for each prototype scenario, with the range control scoping what is below
 // it.
 
@@ -176,7 +176,7 @@ func TestDashboardScenarios(t *testing.T) {
 	}
 }
 
-// Traffic stats were removed (plan C decision 12): no request tiles,
+// Traffic stats were removed: no request tiles,
 // column, chart or table, and nothing says they are off.
 func TestDashboardHasNoTraffic(t *testing.T) {
 	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
@@ -224,7 +224,7 @@ func TestDashboardOutageAndAvailability(t *testing.T) {
 func TestDashboardWithoutStoreOrConfig(t *testing.T) {
 	h := newHarness(t)
 	token := h.claim()
-	wantRedirect(t, h.get("/", token), "/setup") // UX3: the wizard first
+	wantRedirect(t, h.get("/", token), "/setup") // the wizard first
 	markSetUp(t, h.s)                            // a hearthgate.yml that can't be read
 	body := h.get("/", token).Body.String()
 	wantAll(t, "bare", body, "No configuration yet", `id="map" data-live`)
@@ -248,7 +248,7 @@ func TestDashboardStaleFilesShownInTopBarControl(t *testing.T) {
 	e := newEdgeHarness(t, false)
 	e.s.store = nil // pages read through noStore
 	body := e.get("/", e.token).Body.String()
-	// UX21a: the stale-files banner moved into the amber top-bar control and panel.
+	// The stale-files banner moved into the amber top-bar control and panel.
 	wantAll(t, "control and panel", body, `class="sync sync-copy"`, "files to copy", `href="/edge/bundle"`, `href="/edge"`)
 	if strings.Contains(body, "Show the edge files") {
 		t.Error("removed dashboard stale-files banner still present")
@@ -399,7 +399,7 @@ func TestStaleEdgeCountIsCachedAndFollowsTheFiles(t *testing.T) {
 	}
 }
 
-// UX17: an Apply sending edge files over SSH opens an "edge updating" window
+// An Apply sending edge files over SSH opens an "edge updating" window
 // from start until the first gateway sample taken after Apply ends (capped at
 // 60 s). While open, TunnelOldFiles and AgentNotOnEdge show neutral "Updating
 // the edge" / "updating" with no warning banner; copy-by-hand (no SSH) keeps
@@ -415,7 +415,7 @@ func TestDashboardEdgeUpdatingWindow(t *testing.T) {
 		st := &fake.Store{}
 		o.s.store, o.s.control = st, &fake.Control{Store: st}
 		o.s.edgeSSH = func() bool { return withSend }
-		setUpS3(t, o.s, doc)
+		setUpRendered(t, o.s, doc)
 		if err := os.WriteFile(filepath.Join(o.dir, project.ConfigName), []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}

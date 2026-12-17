@@ -16,11 +16,11 @@ up_out=$(home up -d 2>&1) || { echo "home up -d failed:"; tail -5 <<<"$up_out"; 
 hg_id=$(home ps -q hearthgate)
 if ui_claim "$hg_id"; then pass "the setup code from the log claims the UI and the password signs in"; else fail "the setup code from the log claims the UI and the password signs in"; fi
 if ui_wait 30 /setup/vps 'name="addr"'; then pass "with no settings the wizard opens at Your VPS"; else fail "with no settings the wizard opens at Your VPS"; fi
-# UX3: until setup is done the other pages send the browser to the wizard.
+# Until setup is done the other pages send the browser to the wizard.
 gate=$(for p in / /edge /hostnames /settings; do _uc -o /dev/null -w '%{http_code} %header{location};' "$UI$p" || true; done)
 if [ "$gate" = "303 /setup;303 /setup;303 /setup;303 /setup;" ] && [ "$(ui_code /settings/backup)" = 200 ]; then pass "before setup the pages redirect to the wizard, the backup page answers"; else fail "before setup the pages redirect to the wizard ($gate)"; fi
 
-# UX4: one page per step; /setup goes to the step to go on with, an old ?step= link to its page.
+# One page per step; /setup goes to the step to go on with, an old ?step= link to its page.
 steps=$(for p in /setup "/setup?step=hostname"; do _uc -o /dev/null -w '%{http_code} %header{location};' "$UI$p" || true; done)
 if [ "$steps" = "303 /setup/vps;303 /setup/hostname;" ]; then pass "/setup and an old ?step= link go to the step's own page"; else fail "/setup and an old ?step= link go to the step's own page ($steps)"; fi
 wiz() { local step=$1; shift; ui_post "/setup/$step" /setup/save --data-urlencode "step=$step" --data-urlencode go=next "$@"; }
@@ -40,7 +40,7 @@ if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL
 else
 	fail "home's wg0.conf and caddy.json are in their volumes"
 fi
-# UX14: until Go live sees the edge answer and the tunnel up, Caddy asks for no certificate.
+# Until Go live sees the edge answer and the tunnel up, Caddy asks for no certificate.
 if vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q '"disable_certificates": true'; then pass "Generate's caddy.json holds certificates back"; else fail "Generate's caddy.json holds certificates back"; fi
 
 # The manual path: the user downloads the edge files and unpacks them on the VPS.
@@ -74,7 +74,7 @@ else
 	echo "--- caddy"; home logs --tail 15 caddy 2>&1 || true
 	echo "--- edge nginx"; edge logs --tail 15 nginx 2>&1 || true
 fi
-# UX14: Go live released the hold, and Caddy's TLS log, which Hearthgate reads, says the certificate came.
+# Go live released the hold, and Caddy's TLS log, which Hearthgate reads, says the certificate came.
 if ! vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q disable_certificates; then pass "Go live released the certificate hold"; else fail "Go live released the certificate hold"; fi
 tls_log=$(vol_cat "${HOME_PROJECT}_caddy-logs" tls.log 2>/dev/null || true)
 if grep -q '"msg":"certificate obtained successfully","identifier":"app.e2e.test"' <<<"$tls_log"; then pass "Caddy's TLS log in caddy-logs says app.e2e.test's certificate was obtained"; else fail "Caddy's TLS log in caddy-logs says app.e2e.test's certificate was obtained"; tail -3 <<<"$tls_log" | cut -c1-300; fi

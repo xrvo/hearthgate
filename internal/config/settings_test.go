@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// sampleSettings is a full hearthgate.yml in canonical form (CC1).
+// sampleSettings is a full hearthgate.yml in canonical form.
 const sampleSettings = `edge:
   address: vps.example.com
   wireguard_port: 51820
@@ -160,7 +160,7 @@ func TestResolvedEdge(t *testing.T) {
 	}
 }
 
-// SR3: ValidEndpointIP refuses IPv4-mapped IPv6, link-local, 0.0.0.0/8,
+// ValidEndpointIP refuses IPv4-mapped IPv6, link-local, 0.0.0.0/8,
 // broadcast and Hearthgate's internal subnets/addresses while accepting
 // public IPs and unallocated RFC 1918 addresses outside Hearthgate's ranges.
 func TestValidEndpointIP(t *testing.T) {
@@ -217,7 +217,7 @@ func TestValidEndpointIP(t *testing.T) {
 	}
 }
 
-// SR3: publish targets refuse IP literals, FQDNs, integer IPs and Hearthgate's
+// Publish targets refuse IP literals, FQDNs, integer IPs and Hearthgate's
 // own service names in ParseSettings.
 func TestPublishRefusesIPFQDNAndReservedTargets(t *testing.T) {
 	const base = "edge:\n  address: 203.0.113.7\npublish:\n  a.example.com: "
