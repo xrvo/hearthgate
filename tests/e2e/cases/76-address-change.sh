@@ -5,7 +5,8 @@
 # a provider gives a VPS a new IP behind its DNS name. Home WireGuard keeps
 # sending to the old IP, the 45899 probe times out, and Hearthgate rewrites
 # home's wg0.conf with the new IP and says so; home's WireGuard picks it up by
-# itself and the tunnel returns, with nothing for the user to run.
+# itself in place (wg syncconf, no container restart) and the tunnel returns,
+# with nothing for the user to run.
 #
 # Needs case 70 (SSH_OK=1). Leaves the VPS at $VPS_IP_B.
 
@@ -15,6 +16,8 @@ if [ "${SSH_OK:-0}" != 1 ]; then
 else
 	moved="address changed from $VPS_IP_A to $VPS_IP_B"
 	hs_before=$(edge_hs)
+	home_wg=$(home ps -q wireguard 2>/dev/null || true)
+	wg_started=$(started "$home_wg" || true)
 	docker network disconnect hearthgate-mgmt "$VPS" >/dev/null 2>&1 || true
 	docker network connect --ip "$VPS_IP_B" --alias "$VPS_NAME" hearthgate-mgmt "$VPS" >/dev/null 2>&1 || true
 	ip_now=$(docker inspect -f '{{(index .NetworkSettings.Networks "hearthgate-mgmt").IPAddress}}' "$VPS" 2>/dev/null || true)
@@ -43,6 +46,15 @@ else
 		sleep 2
 	done
 	if [ "$back" = 1 ]; then pass "home has a new handshake through $VPS_IP_B by itself"; else fail "the tunnel returns by itself through $VPS_IP_B"; home logs --tail 10 wireguard 2>&1 || true; fi
+	# In place: wg syncconf on the running wg0, the same container, the peer now at the new address.
+	wg_log=$(docker logs "$home_wg" 2>&1 || true)
+	if [ -n "$home_wg" ] && [ "$(started "$home_wg")" = "$wg_started" ] && grep -q 'applied its keys and peer to wg0 in place' <<<"$wg_log"; then
+		pass "home's WireGuard applied the new wg0.conf in place (wg syncconf), with no container restart"
+	else
+		fail "home's WireGuard applied the new wg0.conf in place, with no container restart ('$wg_started' -> '$(started "$home_wg")')"
+		grep hearthgate-watch <<<"$wg_log" | tail -5 || true
+	fi
+	if grep -q "$VPS_IP_B:51820" <<<"$(home exec -T wireguard wg show wg0 endpoints 2>/dev/null || true)"; then pass "home's wg0 peer is at $VPS_IP_B:51820"; else fail "home's wg0 peer is at $VPS_IP_B:51820"; fi
 	if ce2_fetch_ok app.e2e.test 60; then pass "app.e2e.test answers again"; else fail "app.e2e.test answers again"; fi
 	gone=0
 	for _ in $(seq 1 30); do
