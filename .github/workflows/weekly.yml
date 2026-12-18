@@ -1,0 +1,25 @@
+name: Weekly
+
+# The end-to-end suite with Docker's nftables firewall backend and a Docker
+# daemon restart (case 78), in tests/e2e/dind.sh's Docker-in-Docker sandbox,
+# then the README's rule against apps reaching the UI. Too slow and too
+# dependent on the runner's kernel to run on every push: once a week, and by
+# hand from the Actions tab.
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-nftables:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load WireGuard
+        run: sudo modprobe wireguard
+      - name: End-to-end test, nftables backend, with a daemon restart
+        run: bash tests/e2e/dind.sh nftables

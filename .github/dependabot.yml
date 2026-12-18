@@ -1,0 +1,12 @@
+# Keeps the GitHub Actions in .github/workflows, pinned by full commit SHA,
+# up to date: one pull request a week at most, with the new version in the
+# pin's comment.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
