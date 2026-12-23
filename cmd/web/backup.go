@@ -8,15 +8,22 @@
 //	GET  /settings/backup   what a backup holds, and the passphrase form
 //	POST /settings/backup   passphrase, confirm: the file itself
 //	GET  /setup/restore     the upload form
-//	POST /setup/restore     backup (file), passphrase, replace: restore
+//	POST /setup/restore     backup (file), passphrase: open it and hold it
+//	GET  /setup/restore/confirm   what the held backup is and what it replaces
+//	POST /setup/restore/confirm   held, current: restore it
+//	POST /setup/restore/cancel    forget it
 //
 // The passphrase is read from the form and handed to internal/backup only:
 // it is never logged, stored or echoed back into a page.
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -24,11 +31,13 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/backup"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -41,6 +50,9 @@ func init() {
 	addRoute("POST", "/settings/backup", (*server).backupDownload)
 	addRoute("GET", "/setup/restore", (*server).restorePage)
 	addRoute("POST", "/setup/restore", (*server).restorePost)
+	addRoute("GET", "/setup/restore/confirm", (*server).restoreConfirmPage)
+	addRoute("POST", "/setup/restore/confirm", (*server).restoreConfirmed)
+	addRoute("POST", "/setup/restore/cancel", (*server).restoreCancel)
 }
 
 // minPassphrase is the shortest passphrase a backup takes, in characters.
@@ -106,10 +118,10 @@ func (s *server) renderBackup(w http.ResponseWriter, r *http.Request, status int
 	s.render(w, r, status, "settings/backup", page{Title: "Backup", Nav: nav, Data: d})
 }
 
-// backupContents reads the files a backup holds under the editor, deploy-key
-// and known_hosts locks so the snapshot cannot span a concurrent edit.
-// A missing required file is an error that says the setup isn't finished.
-func (s *server) backupContents() (map[string][]byte, error) {
+// readBackupFiles reads the files a backup holds as they are here now, under
+// the editor, deploy-key and known_hosts locks so the snapshot cannot span a
+// concurrent edit. A file that can't be read is in errs instead of files.
+func (s *server) readBackupFiles() (files map[string][]byte, errs map[string]error) {
 	ed := s.configEdit()
 	ed.mu.Lock()
 	defer ed.mu.Unlock()
@@ -118,27 +130,41 @@ func (s *server) backupContents() (map[string][]byte, error) {
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
 
-	data, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return nil, err
+	files, errs = map[string][]byte{}, map[string]error{}
+	data, dataErr := os.OpenRoot(s.dir)
+	if dataErr == nil {
+		defer data.Close()
 	}
-	defer data.Close()
-	files := map[string][]byte{}
 	for _, f := range backupFiles {
-		root := data
+		root, err := data, dataErr
 		if f.Web {
-			root = s.state
+			root, err = s.state, nil
 		}
-		b, err := readRegular(root, f.Name)
-		switch {
+		var b []byte
+		if err == nil {
+			b, err = readRegular(root, f.Name)
+		}
+		if err != nil {
+			errs[f.Name] = err
+		} else {
+			files[f.Name] = b
+		}
+	}
+	return files, errs
+}
+
+// backupContents is what a backup made now holds. A missing required file is
+// an error that says the setup isn't finished.
+func (s *server) backupContents() (map[string][]byte, error) {
+	files, errs := s.readBackupFiles()
+	for _, f := range backupFiles {
+		switch err := errs[f.Name]; {
+		case err == nil:
 		case errors.Is(err, fs.ErrNotExist) && f.Required:
 			return nil, fmt.Errorf("there is no %s yet: finish the setup first", f.Name)
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case err != nil:
+		case !errors.Is(err, fs.ErrNotExist):
 			return nil, fmt.Errorf("%s can't be read: %w", f.Name, err)
 		}
-		files[f.Name] = b
 	}
 	return files, nil
 }
@@ -190,10 +216,12 @@ func (s *server) backupDownload(w http.ResponseWriter, r *http.Request) {
 // Restore
 
 type restoreView struct {
-	Existing bool // settings or keys are there: the form asks before replacing them
+	Existing bool // settings or keys are there: where Back leads
 	Err      string
 	Files    []backupFile
 	Max      string
+	Keep     string          // how long an opened backup is held
+	Confirm  *restoreConfirm // set: the page that asks before anything is written
 }
 
 // restoreExisting reports whether a restore would replace settings or keys.
@@ -207,7 +235,11 @@ func (s *server) restorePage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) renderRestore(w http.ResponseWriter, r *http.Request, status int, problem string) {
-	d := &restoreView{Existing: s.restoreExisting(), Err: problem, Files: backupFiles, Max: supportSize(backup.MaxSize)}
+	s.renderRestoreView(w, r, status, &restoreView{Err: problem, Files: backupFiles, Max: supportSize(backup.MaxSize)})
+}
+
+func (s *server) renderRestoreView(w http.ResponseWriter, r *http.Request, status int, d *restoreView) {
+	d.Existing, d.Keep = s.restoreExisting(), plural(int(restoreKeep/time.Minute), "minute")
 	nav := "setup"
 	if d.Existing {
 		nav = "settings"
@@ -284,34 +316,31 @@ func checkKnownHosts(b []byte) error {
 	return nil
 }
 
+const nothingWritten = " Nothing was written."
+
+// restorePost opens an uploaded backup and holds it for the session, then
+// sends the browser to the page that asks. It writes nothing.
 func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
-	nothing := " Nothing was written."
-	replace := r.PostFormValue("replace") == "yes"
-	if s.restoreExisting() && !replace {
-		s.renderRestore(w, r, http.StatusConflict,
-			"This Hearthgate already has settings or keys. Tick the box to replace them with the backup’s, then restore again."+nothing)
-		return
-	}
 	file, hdr, err := r.FormFile("backup")
 	if err != nil {
-		s.renderRestore(w, r, http.StatusUnprocessableEntity, "Choose the backup file."+nothing)
+		s.renderRestore(w, r, http.StatusUnprocessableEntity, "Choose the backup file."+nothingWritten)
 		return
 	}
 	defer file.Close()
 	if hdr.Size > backup.MaxSize {
-		s.renderRestore(w, r, http.StatusRequestEntityTooLarge, sentence(backup.ErrTooLarge.Error())+nothing)
+		s.renderRestore(w, r, http.StatusRequestEntityTooLarge, sentence(backup.ErrTooLarge.Error())+nothingWritten)
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(file, backup.MaxSize+1))
 	if err != nil {
-		s.renderRestore(w, r, http.StatusUnprocessableEntity, "The file couldn't be read."+nothing)
+		s.renderRestore(w, r, http.StatusUnprocessableEntity, "The file couldn't be read."+nothingWritten)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), restoreWait)
 	defer cancel()
 	releaseCrypto, err := acquireBackupCrypto(ctx)
 	if err != nil {
-		s.renderRestore(w, r, http.StatusConflict, "Another backup or restore is running: wait for it to finish, then restore again."+nothing)
+		s.renderRestore(w, r, http.StatusConflict, "Another backup or restore is running: wait for it to finish, then restore again."+nothingWritten)
 		return
 	}
 	c, err := backup.Open(data, r.PostFormValue("passphrase"))
@@ -321,34 +350,281 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, backup.ErrTooLarge) {
 			status = http.StatusRequestEntityTooLarge
 		}
-		s.renderRestore(w, r, status, sentence(err.Error())+nothing)
+		s.renderRestore(w, r, status, sentence(err.Error())+nothingWritten)
 		return
 	}
 	rs, err := checkRestore(c)
 	if err != nil {
-		s.renderRestore(w, r, http.StatusUnprocessableEntity, sentence(err.Error())+nothing)
+		s.renderRestore(w, r, http.StatusUnprocessableEntity, sentence(err.Error())+nothingWritten)
 		return
+	}
+	s.holdBackup(mustSession(r).id, rs)
+	http.Redirect(w, r, "/setup/restore/confirm", http.StatusSeeOther)
+}
+
+// ---------------------------------------------------------------------------
+// The opened backup, held until the user confirms
+
+// restoreKeep is how long an opened backup waits for the user's answer.
+const restoreKeep = 5 * time.Minute
+
+// heldBackup is an opened and checked backup. It holds private keys: it stays
+// in memory, and only its ID, date, addresses and hostnames reach a page.
+type heldBackup struct {
+	ID      string // names it in the confirm form
+	session view.SessionID
+	rs      *restored
+	expires time.Time
+	macKey  []byte // keys fingerprint, so the page's value says nothing about the files
+	stop    func() // stops its timer and its session listener
+}
+
+// restoreHold holds at most one opened backup for the whole server.
+type restoreHold struct {
+	mu  sync.Mutex
+	cur *heldBackup
+}
+
+func (s *server) restoreHold() *restoreHold {
+	return part(s, &s.parts.hold, func() *restoreHold { return &restoreHold{} })
+}
+
+// holdBackup holds rs for session, in place of any backup held before, until
+// forget, restoreKeep or the session's end, whatever ends it.
+func (s *server) holdBackup(session view.SessionID, rs *restored) *heldBackup {
+	rh := s.restoreHold()
+	h := &heldBackup{ID: randomToken(), session: session, rs: rs, expires: s.now().Add(restoreKeep), macKey: []byte(randomToken())}
+	rh.mu.Lock()
+	old := rh.cur
+	rh.cur = h
+	stopListen := s.ends.Listen(func(id view.SessionID, _ view.EndReason) {
+		if id == session {
+			rh.forget(h)
+		}
+	})
+	timer := time.AfterFunc(restoreKeep, func() { rh.forget(h) })
+	h.stop = func() { stopListen(); timer.Stop() }
+	rh.mu.Unlock()
+	if old != nil {
+		old.stop()
+	}
+	// Listen first, then check: a session that ends in between is caught by
+	// the listener (live.go's serveStream does the same).
+	if !s.sessionAlive(session) {
+		rh.forget(h)
+	}
+	return h
+}
+
+// forget drops h, if it is still the one held.
+func (rh *restoreHold) forget(h *heldBackup) {
+	rh.mu.Lock()
+	held := h != nil && rh.cur == h
+	if held {
+		rh.cur = nil
+	}
+	rh.mu.Unlock()
+	if held {
+		h.stop()
+	}
+}
+
+// heldFor returns the backup held for session, or nil.
+func (s *server) heldFor(session view.SessionID) *heldBackup {
+	rh := s.restoreHold()
+	rh.mu.Lock()
+	h := rh.cur
+	rh.mu.Unlock()
+	if h == nil || h.session != session {
+		return nil
+	}
+	if !s.now().Before(h.expires) {
+		rh.forget(h)
+		return nil
+	}
+	return h
+}
+
+// ---------------------------------------------------------------------------
+// The page that asks
+
+// restoreHostsShown caps the hostnames the page lists from one file.
+const restoreHostsShown = 50
+
+// restoreConfirm is what the page says about the held backup and about what
+// restoring it replaces here.
+type restoreConfirm struct {
+	ID      string
+	Current string // fingerprint of the files the page describes
+	Made    string
+	Backup  settingsSummary
+	Rows    []restoreRow
+}
+
+// settingsSummary is what the page shows of a settings file.
+type settingsSummary struct {
+	Address string
+	Hosts   []string
+	More    int // hostnames not listed
+}
+
+// restoreRow is one thing a restore writes, and what happens to the one here.
+type restoreRow struct {
+	What, Text string
+	Now        *settingsSummary // the settings being replaced
+}
+
+func summarize(c *config.Settings) settingsSummary {
+	sum := settingsSummary{Address: c.Edge.Address}
+	for _, p := range c.Publish {
+		if len(sum.Hosts) == restoreHostsShown {
+			sum.More = len(c.Publish) - restoreHostsShown
+			break
+		}
+		sum.Hosts = append(sum.Hosts, p.Hostname)
+	}
+	return sum
+}
+
+// madeText is when a backup was made and how long ago. The date comes from
+// the backup.
+func madeText(made, now time.Time) string {
+	text := made.UTC().Format("2 Jan 2006, 15:04") + " UTC"
+	switch d := now.Sub(made); {
+	case d < -5*time.Minute:
+		return text + " (later than the clock here)"
+	case d < 24*time.Hour:
+		return text + " (" + ago(d) + ")"
+	default:
+		return text + " (" + plural(int(d/(24*time.Hour)), "day") + " ago)"
+	}
+}
+
+// fingerprint is a keyed hash of the files here that h would replace.
+func (h *heldBackup) fingerprint(files map[string][]byte, errs map[string]error) string {
+	m := hmac.New(sha256.New, h.macKey)
+	for _, f := range backupFiles {
+		b, ok := files[f.Name]
+		fmt.Fprintf(m, "%s %t %v %d\n", f.Name, ok, errs[f.Name], len(b))
+		m.Write(b)
+	}
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// confirmView describes h and what it replaces, from the files as they are.
+func (s *server) confirmView(h *heldBackup) *restoreConfirm {
+	files, errs := s.readBackupFiles()
+	c := &restoreConfirm{ID: h.ID, Current: h.fingerprint(files, errs), Made: madeText(h.rs.Created, s.now()), Backup: summarize(h.rs.parsed)}
+	// change says what happens to the file here called name when the backup
+	// has want (nil: it has none).
+	change := func(name string, want []byte, replaced string) string {
+		here, ok := files[name]
+		missing := errors.Is(errs[name], fs.ErrNotExist)
+		switch {
+		case missing && want == nil:
+			return "None here, and none in the backup."
+		case missing:
+			return "None here now: the backup’s is written."
+		case want == nil:
+			return "Removed: the backup has none."
+		case ok && bytes.Equal(here, want):
+			return "The same as the one here now."
+		}
+		return replaced
 	}
 
+	settings := restoreRow{What: "Settings", Text: change(project.SettingsFile, h.rs.Settings, "Replaced by the backup’s. Changes saved here since are lost.")}
+	if b, ok := files[project.SettingsFile]; ok && !bytes.Equal(b, h.rs.Settings) {
+		if now, err := config.ParseSettings(b); err == nil {
+			sum := summarize(now)
+			settings.Now = &sum
+		}
+	}
+	keys := restoreRow{What: "Tunnel keys", Text: "Replaced by different keys. The tunnel works again only if the VPS’s edge files hold the backup’s keys; if they don’t, install the edge again."}
+	if errors.Is(errs[project.StateFile], fs.ErrNotExist) {
+		keys.Text = "None here now: the backup’s are written."
+	} else if now, err := state.Parse(files[project.StateFile], project.StateFile); err == nil && *now == *h.rs.State {
+		keys.Text = "The same as the ones here now."
+	}
+	c.Rows = []restoreRow{
+		settings, keys,
+		{What: "Hearthgate’s SSH key", Text: change(project.SSHKeyFile, h.rs.Key, "Replaced by the backup’s. The VPS has to accept that key.")},
+		{What: "The VPS’s pinned SSH host key", Text: change(project.KnownHostsFile, h.rs.Known, "Replaced by the backup’s. If the VPS’s key changed after the backup was made, SSH stops until you compare the two.")},
+		{What: "Home’s WireGuard and Caddy files", Text: "Written again from the backup’s settings and keys."},
+	}
+	return c
+}
+
+func (s *server) renderConfirm(w http.ResponseWriter, r *http.Request, status int, h *heldBackup, problem string) {
+	s.renderRestoreView(w, r, status, &restoreView{Err: problem, Confirm: s.confirmView(h)})
+}
+
+// restoreGone answers when the session has no opened backup.
+func (s *server) restoreGone(w http.ResponseWriter, r *http.Request) {
+	s.renderRestore(w, r, http.StatusGone, "No opened backup is waiting for you here: it was restored, cancelled or replaced by another, or its "+
+		plural(int(restoreKeep/time.Minute), "minute")+" were over. Choose the file again.")
+}
+
+func (s *server) restoreConfirmPage(w http.ResponseWriter, r *http.Request) {
+	h := s.heldFor(mustSession(r).id)
+	if h == nil {
+		s.restoreGone(w, r)
+		return
+	}
+	s.renderConfirm(w, r, http.StatusOK, h, "")
+}
+
+func (s *server) restoreCancel(w http.ResponseWriter, r *http.Request) {
+	s.restoreHold().forget(s.heldFor(mustSession(r).id))
+	http.Redirect(w, r, "/setup/restore", http.StatusSeeOther)
+}
+
+// errRestoreStale: what the user agreed to replace isn't what is here now.
+var errRestoreStale = errors.New("the settings or keys here changed after this page was shown")
+
+// restoreConfirmed restores the held backup the form names, if the files here
+// are still the ones its page described.
+func (s *server) restoreConfirmed(w http.ResponseWriter, r *http.Request) {
+	sess := mustSession(r).id
+	ctx, cancel := context.WithTimeout(r.Context(), restoreWait)
+	defer cancel()
 	// Reserve the operation runner + OpLock exclusively so neither Apply
-	// nor a concurrent restore can interleave, and re-check restoreExisting
-	// under the lock.
-	releaseOp, err := s.ops.beginExclusive(ctx)
+	// nor a concurrent restore can interleave. The held backup is looked up
+	// under it, so a second click finds it gone.
+	releaseOp, busy := s.ops.beginExclusive(ctx)
+	if busy == nil {
+		defer releaseOp()
+	}
+	h := s.heldFor(sess)
+	switch {
+	case h == nil:
+		s.restoreGone(w, r)
+		return
+	case r.PostFormValue("held") != h.ID:
+		s.renderConfirm(w, r, http.StatusConflict, h, "Another backup was opened after that page was shown. This is the one opened last: check it before you restore."+nothingWritten)
+		return
+	case busy != nil:
+		s.renderConfirm(w, r, http.StatusConflict, h, "Another operation is running: wait for it to finish, then restore again."+nothingWritten)
+		return
+	}
+	seen := r.PostFormValue("current")
+	_, err := s.restore(ctx, h.rs, func() error {
+		if h.fingerprint(s.readBackupFiles()) != seen {
+			return errRestoreStale
+		}
+		return nil
+	})
+	if errors.Is(err, errRestoreStale) {
+		s.renderConfirm(w, r, http.StatusConflict, h, sentence(err.Error())+" Check again what is replaced, then restore."+nothingWritten)
+		return
+	}
 	if err != nil {
-		s.renderRestore(w, r, http.StatusConflict, "Another operation is running: wait for it to finish, then restore again."+nothing)
-		return
-	}
-	defer releaseOp()
-	if s.restoreExisting() && !replace {
-		s.renderRestore(w, r, http.StatusConflict,
-			"This Hearthgate already has settings or keys. Tick the box to replace them with the backup’s, then restore again."+nothing)
-		return
-	}
-	if _, err := s.restore(ctx, rs); err != nil {
 		s.log.Printf("restore: %v", err)
-		s.renderRestore(w, r, http.StatusConflict, sentence(err.Error()))
+		s.renderConfirm(w, r, http.StatusConflict, h, sentence(err.Error()))
 		return
 	}
+	s.restoreHold().forget(h)
+	rs := h.rs
 	s.log.Printf("restore: restored a backup made %s", rs.Created.Format(time.RFC3339))
 	if s.control != nil {
 		s.control.Kick(monitor.SourceProbe)
@@ -363,8 +639,9 @@ func (s *server) restorePost(w http.ResponseWriter, r *http.Request) {
 // restore renders the home files from rs (nothing is written if that
 // fails), then writes the keys and home files (ApplyPlan), keeps the
 // rendered edge files, writes the settings, updates or clears the SSH key
-// and known_hosts, and drops stale edge/SSH tracking state.
-func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, error) {
+// and known_hosts, and drops stale edge/SSH tracking state. check runs once
+// the slow part is over, right before the first write, and can refuse it.
+func (s *server) restore(ctx context.Context, rs *restored, check func() error) (project.Changes, error) {
 	if err := s.configEdit().canRestore(); err != nil {
 		return nil, fmt.Errorf("%w. Nothing was written", err)
 	}
@@ -379,6 +656,9 @@ func (s *server) restore(ctx context.Context, rs *restored) (project.Changes, er
 	plan, err := p.Prepare(ctx, rs.parsed, rs.State)
 	if err != nil {
 		return nil, fmt.Errorf("%w. Nothing was written", err)
+	}
+	if err := check(); err != nil {
+		return nil, err
 	}
 	hadKick := !p.LastCaddyKick().IsZero()
 	if err := removeInDir(p.Dir, project.CaddyKickFile); err != nil {

@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"mime/multipart"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -94,21 +96,18 @@ func (b *backupHarness) download(pass, confirm string) *httptest.ResponseRecorde
 	return b.post("/settings/backup", url.Values{"passphrase": {pass}, "confirm": {confirm}})
 }
 
-// upload posts a restore with file as the backup.
-func (b *backupHarness) upload(file []byte, pass string, replace bool) *httptest.ResponseRecorder {
-	return b.uploadAs(b.csrfToken, "https://"+testHost, file, pass, replace)
+// upload posts file to the restore form, which opens and holds it.
+func (b *backupHarness) upload(file []byte, pass string) *httptest.ResponseRecorder {
+	return b.uploadAs(b.csrfToken, "https://"+testHost, file, pass)
 }
 
 // uploadAs is upload with the given CSRF token and Origin.
-func (b *backupHarness) uploadAs(csrf, origin string, file []byte, pass string, replace bool) *httptest.ResponseRecorder {
+func (b *backupHarness) uploadAs(csrf, origin string, file []byte, pass string) *httptest.ResponseRecorder {
 	b.t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	mw.WriteField("csrf", csrf)
 	mw.WriteField("passphrase", pass)
-	if replace {
-		mw.WriteField("replace", "yes")
-	}
 	fw, _ := mw.CreateFormFile("backup", "home.hgbackup")
 	fw.Write(file)
 	mw.Close()
@@ -119,6 +118,42 @@ func (b *backupHarness) uploadAs(csrf, origin string, file []byte, pass string, 
 	w := httptest.NewRecorder()
 	b.s.ServeHTTP(w, r)
 	return w
+}
+
+// open uploads file and returns the fields of the page that asks.
+func (b *backupHarness) open(file []byte) url.Values {
+	b.t.Helper()
+	wantRedirect(b.t, b.upload(file, backupPass), "/setup/restore/confirm")
+	w := b.get("/setup/restore/confirm", b.token)
+	wantStatus(b.t, w, http.StatusOK)
+	return confirmFields(b.t, w)
+}
+
+var confirmField = regexp.MustCompile(`name="(held|current)" value="([^"]+)"`)
+
+func confirmFields(t *testing.T, w *httptest.ResponseRecorder) url.Values {
+	t.Helper()
+	form := url.Values{}
+	for _, m := range confirmField.FindAllStringSubmatch(w.Body.String(), -1) {
+		form.Set(m[1], m[2])
+	}
+	if len(form) != 2 {
+		t.Fatalf("the page asks nothing: %v\n%s", form, w.Body)
+	}
+	return form
+}
+
+// restore uploads file and confirms it.
+func (b *backupHarness) restore(file []byte) *httptest.ResponseRecorder {
+	b.t.Helper()
+	return b.post("/setup/restore/confirm", b.open(file))
+}
+
+func (b *backupHarness) holding() bool {
+	rh := b.s.restoreHold()
+	rh.mu.Lock()
+	defer rh.mu.Unlock()
+	return rh.cur != nil
 }
 
 func (b *backupHarness) noPassphraseLogged() {
@@ -194,7 +229,7 @@ func TestRestoreOnAFreshInstall(t *testing.T) {
 	if w := b.get("/setup/vps", b.token); !strings.Contains(w.Body.String(), `href="/setup/restore"`) {
 		t.Errorf("the wizard's first step doesn't offer a restore\n%s", w.Body)
 	}
-	if w := b.get("/setup/restore", b.token); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `name="replace"`) ||
+	if w := b.get("/setup/restore", b.token); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `name="held"`) ||
 		!strings.Contains(w.Body.String(), `enctype="multipart/form-data"`) {
 		t.Fatalf("page: %d\n%s", w.Code, w.Body)
 	}
@@ -218,7 +253,7 @@ func TestRestoreOnAFreshInstall(t *testing.T) {
 		{"future version", future, backupPass, 422, "newer Hearthgate"},
 		{"oversized", make([]byte, backup.MaxSize+1), backupPass, 413, "larger than a backup"},
 	} {
-		w := b.upload(tc.file, tc.pass, false)
+		w := b.upload(tc.file, tc.pass)
 		body := w.Body.String()
 		if w.Code != tc.code || !strings.Contains(body, tc.want) || !strings.Contains(body, "Nothing was written") {
 			t.Errorf("%s: %d\n%s", tc.name, w.Code, body)
@@ -232,7 +267,7 @@ func TestRestoreOnAFreshInstall(t *testing.T) {
 		}
 	}
 
-	w := b.upload(file, backupPass, false)
+	w := b.restore(file)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Restored") {
 		t.Fatalf("restore: %d\n%s", w.Code, w.Body)
 	}
@@ -267,28 +302,193 @@ func TestRestoreOnAFreshInstall(t *testing.T) {
 	b.noPassphraseLogged()
 }
 
-func TestRestoreOverExistingSettingsAsksFirst(t *testing.T) {
-	file, _ := makeBackup(t)
+// Opening a backup writes nothing and shows its date and hostnames and what it
+// replaces; only the confirmation writes, once.
+func TestRestoreAsksBeforeItWrites(t *testing.T) {
+	file, from := makeBackup(t)
 	b := newBackupHarness(t)
-	writeTestFile(t, filepath.Join(b.s.dir, project.SettingsFile), "edge:\n  address: 203.0.113.9\n")
-	if w := b.get("/setup/restore", b.token); !strings.Contains(w.Body.String(), `name="replace"`) {
-		t.Fatalf("no question\n%s", w.Body)
-	}
+	b.setUp()
+	writeTestFile(t, filepath.Join(b.s.dir, project.SettingsFile), "edge:\n  address: 203.0.113.9\npublish:\n  wiki.example.org: wiki:80\n")
+	b.advance(49 * time.Hour)
+	b.token = b.signIn(testPassword) // the old session has expired
+	b.csrfToken = b.csrf(b.token)
 	before := b.snapshot()
-	w := b.upload(file, backupPass, false)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Tick the box") {
-		t.Fatalf("%d\n%s", w.Code, w.Body)
+
+	form := b.open(file)
+	body := b.get("/setup/restore/confirm", b.token).Body.String()
+	wantAll(t, "the page that asks", body,
+		"1 Mar 2026, 12:00 UTC (2 days ago)", "198.51.100.7", "photos.example.net", // the backup's
+		"203.0.113.9", "wiki.example.org", // here now
+		"Replaced by different keys", "Replaced by the backup’s. The VPS has to accept that key.", "The same as the one here now.",
+		"Nothing is written until you restore", "Replace and restore", `action="/setup/restore/cancel"`)
+	st, _ := from.s.ops.project().LoadState()
+	key, _ := os.ReadFile(filepath.Join(from.s.state.Name(), fileDeployKey))
+	for _, secret := range []string{st.HomePrivate, st.EdgePrivate, st.Preshared, strings.Split(string(key), "\n")[1], "PRIVATE KEY", "horse"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the page shows a secret: %.12s…", secret)
+		}
 	}
 	if !equalFiles(before, b.snapshot()) {
-		t.Error("an unconfirmed restore wrote something")
+		t.Fatal("opening a backup wrote something")
 	}
-	if w := b.upload(file, backupPass, true); w.Code != http.StatusOK {
-		t.Fatalf("confirmed: %d\n%s", w.Code, w.Body)
+
+	// The confirmation needs the CSRF token.
+	wantStatus(t, b.request("POST", "/setup/restore/confirm", b.token, form), http.StatusForbidden)
+	if !equalFiles(before, b.snapshot()) {
+		t.Fatal("an unconfirmed restore wrote something")
 	}
+	wantStatus(t, b.post("/setup/restore/confirm", form), http.StatusOK)
 	if got := b.readConfig(); got != backupYAML {
 		t.Errorf("settings %q", got)
 	}
+	if b.holding() {
+		t.Error("the backup is still held after its restore")
+	}
+	after := b.snapshot()
+	wantStatus(t, b.post("/setup/restore/confirm", form), http.StatusGone)
+	wantStatus(t, b.get("/setup/restore/confirm", b.token), http.StatusGone)
+	if !equalFiles(after, b.snapshot()) {
+		t.Error("a second confirmation wrote something")
+	}
 	b.noPassphraseLogged()
+	if strings.Contains(b.logged.String(), st.HomePrivate) || strings.Contains(b.logged.String(), "PRIVATE KEY") {
+		t.Error("a key reached the log")
+	}
+}
+
+// Confirming counts only for the backup and the files here the page described.
+func TestRestoreConfirmNamesWhatWasShown(t *testing.T) {
+	file, _ := makeBackup(t)
+	st, _ := newTestState(t).Encode()
+	other, err := backup.Seal(backup.Contents{Created: time.Date(2025, 1, 2, 3, 4, 0, 0, time.UTC), Files: map[string][]byte{
+		project.SettingsFile: []byte("edge:\n  address: 198.51.100.8\npublish:\n  old.example.net: app:80\n"), project.StateFile: st,
+	}}, backupPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBackupHarness(t)
+	b.setUp()
+	refused := func(name string, form url.Values, want ...string) url.Values {
+		t.Helper()
+		before := b.snapshot()
+		w := b.post("/setup/restore/confirm", form)
+		wantStatus(t, w, http.StatusConflict)
+		wantAll(t, name, w.Body.String(), append(want, "Nothing was written.")...)
+		if !equalFiles(before, b.snapshot()) {
+			t.Fatalf("%s: wrote something", name)
+		}
+		return confirmFields(t, w)
+	}
+
+	first := b.open(file)
+	b.open(other)
+	second := refused("a second upload", first, "Another backup was opened", "old.example.net", "2 Jan 2025, 03:04 UTC")
+
+	for _, change := range []struct{ path, content, want string }{
+		{filepath.Join(b.s.dir, project.SettingsFile), "edge:\n  address: 203.0.113.44\n", "203.0.113.44"},
+		{filepath.Join(b.s.dir, project.StateFile), "not keys", "Replaced by different keys"},
+		{filepath.Join(b.s.state.Name(), fileKnownHosts), "", "Removed: the backup has none."},
+		{filepath.Join(b.s.dir, project.SettingsFile), "a second document\n---\nx\n", "Replaced by the backup’s."},
+	} {
+		writeTestFile(t, change.path, change.content)
+		second = refused("changed "+filepath.Base(change.path), second, "changed after this page was shown", change.want)
+	}
+	second.Del("current")
+	second = refused("no fingerprint", second, "changed after this page was shown")
+	wantStatus(t, b.post("/setup/restore/confirm", second), http.StatusOK)
+	if got := b.readConfig(); !strings.Contains(got, "old.example.net") {
+		t.Errorf("settings %q", got)
+	}
+}
+
+// The opened backup is forgotten on Cancel, after restoreKeep, and when its
+// session ends, however it ends; another session never gets it.
+func TestOpenedBackupIsForgotten(t *testing.T) {
+	file, _ := makeBackup(t)
+	for name, end := range map[string]func(b *backupHarness){
+		"cancel": func(b *backupHarness) {
+			wantRedirect(t, b.post("/setup/restore/cancel", url.Values{}), "/setup/restore")
+		},
+		"time": func(b *backupHarness) {
+			b.advance(restoreKeep - time.Second)
+			wantStatus(t, b.get("/setup/restore/confirm", b.token), http.StatusOK)
+			b.advance(time.Second)
+			wantStatus(t, b.get("/setup/restore/confirm", b.token), http.StatusGone)
+		},
+		"sign-out": func(b *backupHarness) { b.post("/logout", url.Values{}) },
+		"password change": func(b *backupHarness) {
+			const next = "another long password"
+			w := b.post("/password", url.Values{"current": {testPassword}, "password": {next}, "confirm": {next}})
+			c := sessionCookie(w)
+			if c == nil {
+				t.Fatalf("password: %d\n%s", w.Code, w.Body)
+			}
+			wantStatus(t, b.get("/setup/restore/confirm", c.Value), http.StatusGone)
+		},
+		"idle session": func(b *backupHarness) {
+			b.advance(sessionIdle)
+			b.s.endAll(b.s.sessions.sweep())
+		},
+	} {
+		b := newBackupHarness(t)
+		form := b.open(file)
+		before := b.snapshot()
+		if !b.holding() {
+			t.Fatalf("%s: nothing held", name)
+		}
+		end(b)
+		if b.holding() {
+			t.Errorf("%s: the backup is still held", name)
+		}
+		if w := b.post("/setup/restore/confirm", form); w.Code == http.StatusOK {
+			t.Errorf("%s: restored a forgotten backup", name)
+		}
+		if after := b.snapshot(); after[filepath.Join(b.s.dir, project.SettingsFile)] != before[filepath.Join(b.s.dir, project.SettingsFile)] {
+			t.Errorf("%s: wrote settings", name)
+		}
+	}
+
+	// Another session: it can't see or confirm the backup, and one it opens
+	// takes the only place.
+	b := newBackupHarness(t)
+	form := b.open(file)
+	mine, mineCSRF := b.token, b.csrfToken
+	b.token = b.signIn(testPassword)
+	b.csrfToken = b.csrf(b.token)
+	wantStatus(t, b.get("/setup/restore/confirm", b.token), http.StatusGone)
+	wantStatus(t, b.post("/setup/restore/confirm", form), http.StatusGone)
+	b.post("/setup/restore/cancel", url.Values{})
+	wantStatus(t, b.get("/setup/restore/confirm", mine), http.StatusOK)
+	b.open(file)
+	b.token, b.csrfToken = mine, mineCSRF
+	wantStatus(t, b.post("/setup/restore/confirm", form), http.StatusGone)
+
+	// A session that is already gone holds nothing.
+	b.s.holdBackup("gone", &restored{})
+	if b.holding() {
+		t.Error("held a backup for a session that has ended")
+	}
+}
+
+func TestConfirmListsAreCapped(t *testing.T) {
+	c := &config.Settings{}
+	for i := range restoreHostsShown + 7 {
+		c.Publish = append(c.Publish, config.Published{Hostname: fmt.Sprintf("h%d.example.net", i)})
+	}
+	if sum := summarize(c); len(sum.Hosts) != restoreHostsShown || sum.More != 7 {
+		t.Errorf("%d hostnames and %d more", len(sum.Hosts), sum.More)
+	}
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for made, want := range map[time.Time]string{
+		now.Add(-3 * time.Hour):  "1 Mar 2026, 09:00 UTC (3 h ago)",
+		now.Add(-24 * time.Hour): "28 Feb 2026, 12:00 UTC (1 day ago)",
+		now.Add(time.Hour):       "1 Mar 2026, 13:00 UTC (later than the clock here)",
+		now.AddDate(0, 0, -400):  "25 Jan 2025, 12:00 UTC (400 days ago)",
+	} {
+		if got := madeText(made, now); got != want {
+			t.Errorf("madeText = %q, want %q", got, want)
+		}
+	}
 }
 
 // A body over the server's cap gets the size message, not the CSRF
@@ -310,7 +510,7 @@ func TestRestoreUploadIsCapped(t *testing.T) {
 		{"small, wrong token", "not-the-token", origin, []byte("x"), 403, "didn&#39;t come from this page"},
 		{"small, another site", b.csrfToken, "https://evil.example", []byte("x"), 403, "didn&#39;t come from this page"},
 	} {
-		w := b.uploadAs(tc.csrf, tc.origin, tc.file, backupPass, false)
+		w := b.uploadAs(tc.csrf, tc.origin, tc.file, backupPass)
 		if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.want) {
 			t.Errorf("%s: %d\n%s", tc.name, w.Code, w.Body)
 		}
@@ -354,7 +554,7 @@ func TestCheckRestoreReadsTheStoredDocument(t *testing.T) {
 
 // Restoring a backup that omits SSH key or known_hosts removes
 // pre-existing id_ed25519, id_ed25519.pub, known_hosts, edge marks and any
-// cached SSH test (on both fresh installs and replace=yes).
+// cached SSH test (on both fresh installs and existing ones).
 func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
 	st, err := newTestState(t).Encode()
 	if err != nil {
@@ -380,7 +580,7 @@ func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
 	writeTestFile(t, filepath.Join(b.s.state.Name(), fileEdgeOnEdge), `{"files":{}}`)
 	b.s.edge().setTest(&sshTest{ID: 1, Target: "u@198.51.100.7", Port: 22, Done: true, Passed: true})
 
-	if w := b.upload(noSSHBackup, backupPass, true); w.Code != http.StatusOK {
+	if w := b.restore(noSSHBackup); w.Code != http.StatusOK {
 		t.Fatalf("restore: %d\n%s", w.Code, w.Body)
 	}
 	for _, gone := range []string{fileDeployKey, fileDeployPublic, fileKnownHosts, fileEdgeCopied, fileEdgeOnEdge} {
@@ -398,7 +598,7 @@ func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
 	if _, err := fresh.s.state.Lstat(fileDeployKey); err != nil {
 		t.Fatalf("expected newServer deploy key: %v", err)
 	}
-	if w := fresh.upload(noSSHBackup, backupPass, false); w.Code != http.StatusOK {
+	if w := fresh.restore(noSSHBackup); w.Code != http.StatusOK {
 		t.Fatalf("fresh restore: %d\n%s", w.Code, w.Body)
 	}
 	for _, gone := range []string{fileDeployKey, fileDeployPublic} {
@@ -409,7 +609,7 @@ func TestRestoreClearsOmittedSSHAndStaleState(t *testing.T) {
 }
 
 // beginExclusive blocks both opsState.start (Apply/SSH ops) and
-// concurrent restorePost so neither can interleave or overwrite with a stale
+// a concurrent restore so neither can interleave or overwrite with a stale
 // plan.
 func TestRestoreExclusiveBlocksConcurrentApplyAndRestore(t *testing.T) {
 	file, _ := makeBackup(t)
@@ -424,7 +624,7 @@ func TestRestoreExclusiveBlocksConcurrentApplyAndRestore(t *testing.T) {
 	if _, err := b.s.ops.start(opSpec{Kind: "apply", Title: "Apply"}); !errors.Is(err, errBusy) {
 		t.Errorf("ops.start during restore: %v, want errBusy", err)
 	}
-	w := b.upload(file, backupPass, false)
+	w := b.restore(file)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Another operation is running") {
 		t.Errorf("concurrent restore: %d\n%s", w.Code, w.Body)
 	}
@@ -432,7 +632,7 @@ func TestRestoreExclusiveBlocksConcurrentApplyAndRestore(t *testing.T) {
 	if b.s.ops.running() {
 		t.Error("ops.running() still true after release")
 	}
-	if w := b.upload(file, backupPass, false); w.Code != http.StatusOK {
+	if w := b.restore(file); w.Code != http.StatusOK {
 		t.Errorf("restore after release: %d\n%s", w.Code, w.Body)
 	}
 }
@@ -505,7 +705,7 @@ func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
 		}
 		return []string{"198.51.100.7"}, nil
 	}
-	w := b.upload(dnsBackup, backupPass, false)
+	w := b.restore(dnsBackup)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("failed Prepare: status %d, want 409\n%s", w.Code, w.Body)
 	}
@@ -523,7 +723,7 @@ func TestRestorePreservesCaddyHoldOnPrepareFailure(t *testing.T) {
 	// caddy-hold and wizard-run are gone.
 	failDNS = false
 	b.s.ops.dropResolveCache()
-	if w := b.upload(dnsBackup, backupPass, false); w.Code != http.StatusOK {
+	if w := b.restore(dnsBackup); w.Code != http.StatusOK {
 		t.Fatalf("succeeding restore: %d\n%s", w.Code, w.Body)
 	}
 	if _, err := os.Lstat(filepath.Join(b.s.dir, project.CaddyHoldFile)); !errors.Is(err, fs.ErrNotExist) {
@@ -571,7 +771,7 @@ func TestRestoreClearsCaddyKickWizardEdgeAndFollow(t *testing.T) {
 		t.Fatal("follow().start returned false")
 	}
 
-	if w := b.upload(file, backupPass, true); w.Code != http.StatusOK {
+	if w := b.restore(file); w.Code != http.StatusOK {
 		t.Fatalf("restore: %d\n%s", w.Code, w.Body)
 	}
 	// Follow goroutine must stop promptly and its kept lines be cleared.

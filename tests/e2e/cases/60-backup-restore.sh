@@ -32,14 +32,21 @@ backup_post() {
 		--data-urlencode "passphrase=$1" --data-urlencode "confirm=$2" "$UI/settings/backup" || true
 }
 # restore_post <file> <passphrase> <page-out>: the wizard's restore form as a
-# multipart upload with the page's CSRF token and the UI's Origin, the replace
-# box ticked; the answer page saved to page-out; prints the status.
+# multipart upload with the page's CSRF token and the UI's Origin; the answer
+# page saved to page-out; prints the status. 303 leads to the page that asks.
 restore_post() {
 	local csrf
 	csrf=$(ui_field /setup/restore csrf)
 	_uc -o "$(hostpath "$3")" -w '%{http_code}' -X POST -H "Origin: $UI" --form-string "csrf=$csrf" \
 		-F "backup=@$(hostpath "$1");type=application/octet-stream" --form-string "passphrase=$2" \
-		--form-string replace=yes "$UI/setup/restore" || true
+		"$UI/setup/restore" || true
+}
+# restore_confirm <page> <page-out>: confirm what page (HTML) asks; the answer
+# page saved to page-out; prints the status.
+restore_confirm() {
+	_uc -o "$(hostpath "$2")" -w '%{http_code}' -X POST -H "Origin: $UI" --data-urlencode "csrf=$(ui_field "$1" csrf)" \
+		--data-urlencode "held=$(ui_field "$1" held)" --data-urlencode "current=$(ui_field "$1" current)" \
+		"$UI/setup/restore/confirm" || true
 }
 # A page never written (the UI didn't answer) reads as empty, so its check fails and the run goes on.
 page_text() { [ -f "$1" ] || return 0; tr '\r\n' '  ' <"$1" | sed 's/<[^>]*>/ /g' | tr -s ' '; }
@@ -81,10 +88,18 @@ else
 	says "the refusal says nothing was written" "Nothing was written." "$text"
 	if [ "$(vol_sum "$HOME_VOL_WG" wg0.conf)" = "$(printf '' | sha256)" ]; then pass "after the refusal home has no wg0.conf"; else fail "after the refusal home has no wg0.conf"; fi
 
-	# The right passphrase. Home's WireGuard picks up the restored files by
-	# itself, so the edge's last handshake is taken before.
+	# The right passphrase opens it and asks; still nothing is written.
+	rc=$(restore_post "$BK" "$BK_PASS" "$RUN/restore-open.html")
+	ask=$(ui_get /setup/restore/confirm)
+	if [ "$rc" = 303 ]; then pass "the right passphrase opens the backup ($rc)"; else fail "the right passphrase opens the backup ($rc)"; fi
+	says "the page that asks shows the backup's date" "$(LC_ALL=C date -u '+%-d %b %Y,')" "$ask"
+	says "the page that asks shows the backup's hostnames" "new.e2e.test" "$ask"
+	if [ "$(vol_sum "$HOME_VOL_WG" wg0.conf)" = "$(printf '' | sha256)" ]; then pass "before the confirmation home has no wg0.conf"; else fail "before the confirmation home has no wg0.conf"; fi
+
+	# Confirmed. Home's WireGuard picks up the restored files by itself, so the
+	# edge's last handshake is taken before.
 	hs_before=$(edge_handshake)
-	rc=$(restore_post "$BK" "$BK_PASS" "$RUN/restore.html")
+	rc=$(restore_confirm "$ask" "$RUN/restore.html")
 	text=$(page_text "$RUN/restore.html")
 	if [ "$rc" = 200 ] && grep -qF "are back" <<<"$text"; then pass "the backup restores through the wizard ($rc)"; else fail "the backup restores through the wizard ($rc)"; echo "$text" | cut -c1-300; fi
 	refuse "the restore asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$text"

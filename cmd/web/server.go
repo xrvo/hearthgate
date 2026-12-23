@@ -132,6 +132,7 @@ type serverParts struct {
 	agents *agentEdge
 	marks  *edgeMarkControl
 	wizard *wizard
+	hold   *restoreHold // SE9: the opened backup (backup.go)
 }
 
 // part returns *field, making it with mk first when it is nil.

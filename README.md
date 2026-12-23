@@ -114,7 +114,7 @@ For a bug report, **Settings → Support bundle** downloads a `.tar.gz` with eve
 
 ## Backup and upgrading
 
-**Settings → Backup** downloads the settings, both tunnel keys, the SSH key and the VPS's pinned host key in one file, encrypted with a passphrase. It leaves out the UI's password and certificate, and Caddy's certificates and ACME account. Restore it in the wizard's first step or in Settings; because the keys are the same, the edge keeps working without a reinstall.
+**Settings → Backup** downloads the settings, both tunnel keys, the SSH key and the VPS's pinned host key in one file, encrypted with a passphrase. It leaves out the UI's password and certificate, and Caddy's certificates and ACME account. Restore it in the wizard's first step or in Settings; because the keys are the same, the edge keeps working without a reinstall. Before it writes anything, it shows the backup's date and hostnames and what it replaces here, and asks: check that it is the backup you meant, not an older one.
 
 To upgrade, change the tag on the `hearthgate` service's `image:` line in `docker-compose.yml` (or download the release's compose file in its place), then:
 
