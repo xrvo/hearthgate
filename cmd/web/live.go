@@ -28,10 +28,13 @@
 // (s.ctx), or on any write error. A session has at most liveMaxStreams open
 // at once; another gets 429.
 //
-// Fragments are pages in pieces: Render holds the rules, and as a last check
-// a fragment that matches any secret pattern or contains a secret from
-// state.json, edge-applied.json, password or setup-code hashes, or the
-// SSH/TLS private keys (raw or escaped) is dropped and logged.
+// Fragments are pages in pieces: Render holds the rules, and redactLive is a
+// last check. Text that looks like a secret (a PEM private key, a WireGuard
+// key line, a JSON key field, a password hash) is replaced by <redacted> and
+// the region still updates. A fragment that then still holds a secret from
+// state.json, edge-applied.json, the password or setup-code hashes, or the
+// SSH/TLS private keys (raw or escaped) is dropped. Both are logged, at most
+// once per liveNoteGap for a region.
 package main
 
 import (
@@ -44,6 +47,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +64,7 @@ const (
 	liveHeartbeat  = 25 * time.Second // between comments
 	liveWriteGrace = 10 * time.Second // the deadline set before each write
 	liveRetry      = 3000             // ms, EventSource's reconnect delay
+	liveNoteGap    = time.Hour        // between two log lines on one region's secrets
 )
 
 func init() { serveLive = (*server).serveStream }
@@ -75,6 +80,8 @@ type liveHub struct {
 	mu   sync.Mutex
 	subs map[*liveSub]struct{}
 	per  map[view.SessionID]int
+
+	noted map[string]time.Time // when note last logged each line
 }
 
 // liveSub is one open stream.
@@ -178,6 +185,26 @@ func (h *liveHub) endSession(id view.SessionID, _ view.EndReason) {
 	}
 }
 
+// note logs line unless it did so within liveNoteGap: a region renders again
+// every few seconds and would repeat it each time. Lines name a view and a
+// region, so there are few.
+func (h *liveHub) note(s *server, line string) {
+	now := s.now()
+	h.mu.Lock()
+	last, seen := h.noted[line]
+	quiet := seen && now.Sub(last) < liveNoteGap
+	if !quiet {
+		if h.noted == nil {
+			h.noted = map[string]time.Time{}
+		}
+		h.noted[line] = now
+	}
+	h.mu.Unlock()
+	if !quiet {
+		s.log.Print(line)
+	}
+}
+
 func orDefault(d, def time.Duration) time.Duration {
 	if d > 0 {
 		return d
@@ -269,11 +296,15 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, lr liveRequ
 			if !loaded {
 				secrets, loaded = s.liveSecrets(), true
 			}
-			if holdsSecret(string(frag), secrets) {
-				s.log.Printf("live: view %s, region %s: dropped a fragment holding key material", lr.View.Name, reg.ID)
+			body, redacted, ok := redactLive(string(frag), secrets)
+			if !ok {
+				h.note(s, fmt.Sprintf("live: view %s, region %s: not updated, because it holds one of Hearthgate's stored secrets", lr.View.Name, reg.ID))
 				continue
 			}
-			data, err := json.Marshal(view.Message{Region: reg.ID, HTML: string(frag)})
+			if redacted {
+				h.note(s, fmt.Sprintf("live: view %s, region %s: sent with text that looks like a key or password hash redacted", lr.View.Name, reg.ID))
+			}
+			data, err := json.Marshal(view.Message{Region: reg.ID, HTML: body})
 			if err != nil {
 				continue
 			}
@@ -333,11 +364,13 @@ func (s *server) serveStream(w http.ResponseWriter, r *http.Request, lr liveRequ
 }
 
 var (
-	errLiveSession     = errors.New("live: session ended")
+	errLiveSession = errors.New("live: session ended")
+	// liveSecretPatterns match unescaped text. When a pattern has groups,
+	// the secret is what follows the first one.
 	liveSecretPatterns = []*regexp.Regexp{
 		supportPEM,
 		supportPEMTruncated,
-		supportKeyValue,
+		liveKeyValue,
 		supportKeyField,
 		supportKeyFieldEscaped,
 		supportHash,
@@ -400,29 +433,120 @@ func (s *server) liveSecrets() []string {
 	return expandSupportNeedles(raw, pemNeedles)
 }
 
-// reRedactedWGKey matches diff.Redact's exact WireGuard key placeholder so
-// redacted wg0.conf diffs in the Changes panel aren't falsely flagged by
-// supportKeyValue. Real secrets are still checked against raw frag and plain.
-var reRedactedWGKey = regexp.MustCompile(`(?i)\b(?:Private|Preshared)Key[ \t]*=[ \t]*(?:&lt;|<)redacted [0-9a-f]{8}(?:&gt;|>)(?:[\s<]|$)`)
+var (
+	// liveKeyValue is supportKeyValue whose value may start with diff.Redact's
+	// placeholder and runs on past a backslash, unless that starts an escaped
+	// line break, tab or quote.
+	liveKeyValue = regexp.MustCompile(`(?i)\b((?:Private|Preshared)Key(?:[ \t]|\\t)*=(?:[ \t]|\\t)*)(?:<redacted [0-9a-f]{8}>)?(?:[^\s"\\]|\\[^\snrt"])*`)
+	// liveKeyPlaceholder is a value diff.Redact has replaced already, as in
+	// the Changes panel's wg0.conf diff.
+	liveKeyPlaceholder = regexp.MustCompile(`^<redacted [0-9a-f]{8}>$`)
+	// liveTag is one HTML tag; a '>' inside a quoted attribute doesn't end it.
+	liveTag    = regexp.MustCompile(`<[^<>"']*(?:"[^"]*"[^<>"']*|'[^']*'[^<>"']*)*>`)
+	liveQuoted = regexp.MustCompile(`"[^"]*"|'[^']*'`)
+)
 
-// holdsSecret reports whether frag holds a secret, either matching a secret
-// pattern (PEM private key block or truncated header, WireGuard key line,
-// JSON key field, password hash) or containing one of secrets, as written or
-// behind HTML escapes (html/template writes '+' as &#43;).
+// redactLive returns frag with supportMarker in place of everything that
+// matches a secret pattern, and whether there was any. ok is false when what
+// remains holds one of secrets, or a part of one that a match cut through:
+// frag must not be sent then.
+//
+// Patterns run on the unescaped text of one run at a time: the text between
+// two tags, or one quoted attribute value. A match so never takes markup with
+// it or reaches into the text after it, and a run is escaped again when it
+// changes. (html/template quotes nothing itself, but the templates quote every
+// attribute that holds a value.)
+func redactLive(frag string, secrets []string) (out string, redacted, ok bool) {
+	ok = true
+	run := func(b *strings.Builder, text string) {
+		clean, changed, whole := redactRun(text, secrets)
+		b.WriteString(clean)
+		redacted = redacted || changed
+		ok = ok && whole
+	}
+	var b strings.Builder
+	at := 0
+	for _, tag := range liveTag.FindAllStringIndex(frag, -1) {
+		run(&b, frag[at:tag[0]])
+		in := tag[0]
+		for _, q := range liveQuoted.FindAllStringIndex(frag[tag[0]:tag[1]], -1) {
+			from, to := tag[0]+q[0]+1, tag[0]+q[1]-1 // inside the quotes
+			b.WriteString(frag[in:from])
+			run(&b, frag[from:to])
+			in = to
+		}
+		b.WriteString(frag[in:tag[1]])
+		at = tag[1]
+	}
+	run(&b, frag[at:])
+	out = b.String()
+	return out, redacted, ok && !holdsSecret(out, secrets)
+}
+
+// redactRun is redactLive for one run of escaped text. whole is false when a
+// match covers only a part of one of secrets, whose rest would remain.
+func redactRun(text string, secrets []string) (clean string, changed, whole bool) {
+	plain := html.UnescapeString(text)
+	var spans [][2]int
+	for _, re := range liveSecretPatterns {
+		for _, m := range re.FindAllStringSubmatchIndex(plain, -1) {
+			from, to := m[0], m[1]
+			if len(m) > 2 {
+				from = m[3]
+			}
+			if from < to && !liveKeyPlaceholder.MatchString(plain[from:to]) {
+				spans = append(spans, [2]int{from, to})
+			}
+		}
+	}
+	if len(spans) == 0 {
+		return text, false, true
+	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	merged := spans[:1]
+	for _, sp := range spans[1:] {
+		if last := &merged[len(merged)-1]; sp[0] <= last[1] {
+			last[1] = max(last[1], sp[1])
+		} else {
+			merged = append(merged, sp)
+		}
+	}
+	var b strings.Builder
+	at := 0
+	for _, sp := range merged {
+		b.WriteString(plain[at:sp[0]] + supportMarker)
+		at = sp[1]
+	}
+	b.WriteString(plain[at:])
+	return html.EscapeString(b.String()), true, !cutsSecret(plain, merged, secrets)
+}
+
+// cutsSecret reports whether one of spans covers a part, but not all, of one
+// of secrets in plain.
+func cutsSecret(plain string, spans [][2]int, secrets []string) bool {
+	for _, k := range secrets {
+		for at := 0; k != ""; at++ {
+			i := strings.Index(plain[at:], k)
+			if i < 0 {
+				break
+			}
+			at += i
+			for _, sp := range spans {
+				if at < sp[1] && sp[0] < at+len(k) && (at < sp[0] || at+len(k) > sp[1]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// holdsSecret reports whether frag holds one of secrets, as written or behind
+// HTML escapes (html/template writes '+' as &#43;).
 func holdsSecret(frag string, secrets []string) bool {
 	plain := html.UnescapeString(frag)
 	for _, k := range secrets {
 		if k != "" && (strings.Contains(frag, k) || (plain != frag && strings.Contains(plain, k))) {
-			return true
-		}
-	}
-	patFrag := reRedactedWGKey.ReplaceAllString(frag, "")
-	patPlain := patFrag
-	if plain != frag {
-		patPlain = reRedactedWGKey.ReplaceAllString(plain, "")
-	}
-	for _, re := range liveSecretPatterns {
-		if re.MatchString(patFrag) || (patPlain != patFrag && re.MatchString(patPlain)) {
 			return true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -495,7 +496,7 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	}
 	leaks := func(where, frag string) {
 		t.Helper()
-		if holdsSecret(frag, secrets) {
+		if _, redacted, ok := redactLive(frag, secrets); redacted || !ok {
 			t.Errorf("%s holds a secret", where)
 		}
 		for _, k := range stateKeys {
@@ -554,16 +555,60 @@ func TestLiveFragmentsHoldNoKeys(t *testing.T) {
 	if !holdsSecret("<p>abc&#43;def/ghi&#61;</p>", []string{k}) || !holdsSecret("x"+k, []string{k}) || holdsSecret("abc def", []string{k}) {
 		t.Error("holdsSecret is wrong")
 	}
-	// diff.Redact's WireGuard placeholder in ops-panel diffs isn't
-	// dropped as a false positive, while real keys or tampered lines still are.
-	if holdsSecret(`<span class="dl same">  PrivateKey = &lt;redacted 0123abcd&gt;</span>`, nil) {
-		t.Error("holdsSecret falsely dropped diff.Redact placeholder")
+}
+
+// redactLive replaces what looks like a secret inside one piece of text and
+// leaves the markup, the escaping and everything else alone. A stored secret
+// that is still there afterwards, whole or cut, stops the fragment.
+func TestRedactLive(t *testing.T) {
+	const (
+		zs     = "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ="
+		stored = "abc+def/ghi+jkl/mno="
+		pem    = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA&#43;/\n-----END PRIVATE KEY-----"
+		cut    = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA"
+	)
+	for _, c := range []struct{ name, in, want string }{
+		{"plain", `<p title="a &amp; b">it&#39;s &lt;fine&gt;</p>`, ""},
+		{"diff placeholder", `<span class="dl same">  PrivateKey = &lt;redacted 0123abcd&gt;</span>`, ""},
+		{"no value", `<p>PrivateKey=</p><p>Everything is reachable</p>`, ""},
+		{"quoted name", `<p>an authority (&#34;PrivateKey=0123&#34;) isn&#39;t trusted</p>`,
+			`<p>an authority (&#34;PrivateKey=&lt;redacted&gt;&#34;) isn&#39;t trusted</p>`},
+		{"up to the tag", `<p><span>PrivateKey=x</span>next</p>`, `<p><span>PrivateKey=&lt;redacted&gt;</span>next</p>`},
+		{"escaped markup", `<p>PrivateKey=&lt;/p&gt;&amp;x y</p>`, `<p>PrivateKey=&lt;redacted&gt; y</p>`},
+		{"attribute", `<a title="PresharedKey = x&#43;y z>" href="/a?b=c&amp;d=e">k</a>`,
+			`<a title="PresharedKey = &lt;redacted&gt; z&gt;" href="/a?b=c&amp;d=e">k</a>`},
+		{"key", `<pre>PrivateKey = ` + zs + "\nAddress = 10.0.0.1</pre>", "<pre>PrivateKey = &lt;redacted&gt;\nAddress = 10.0.0.1</pre>"},
+		{"after a placeholder", `<i>PrivateKey = &lt;redacted 0123abcd&gt;REALKEY</i>`, `<i>PrivateKey = &lt;redacted&gt;</i>`},
+		{"JSON lines", `<i>PrivateKey = a\u002bb\nAddress = 1</i>`, `<i>PrivateKey = &lt;redacted&gt;\nAddress = 1</i>`},
+		{"JSON field", `<pre>{&#34;preshared_key&#34;: &#34;x y&#34;, &#34;a&#34;: 1}</pre>`, `<pre>{&#34;preshared_key&#34;: &lt;redacted&gt;, &#34;a&#34;: 1}</pre>`},
+		{"PEM", "<pre>a\n" + pem + "\nb</pre>", "<pre>a\n&lt;redacted&gt;\nb</pre>"},
+		{"truncated PEM", "<pre>" + cut + "</pre><p>MC4</p>", "<pre>&lt;redacted&gt;</pre><p>MC4</p>"},
+		{"PEM header and footer apart", "<i>-----BEGIN PRIVATE KEY-----</i>Down<i>-----END PRIVATE KEY-----</i>", ""},
+		{"hash", "<p>" + hashScheme + "$1$YWJj$ZGVm.</p>", "<p>&lt;redacted&gt;.</p>"},
+		{"stored behind a pattern", "<p>PrivateKey = " + htmlText(stored) + "</p>", "<p>PrivateKey = &lt;redacted&gt;</p>"},
+	} {
+		want := c.want
+		if want == "" {
+			want = c.in
+		}
+		got, redacted, ok := redactLive(c.in, []string{stored})
+		if got != want || redacted != (c.want != "") || !ok {
+			t.Errorf("%s: %q, redacted %v, ok %v\nwant %q", c.name, got, redacted, ok, want)
+		}
 	}
-	if !holdsSecret(`<span class="dl same">  PrivateKey = &lt;redacted 0123abcd&gt;REALKEY</span>`, nil) {
-		t.Error("holdsSecret missed tampered redacted line")
+	for name, in := range map[string]string{
+		"alone":              "<p>" + stored + "</p>",
+		"escaped":            "<p>abc&#43;def/ghi&#43;jkl/mno&#61;</p>",
+		"in an attribute":    `<p title="` + stored + `">x</p>`,
+		"beside a match":     "<p>PrivateKey = x " + stored + "</p>",
+		"started by a match": "<p>-----BEGIN PRIVATE KEY-----AAAAAAAAAAAA abc+def/ghi+jkl/mno=-x</p>",
+	} {
+		if _, _, ok := redactLive(in, []string{stored, "mno=-x"}); ok {
+			t.Errorf("%s: would be sent", name)
+		}
 	}
-	if !holdsSecret(`<span class="dl same">  PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</span>`, nil) {
-		t.Error("holdsSecret missed raw WireGuard key")
+	if _, _, ok := redactLive("<p>PrivateKey = abc\\nrest-of-it</p>", []string{`abc\nrest-of-it`}); ok {
+		t.Error("the rest of a stored secret would be sent")
 	}
 }
 
@@ -661,10 +706,12 @@ func TestLiveRevokesImmediatelyOnResetPassword(t *testing.T) {
 	})
 }
 
-// The SSE secret guard drops fragments leaking SSH/TLS PEM keys
-// (full, truncated, or 76-col lines), password hashes, corrupt state.json keys,
-// URL-escaped keys, or PrivateKey= lines, while still delivering normal
-// fragments carrying the session's CSRF token.
+// The SSE secret guard never sends SSH/TLS PEM keys (full, truncated, or
+// 76-col lines), password hashes, corrupt state.json keys, URL-escaped keys, or
+// PrivateKey= lines: what a pattern matches arrives redacted, and a fragment
+// still holding a stored secret doesn't arrive. Normal fragments carrying the
+// session's CSRF token do, and so does a finding that names an issuer
+// "PrivateKey=…".
 func TestLiveSecretGuard(t *testing.T) {
 	h := newHarness(t)
 	markSetUp(t, h.s)
@@ -734,19 +781,24 @@ func TestLiveSecretGuard(t *testing.T) {
 	pwHash := strings.TrimSpace(string(pwHashBytes))
 
 	// Register a view with one safe CSRF-bearing region plus one region per leak vector.
+	const wgKey, jsonKey = "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ=", "arbitrary-secret-value-12345678"
 	leaks := []struct {
 		id   string
 		html string
+		sent string // what arrives; "" for nothing
 	}{
-		{"leak-ssh-pem", "<pre>" + template.HTMLEscapeString(sshPEM) + "</pre>"},
-		{"leak-trunc-pem", "<pre>" + template.HTMLEscapeString(sshTruncated) + "</pre>"},
-		{"leak-tls-76", "<code>" + template.HTMLEscapeString(tlsLine76) + "</code>"},
-		{"leak-pw-hash", "<code>" + template.HTMLEscapeString(pwHash) + "</code>"},
-		{"leak-corrupt-key", "<code>" + template.HTMLEscapeString(corruptKey) + "</code>"},
-		{"leak-edge-key", "<code>" + template.HTMLEscapeString(edgeKey) + "</code>"},
-		{"leak-url-key", `<a href="/x?k=` + url.QueryEscape(corruptKey) + `">x</a>`},
-		{"leak-wg-line", "<pre>PrivateKey = ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ=</pre>"},
-		{"leak-json-field", `<pre>{"preshared_key": "arbitrary-secret-value-12345678"}</pre>`},
+		{"leak-ssh-pem", "<pre>" + template.HTMLEscapeString(sshPEM) + "</pre>", "<pre>&lt;redacted&gt;\n</pre>"},
+		{"leak-trunc-pem", "<pre>" + template.HTMLEscapeString(sshTruncated) + "</pre>", "<pre>&lt;redacted&gt;</pre>"},
+		{"leak-tls-76", "<code>" + template.HTMLEscapeString(tlsLine76) + "</code>", ""},
+		{"leak-pw-hash", "<code>" + template.HTMLEscapeString(pwHash) + "</code>", "<code>&lt;redacted&gt;</code>"},
+		{"leak-corrupt-key", "<code>" + template.HTMLEscapeString(corruptKey) + "</code>", ""},
+		{"leak-edge-key", "<code>" + template.HTMLEscapeString(edgeKey) + "</code>", ""},
+		{"leak-edge-line", "<pre>PrivateKey = " + template.HTMLEscapeString(edgeKey) + "</pre>", "<pre>PrivateKey = &lt;redacted&gt;</pre>"},
+		{"leak-url-key", `<a href="/x?k=` + url.QueryEscape(corruptKey) + `">x</a>`, ""},
+		{"leak-wg-line", "<pre>PrivateKey = " + wgKey + "</pre>", "<pre>PrivateKey = &lt;redacted&gt;</pre>"},
+		{"leak-json-field", `<pre>{"preshared_key": "` + jsonKey + `"}</pre>`, "<pre>{&#34;preshared_key&#34;: &lt;redacted&gt;}</pre>"},
+		{"issuer", "<p>" + template.HTMLEscapeString(fmt.Sprintf("an authority browsers don't trust (%q)", "PrivateKey=x")) + "</p>",
+			"<p>an authority browsers don&#39;t trust (&#34;PrivateKey=&lt;redacted&gt;&#34;)</p>"},
 	}
 
 	regions := []view.Region[*server]{
@@ -764,41 +816,72 @@ func TestLiveSecretGuard(t *testing.T) {
 	}
 	h.s.views.Register(view.View[*server]{Name: "sr8-guard", Regions: regions})
 
-	// Direct unit check on holdsSecret: every leak is caught; CSRF form passes.
 	secrets := h.s.liveSecrets()
-	for _, lk := range leaks {
-		if !holdsSecret(lk.html, secrets) {
-			t.Errorf("holdsSecret missed %s", lk.id)
-		}
-	}
 	safeHTML := `<form><input type="hidden" name="csrf" value="` + template.HTMLEscapeString(csrf) + `"></form>`
-	if holdsSecret(safeHTML, secrets) {
-		t.Errorf("holdsSecret falsely rejected safe CSRF fragment")
-	}
-	// Pattern checks work even with no file needles.
-	if !holdsSecret("<pre>PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pre>", nil) {
-		t.Error("holdsSecret missed PrivateKey= line with empty secrets")
-	}
-	if !holdsSecret("<p>"+pwHash+"</p>", nil) {
-		t.Error("holdsSecret missed password hash pattern with empty secrets")
+	if out, redacted, ok := redactLive(safeHTML, secrets); out != safeHTML || redacted || !ok {
+		t.Errorf("the CSRF form doesn't pass: %q", out)
 	}
 
-	// End-to-end over /live: only safe-form + ops control/panel/toast (4 regions) arrive;
-	// every leaking region is dropped.
+	var logged strings.Builder
+	h.s.log.SetOutput(&logged)
+
+	// End-to-end over /live: safe-form, the ops control, panel and toast, and
+	// the redacted regions arrive; the others are dropped.
+	want := 4
+	for _, lk := range leaks {
+		if lk.sent != "" {
+			want++
+		}
+	}
 	ts := liveServer(t, h, true, time.Second)
 	st := openStream(t, ts, "/live?view=sr8-guard", token)
 	if st.resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", st.resp.StatusCode)
 	}
-	got := st.initial(t, 4)
+	got := st.initial(t, want)
 	if !strings.Contains(got["safe-form"], csrf) {
 		t.Errorf("safe-form missing CSRF token: %q", got["safe-form"])
 	}
 	for _, lk := range leaks {
-		if _, ok := got[lk.id]; ok {
-			t.Errorf("leaking region %s was sent on /live", lk.id)
+		if frag := got[lk.id]; frag != lk.sent {
+			t.Errorf("region %s on /live: %q, want %q", lk.id, frag, lk.sent)
+		}
+	}
+	for _, key := range append(append([]string{pwHash, corruptKey, edgeKey, wgKey, jsonKey}, sshLines...), tlsLines...) {
+		for id, frag := range got {
+			if strings.Contains(html.UnescapeString(frag), key) {
+				t.Errorf("region %s holds %q", id, key)
+			}
 		}
 	}
 	st.cancel()
 	waitStreams(t, h.s, 0)
+
+	// Each region is logged once, however often it renders.
+	lines := func() string {
+		waitStreams(t, h.s, 0)
+		return logged.String()
+	}
+	first := lines()
+	if n := strings.Count(first, "region leak-wg-line: sent with text that looks like a key or password hash redacted"); n != 1 {
+		t.Errorf("%d lines on the redacted region:\n%s", n, first)
+	}
+	if n := strings.Count(first, "region leak-edge-key: not updated, because it holds one of Hearthgate's stored secrets"); n != 1 {
+		t.Errorf("%d lines on the dropped region:\n%s", n, first)
+	}
+	again := func() {
+		st := openStream(t, ts, "/live?view=sr8-guard", token)
+		st.initial(t, want)
+		st.cancel()
+	}
+	again()
+	if got := lines(); got != first {
+		t.Errorf("logged again:\n%s", got[len(first):])
+	}
+	h.advance(liveNoteGap)
+	token = h.signIn(testPassword)
+	again()
+	if got := lines(); len(got) != 2*len(first) {
+		t.Errorf("after an hour:\n%s", got[len(first):])
+	}
 }
