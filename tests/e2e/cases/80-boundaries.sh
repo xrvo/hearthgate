@@ -20,6 +20,8 @@
 #   network name), and its start-up log has no route warning.
 # - The Edge page's checks run ProbeHome against the real edge: 443 and 80
 #   answer, 22, 53, 2019, 45899 and the agent's port stay closed.
+# - Home's FORWARD drops none of the allowed traffic, and Caddy looks app names
+#   up on Docker's networks only.
 #
 # Every refusal has a control next to it: the target answers from its own
 # network (or the allowed path works), and the refusing WireGuard's DROP
@@ -213,5 +215,26 @@ else
 		fail "ProbeHome reports nothing open or missing: $(grep -oE '[^.]{0,60}(is OPEN to the edge|cannot reach the home gateway|no probe result|could not probe)' <<<"$probed" | head -3 | tr '\n' ' ')"
 	else
 		pass "ProbeHome reports nothing open or missing"
+	fi
+
+	echo "-- after all of that traffic"
+	# Visitors, hubs and probes have all passed: the rule in front of FORWARD's
+	# accepts is loaded and has dropped none of their packets.
+	rule=$(docker exec "$home_wg" iptables -nvxL FORWARD 2>/dev/null | grep 'ctdir REPLY' || true)
+	if [ "$(awk '{print $1, $3}' <<<"$rule")" = "0 DROP" ]; then
+		pass "home's rule for new connections from the tunnel is loaded and dropped no visitor, hub or probe"
+	else
+		fail "home's rule for new connections from the tunnel is loaded and dropped no visitor, hub or probe (got: $rule)"
+	fi
+	if ce2_fetch_ok app.e2e.test 30; then pass "a visitor still reaches app.e2e.test"; else fail "a visitor still reaches app.e2e.test"; fi
+	if [ -n "$AGENT_IP" ]; then
+		if docker run --rm --network hearthgate-mgmt "$ALPINE" nc -z -w 5 gateway 45800; then pass "a hub still reaches the agent at gateway:45800"; else fail "a hub still reaches the agent at gateway:45800"; fi
+	fi
+	# Caddy looks app names up on hearthgate-dmz only (dns_search and dns_opt).
+	resolv=$(home exec -T caddy cat /etc/resolv.conf 2>/dev/null | tr -d '\r' || true)
+	if grep -qE '^options .*ndots:1' <<<"$resolv" && ! grep -qE '^search +[^. ]' <<<"$resolv"; then
+		pass "Caddy's resolver keeps names without a dot on Docker's networks"
+	else
+		fail "Caddy's resolver keeps names without a dot on Docker's networks (got: $(tr '\n' ';' <<<"$resolv"))"
 	fi
 fi

@@ -1,9 +1,9 @@
 # Written by Hearthgate from its settings and keys: change them in the web UI, not here.
-# Home WireGuard reads this at start; PostUp loads the firewall from home-noflush.rules.
+# Home WireGuard reads this at start; PreUp loads the firewall from home-noflush.rules before wg0 is up.
 [Interface]
 PrivateKey = {{.HomePrivate}}
 Address = {{.HomeAddress}}
-PostUp = {{.PostUp}}
+PreUp = {{.PreUp}}
 
 [Peer]
 PublicKey = {{.EdgePublic}}

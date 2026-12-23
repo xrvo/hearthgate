@@ -73,34 +73,38 @@ func TestHomeTunnelGolden(t *testing.T) {
 	}
 }
 
-func TestHomeTunnelPostUpIsFixed(t *testing.T) {
-	if HomePostUp != "iptables-restore --noflush /config/wg_confs/home-noflush.rules" {
-		t.Fatalf("HomePostUp = %q", HomePostUp)
+// The firewall loads from PreUp, which wg-quick runs before wg0 is up, and
+// nothing else runs.
+func TestHomeTunnelHookIsFixed(t *testing.T) {
+	if HomePreUp != "iptables-restore --noflush /config/wg_confs/home-noflush.rules" {
+		t.Fatalf("HomePreUp = %q", HomePreUp)
 	}
 	files, err := RenderHomeTunnel(homeTestInput())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var postUps []string
+	hook := regexp.MustCompile(`(?i)^\s*(pre|post)(up|down)|^\s*saveconfig`)
+	var hooks []string
 	for _, line := range strings.Split(string(files[HomeWireGuardConf].Content), "\n") {
-		if strings.HasPrefix(line, "PostUp") {
-			postUps = append(postUps, line)
-		}
-		for _, hook := range []string{"PreUp", "PreDown", "PostDown", "SaveConfig"} {
-			if strings.HasPrefix(line, hook) {
-				t.Errorf("unexpected %q", line)
-			}
+		if hook.MatchString(line) {
+			hooks = append(hooks, line)
 		}
 	}
-	if len(postUps) != 1 || postUps[0] != "PostUp = "+HomePostUp {
-		t.Fatalf("PostUp lines %q", postUps)
+	good := "PreUp = " + HomePreUp
+	if len(hooks) != 1 || hooks[0] != good {
+		t.Fatalf("hook lines %q, want only %q", hooks, good)
+	}
+	if err := checkHomeHook([]byte("[Interface]\n" + good + "\n")); err != nil {
+		t.Fatal(err)
 	}
 	for _, bad := range []string{
-		"PostUp = x", "PostUp = " + HomePostUp + "; id", "PostDown = id", "postup = " + HomePostUp,
-		"PostUp = " + HomePostUp + "\nPostUp = " + HomePostUp, "",
+		"", "PreUp = x", good + "; id", good + "\n" + good, "preup = " + HomePreUp, "PREUP = " + HomePreUp,
+		" " + good, "PreUp=" + HomePreUp, "PostUp = " + HomePreUp,
+		good + "\npreup = id", good + "\nPostUp = " + HomePreUp, good + "\npostup = id", good + "\n\tPostUp\t= id",
+		good + "\nPreDown = id", good + "\nPostDown = id", good + "\nPOSTDOWN=id", good + "\nSaveConfig = true",
 	} {
-		if checkHomePostUp([]byte(bad+"\n")) == nil {
-			t.Errorf("checkHomePostUp accepted %q", bad)
+		if checkHomeHook([]byte(bad+"\n")) == nil {
+			t.Errorf("checkHomeHook accepted %q", bad)
 		}
 	}
 }
@@ -221,7 +225,7 @@ func TestHomeRulesAllowOnlyTheTwoPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	var table string
-	var accepts, dnats []string
+	var accepts, dnats, forwards []string
 	policies := map[string]string{}
 	for _, line := range strings.Split(string(files[HomeRules].Content), "\n") {
 		switch {
@@ -243,6 +247,9 @@ func TestHomeRulesAllowOnlyTheTwoPaths(t *testing.T) {
 		}
 		if table == "filter" && strings.HasSuffix(line, "-j ACCEPT") {
 			accepts = append(accepts, line)
+		}
+		if strings.HasPrefix(line, "-A FORWARD ") {
+			forwards = append(forwards, line)
 		}
 		if strings.Contains(line, "-j DNAT") {
 			dnats = append(dnats, line)
@@ -270,6 +277,11 @@ func TestHomeRulesAllowOnlyTheTwoPaths(t *testing.T) {
 	}
 	if strings.Join(accepts, "\n") != strings.Join(wantAccepts, "\n") {
 		t.Errorf("filter accepts:\n%s\nwant:\n%s", strings.Join(accepts, "\n"), strings.Join(wantAccepts, "\n"))
+	}
+	// A connection opened from the tunnel is one our DNAT created: decided
+	// before anything in FORWARD accepts.
+	if want := "-A FORWARD -i wg0 -p tcp --syn -m conntrack --ctdir REPLY -j DROP"; len(forwards) == 0 || forwards[0] != want {
+		t.Errorf("FORWARD rules %q, want %q first", forwards, want)
 	}
 	if len(dnats) != 3 ||
 		!strings.Contains(dnats[0], "-s "+config.TunnelEdgeIP+" -d "+config.TunnelHomeIP+" -p tcp --dport 443 ") ||

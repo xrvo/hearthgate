@@ -34,7 +34,7 @@ const (
 
 // Paths as the consuming containers see them.
 const (
-	HomeRulesInContainer = "/config/wg_confs/home-noflush.rules" // home wg0.conf's PostUp loads it
+	HomeRulesInContainer = "/config/wg_confs/home-noflush.rules" // home wg0.conf's PreUp loads it
 	EdgeRulesInContainer = "/config/wg_confs/edge-noflush.rules" // edge wg0.conf's PostUp loads it
 )
 
