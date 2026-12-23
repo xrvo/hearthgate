@@ -333,54 +333,49 @@ func TestApplyPutsTheEdgeBackAndKeepsHome(t *testing.T) {
 	}
 }
 
-// When a post-send cancellation happens during checks, Apply still rolls
-// back both home and edge using a fresh bounded context (context.WithoutCancel).
-func TestApplyRollbackOnPostSendCancel(t *testing.T) {
-	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
-	o := newOpsHarness(t)
-	caddyBefore := o.readOut("caddy/caddy.json")
-	edgeBefore, err := o.s.readEdgeFiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var rbCtxErr error
-	var rbFiles render.Files
-	o.s.ops.apply.sendEdge = func(ctx context.Context, _ *opsState, pd *pending, p project.Progress) (bool, error) {
-		return true, nil
-	}
-	o.s.ops.apply.rollbackEdge = func(ctx context.Context, _ *opsState, _ *config.Settings, prev render.Files, _ project.Progress) error {
-		rbCtxErr = ctx.Err()
-		rbFiles = prev
-		return nil
-	}
-	o.s.ops.apply.checks = func(ctx context.Context, _ *config.Settings, _ *remote.Client, _ project.Progress) {
-		o.s.cancel() // simulate shutdown / cancellation after edge send
-	}
-
-	o.pending.set(addHost(sshDoc, "wiki.example.net: bookstack:80")+opsTestAgent, PendingEdit{Title: "Add host and agent"})
-	o.apply()
-	r := o.run()
-	if r.OK {
-		t.Fatal("expected cancelled Apply to fail")
-	}
-	if rbCtxErr != nil {
-		t.Errorf("rollbackEdge got cancelled ctx: %v", rbCtxErr)
-	}
-	if rbFiles == nil || rbFiles.Hash() != edgeBefore.Hash() {
-		t.Errorf("rollbackEdge did not receive previous edge files")
-	}
-	if got := o.readOut("caddy/caddy.json"); got != caddyBefore {
-		t.Error("caddy.json was not restored on post-send cancel")
-	}
-	if r.Result.Rollback != "Home and the edge were put back to their previous files." {
-		t.Errorf("rollback = %q", r.Result.Rollback)
+// Once both sides have their new files, a cancel ends only the checks: a
+// removed hostname stays removed, the edge isn't asked for anything, nothing
+// is pending and Apply counts as done, with or without an edge half.
+func TestApplyCancelInTheChecksKeepsTheChanges(t *testing.T) {
+	for _, edge := range []bool{true, false} {
+		o := newOpsHarness(t)
+		caddyBefore, tunnelBefore := o.readOut("caddy/caddy.json"), o.tunnelFiles()
+		o.s.ops.apply.sendEdge = func(context.Context, *opsState, *pending, project.Progress) (bool, error) { return true, nil }
+		o.s.ops.apply.rollbackEdge = func(context.Context, *opsState, *config.Settings, render.Files, project.Progress) error {
+			t.Error("the edge's previous files were sent back")
+			return nil
+		}
+		o.s.ops.apply.checks = func(ctx context.Context, _ *config.Settings, _ *remote.Client, p project.Progress) {
+			o.s.ops.stop(o.run().ID)
+			<-ctx.Done()
+			// A check that the cancel cut short is no failure of the change.
+			p.Emit(project.Event{Kind: project.EventFinding, Finding: &project.Finding{Status: project.StatusFail, Message: "context canceled"}})
+		}
+		doc := dropHostTestDoc(false)
+		if !edge {
+			doc = addHost(opsTestConfig, "wiki.example.net: bookstack:80")
+		}
+		o.pending.set(doc)
+		o.apply()
+		r := o.run()
+		if !r.OK || r.Stop.cancelled() || r.Result.Rollback != "" || r.Result.Text != checksStoppedText {
+			t.Errorf("edge %v: OK %v, rollback %q, text %q", edge, r.OK, r.Result.Rollback, r.Result.Text)
+		}
+		if o.readOut("caddy/caddy.json") == caddyBefore {
+			t.Errorf("edge %v: home's caddy.json went back", edge)
+		}
+		if p := o.pendingPaths(); len(p) != 0 {
+			t.Errorf("edge %v: still pending: %v", edge, p)
+		}
+		if !edge && o.tunnelFiles() != tunnelBefore {
+			t.Error("a home change touched the tunnel's files")
+		}
 	}
 }
 
 // If the edge can't be put back, the message says so, and that the tunnel can
 // be down when its settings were part of the change: after the VPS's half
-// failed. A cancel during the checks says the same of the edge.
+// failed.
 func TestApplyRollbackPartialFailureHonestMessage(t *testing.T) {
 	sshDoc := strings.Replace(opsTestConfig, "  address: 198.51.100.7\n", "  address: 198.51.100.7\n  ssh:\n    user: deploy\n", 1)
 	o := newOpsHarness(t)
@@ -400,22 +395,6 @@ func TestApplyRollbackPartialFailureHonestMessage(t *testing.T) {
 	o.apply()
 	if r := o.run(); r.OK || !strings.HasSuffix(r.Result.Rollback, "try again to finish it. Home keeps its previous tunnel settings until then, so the tunnel may be down.") {
 		t.Errorf("partial rollback with a new port = %q", r.Result.Rollback)
-	}
-
-	o = newOpsHarness(t)
-	o.s.ops.apply.sendEdge = func(context.Context, *opsState, *pending, project.Progress) (bool, error) { return true, nil }
-	o.s.ops.apply.rollbackEdge = func(context.Context, *opsState, *config.Settings, render.Files, project.Progress) error {
-		return errors.New("ssh timed out")
-	}
-	o.s.ops.apply.checks = func(context.Context, *config.Settings, *remote.Client, project.Progress) { o.s.ops.stop(o.run().ID) }
-	before := o.tunnelFiles()
-	o.pending.set(dropHostTestDoc(false))
-	o.apply()
-	if r := o.run(); r.OK || r.Result.Rollback != "Home was put back to its previous files, but the edge couldn't be put back (ssh timed out): apply again, or check the Edge page." {
-		t.Errorf("cancelled in the checks: %q", r.Result.Rollback)
-	}
-	if o.tunnelFiles() != before || len(o.pendingPaths()) == 0 {
-		t.Error("cancelled in the checks: home isn't back, or nothing is pending")
 	}
 }
 
