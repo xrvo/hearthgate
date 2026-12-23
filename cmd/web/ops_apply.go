@@ -692,6 +692,10 @@ const dropText = "Asking Caddy to drop the old certificate"
 // to pick up, which it does by itself after Apply ends.
 const homeWireGuardText = "Home has its new files: home’s WireGuard picks them up by itself within seconds, which can drop the tunnel briefly."
 
+// checksStoppedText is what an Apply says that was cancelled during its last
+// checks.
+const checksStoppedText = "The changes are in effect and stay. The checks after them were stopped before the end: run them again from the Edge page."
+
 // edgeRollbackTimeout bounds putting the previous edge files back over SSH
 // after a stopped Apply.
 var edgeRollbackTimeout = 30 * time.Second
@@ -963,7 +967,8 @@ func (k keptAtHome) String() string {
 //   - the VPS half (from when home's files are written until the VPS has its
 //     files and home was waited for): the edge's files and home's half of the
 //     tunnel. Home's own files stay: the VPS has no say in them;
-//   - the checks after that: all of it, on both sides.
+//   - the checks after that: nothing. Both sides have their new files, so
+//     only the checks stop, and Apply is done.
 //
 // hearthgate.yml keeps what is pending, to fix or try again.
 func (o *opsState) applySpec(pd *pending) opSpec {
@@ -1200,11 +1205,11 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 					run = o.apply.checksAfterCA
 				}
 				run(ctx, cfg, nil, p)
-				if err := ctx.Err(); err != nil {
-					rollback(sent)
-					return res, err
-				}
-				if n := o.fails() - before; n > 0 {
+				if ctx.Err() != nil {
+					// Both sides have their new files, so only the checks end
+					// here; what they said while ending counts for nothing.
+					res.Text = checksStoppedText
+				} else if n := o.fails() - before; n > 0 {
 					res.Failed = true
 					res.FailTitle = "Applied " + what + ", but " + plural(n, "check") + " failed"
 					res.Text = "Start with the first failure: later ones often follow from it."
