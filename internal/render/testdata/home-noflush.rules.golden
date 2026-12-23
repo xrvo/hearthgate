@@ -1,5 +1,5 @@
 # Written by Hearthgate. Static: no value from settings reaches this file.
-# Home WireGuard's PostUp loads it with `iptables-restore --noflush` into a fresh netns, so Docker's DNS rules stay.
+# Home WireGuard's PreUp loads it with `iptables-restore --noflush` into a fresh netns, so Docker's DNS rules stay.
 # Rules match addresses, never eth* names. FORWARD lets through only flows our own DNAT created.
 *nat
 :HG-PRE - [0:0]
@@ -21,6 +21,8 @@ COMMIT
 :OUTPUT ACCEPT [0:0]
 -A INPUT -i lo -j ACCEPT
 -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# The tunnel opens connections only through the DNATs above: a first packet from it is never a reply.
+-A FORWARD -i wg0 -p tcp --syn -m conntrack --ctdir REPLY -j DROP
 -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A FORWARD -i wg0 -s 10.210.0.1 -d 10.210.1.3 -p tcp --dport 443 -m conntrack --ctstate DNAT -j ACCEPT
 -A FORWARD -i wg0 -s 10.210.0.1 -d 10.210.1.3 -p tcp --dport 80 -m conntrack --ctstate DNAT -j ACCEPT

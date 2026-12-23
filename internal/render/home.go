@@ -15,9 +15,11 @@ import (
 	"github.com/xrvo/hearthgate/internal/state"
 )
 
-// HomePostUp is home wg0.conf's PostUp line, word for word. It holds no value
-// from settings: the rules file it loads is static.
-const HomePostUp = "iptables-restore --noflush " + HomeRulesInContainer
+// HomePreUp is home wg0.conf's PreUp command, word for word. wg-quick runs
+// it after it has created wg0 and before it configures it or brings it up, so
+// the firewall is there before the first packet, and removes wg0 if it fails.
+// It holds no value from settings: the rules file it loads is static.
+const HomePreUp = "iptables-restore --noflush " + HomeRulesInContainer
 
 // homeWireGuardData is what home-wg0.conf.tmpl reads. Endpoint is the only
 // field that comes from settings (the resolved IP and the port); the keys
@@ -27,7 +29,7 @@ type homeWireGuardData struct {
 	HomeAddress                        string // TunnelHomeIP with the tunnel's prefix length
 	EdgeIP                             string
 	Endpoint                           string // ip:port, IPv6 in [...]
-	PostUp                             string
+	PreUp                              string
 }
 
 // homeRulesData is what home-noflush.rules.tmpl reads: config constants
@@ -54,7 +56,7 @@ func RenderHomeTunnel(in Input) (Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkHomePostUp(conf); err != nil {
+	if err := checkHomeHook(conf); err != nil {
 		return nil, err
 	}
 	rules, err := execHomeTemplate(TmplHomeRules, homeRules())
@@ -104,7 +106,7 @@ func homeWireGuardInput(in Input) (homeWireGuardData, error) {
 		HomeAddress: config.TunnelHomeIP + "/" + strconv.Itoa(tunnel.Bits()),
 		EdgeIP:      config.TunnelEdgeIP,
 		Endpoint:    netip.AddrPortFrom(in.EdgeIP, uint16(port)).String(),
-		PostUp:      HomePostUp,
+		PreUp:       HomePreUp,
 	}, nil
 }
 
@@ -119,30 +121,37 @@ func homeRules() homeRulesData {
 	}
 }
 
-// checkHomePostUp is a last guard on the rendered wg0.conf: one PostUp line,
-// exactly HomePostUp, and no other hook wg-quick would run.
-func checkHomePostUp(conf []byte) error {
-	return checkWireGuardPostUp("render home tunnel", HomePostUp, conf)
+// checkHomeHook is a last guard on the rendered wg0.conf: one PreUp line,
+// exactly HomePreUp, and no other hook wg-quick would run.
+func checkHomeHook(conf []byte) error {
+	return checkWireGuardHook("render home tunnel", "PreUp", HomePreUp, conf)
 }
 
-// checkWireGuardPostUp verifies that a rendered wg0.conf contains exactly
-// one PostUp line equal to wantPostUp and no other wg-quick hook.
+// checkWireGuardPostUp is checkWireGuardHook for a wg0.conf whose one hook is
+// PostUp (the edge's).
 func checkWireGuardPostUp(who, wantPostUp string, conf []byte) error {
+	return checkWireGuardHook(who, "PostUp", wantPostUp, conf)
+}
+
+// checkWireGuardHook verifies that a rendered wg0.conf holds exactly one hook
+// for wg-quick, the line "<hook> = <command>" in that spelling, and no
+// SaveConfig. wg-quick reads its keys in any case, so any other spelling of a
+// hook is refused too.
+func checkWireGuardHook(who, hook, command string, conf []byte) error {
+	want := hook + " = " + command
 	n := 0
 	for _, line := range strings.Split(string(conf), "\n") {
 		key, _, _ := strings.Cut(line, "=")
 		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "postup":
-			n++
-			if line != "PostUp = "+wantPostUp {
-				return fmt.Errorf("%s: unexpected PostUp line %q", who, line)
+		case "preup", "postup", "predown", "postdown", "saveconfig":
+			if line != want {
+				return fmt.Errorf("%s: unexpected line %q", who, line)
 			}
-		case "preup", "predown", "postdown", "saveconfig":
-			return fmt.Errorf("%s: unexpected line %q", who, line)
+			n++
 		}
 	}
 	if n != 1 {
-		return fmt.Errorf("%s: %d PostUp lines, want 1", who, n)
+		return fmt.Errorf("%s: %d %s lines, want 1", who, n, hook)
 	}
 	return nil
 }

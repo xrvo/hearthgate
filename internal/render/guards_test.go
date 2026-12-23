@@ -16,6 +16,8 @@ var hardeningKeys = map[string]string{
 	"pids_limit":   "# hardening:",
 	"logging":      "# hardening:",
 	"user":         "# hardening:",
+	"dns_search":   "# hardening:",
+	"dns_opt":      "# hardening:",
 	"cap_add":      "# needed:",
 	"tmpfs":        "# needed:",
 	"sysctls.":     "# needed:", // each sysctl under sysctls:

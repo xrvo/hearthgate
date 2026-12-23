@@ -177,6 +177,54 @@ func TestApplyPlanReportsEachFilesAction(t *testing.T) {
 	}
 }
 
+// After an upgrade whose templates changed, the files the older version wrote
+// are pending changes though the settings and keys are the same, and Apply
+// writes them, the rules before the wg0.conf that loads them.
+func TestApplyPlanAfterATemplateChanged(t *testing.T) {
+	p, s := outTestProject(t, applyTestYAML)
+	if _, err := p.Setup(context.Background(), s, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := p.LoadState()
+	plan := mustPrepare(t, p, s, st)
+	older := func(key, now, then string) {
+		t.Helper()
+		data := plan.Files[key].Content
+		if !bytes.Contains(data, []byte(now)) {
+			t.Fatalf("%s lacks %q", key, now)
+		}
+		if err := p.volumes().WriteHome(key, bytes.Replace(data, []byte(now), []byte(then), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	older(render.HomeWireGuardConf, "\nPreUp = ", "\nPostUp = ")
+	older(render.HomeRules, "-A FORWARD -i wg0 -p tcp --syn -m conntrack --ctdir REPLY -j DROP\n", "")
+
+	changes, err := p.Compare(plan.Files, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 2 || !slices.Equal(changes.Actions(), []render.Action{render.ActionHomeWireGuard}) {
+		t.Fatalf("pending after the upgrade: %+v, want the rules and wg0.conf", changes)
+	}
+	progress, events := recordProgress()
+	if _, err := p.ApplyPlan(plan, nil, false, progress); err != nil {
+		t.Fatal(err)
+	}
+	var wrote []string
+	for _, e := range *events {
+		if e.Kind == EventLog {
+			wrote = append(wrote, e.Text)
+		}
+	}
+	if len(wrote) != 2 || !strings.HasPrefix(wrote[0], "Wrote wireguard/home-noflush.rules") || !strings.HasPrefix(wrote[1], "Wrote wireguard/wg0.conf") {
+		t.Errorf("log %q, want the rules, then wg0.conf", wrote)
+	}
+	if cs, err := p.Compare(plan.Files, nil); err != nil || len(cs) != 0 {
+		t.Errorf("after Apply, Compare = %v, %v", cs, err)
+	}
+}
+
 func TestApplyPlanResolvesTheNameAndKeepsIt(t *testing.T) {
 	const yml = "edge:\n  address: vps.example.com\npublish:\n  photos.example.net: immich-server:2283\n"
 	p, s := outTestProject(t, yml)

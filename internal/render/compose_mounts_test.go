@@ -34,6 +34,8 @@ type composeService struct {
 	PidsLimit   int               `yaml:"pids_limit"`
 	Volumes     []string          `yaml:"volumes"`
 	Environment map[string]string `yaml:"environment"`
+	DNSSearch   []string          `yaml:"dns_search"`
+	DNSOpt      []string          `yaml:"dns_opt"`
 	Ports       []string          `yaml:"ports"`
 	Networks    map[string]struct {
 		IPv4    string   `yaml:"ipv4_address"`
@@ -350,6 +352,11 @@ func TestComposeNetworks(t *testing.T) {
 	}
 	if caddy["dmz"].IPv4 != "10.210.1.3" || len(caddy) != 1 {
 		t.Errorf("caddy networks %+v", caddy)
+	}
+	// Both, or neither works: Docker answers a name without a dot itself only
+	// when ndots is set, and ndots alone puts the host's search domain first.
+	if s := c.Services["caddy"]; !slices.Equal(s.DNSSearch, []string{"."}) || !slices.Equal(s.DNSOpt, []string{"ndots:1"}) {
+		t.Errorf("caddy dns_search %q, dns_opt %q; want [.] and [ndots:1], so an app's name is looked up on hearthgate-dmz only", s.DNSSearch, s.DNSOpt)
 	}
 	e := parseCompose(t, edgeComposeText(t))
 	if e.Services["wireguard"].Networks["edge"].IPv4 != "10.211.0.2" || e.Services["nginx"].Networks["edge"].IPv4 != "10.211.0.3" ||

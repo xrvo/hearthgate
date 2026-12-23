@@ -1,7 +1,8 @@
 # Hostile input: values that would break out of a
 # rendered file, posted through the UI's own forms, are refused, and home's
 # wg0.conf and the edge's nginx.conf stay the same byte for byte: on disk, in
-# the UI's edge download, and after an Apply attempt.
+# the UI's edge download, and after an Apply attempt. The one command in
+# wg0.conf is the fixed PreUp line, and its rules are the ones loaded.
 
 echo "== Hostile input through the UI"
 # sums: home's wg0.conf and rules in the volume, the edge's nginx.conf on the
@@ -71,3 +72,16 @@ else
 	fail "home wg0.conf and the edge nginx.conf are unchanged byte for byte"
 	diff <(echo "$before") <(echo "$after") || true
 fi
+
+# The one hook, and what it loaded.
+hooks=$(vol_cat "$HOME_VOL_WG" wg0.conf | grep -iE '^[[:space:]]*(pre|post)(up|down)' || true)
+if [ "$hooks" = "PreUp = iptables-restore --noflush /config/wg_confs/home-noflush.rules" ]; then
+	pass "home wg0.conf's one hook is the fixed PreUp line"
+else
+	fail "home wg0.conf's one hook is the fixed PreUp line (got: $hooks)"
+fi
+# wg-quick's own steps, from the newest start in the log: rules, then wg0 up.
+steps=$(docker logs "$(home ps -q wireguard)" 2>&1 | awk '/^\[#\] ip link add dev wg0/ {s = ""} /^\[#\] iptables-restore/ {s = s "rules "} /^\[#\] ip link set .*up dev wg0/ {s = s "up "} END {print s}')
+if [ "$steps" = "rules up " ]; then pass "home WireGuard loads its rules before wg0 is up"; else fail "home WireGuard loads its rules before wg0 is up (got: $steps)"; fi
+first=$(home exec -T wireguard iptables -S FORWARD 2>/dev/null | sed -n '2p' | tr -d '\r')
+says "home's first FORWARD rule: the tunnel opens connections only through the DNATs" "-i wg0 -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -m conntrack --ctdir REPLY -j DROP" "$first"

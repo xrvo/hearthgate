@@ -68,7 +68,7 @@ services:
           return "$$rc"
         }
         # h: a checksum of every file. ih: of what only a fresh start applies: wg0.conf's
-        # wg-quick lines (Address, MTU, PostUp, ...) and the other files (PostUp's rules).
+        # wg-quick lines (Address, MTU, PreUp, ...) and the other files (PreUp's rules).
         scan() {
           oversize="" rest=""
           if too_big "$$IN/wg0.conf"; then
@@ -157,6 +157,10 @@ services:
       - caddy-data:/data                      # certificates
       - caddy-config:/config
       - caddy-logs:/logs                      # its TLS log, which Hearthgate reads to say why a certificate fails
+    # An app's name is looked up on hearthgate-dmz only: a name with no container there doesn't go on to
+    # the home network's DNS. It takes both lines: ndots:1 alone would try the host's search domain first.
+    dns_search: ["."]                         # hardening: no search domain from the host is added to a name
+    dns_opt: ["ndots:1"]                      # hardening: Docker keeps names without a dot to itself; the CA's still resolve
     networks:
       dmz: { ipv4_address: 10.210.1.3 }
 
