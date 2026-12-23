@@ -51,6 +51,8 @@ type fakePending struct {
 	doc     string
 	edits   []PendingEdit
 	applied []*config.Settings
+	// homeApplied records HomeApplied.
+	homeApplied []*config.Settings
 }
 
 func (f *fakePending) Config() (*config.Settings, error) {
@@ -70,6 +72,12 @@ func (f *fakePending) Applied(cfg *config.Settings) {
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, cfg)
 	f.edits = nil
+}
+
+func (f *fakePending) HomeApplied(cfg *config.Settings) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.homeApplied = append(f.homeApplied, cfg)
 }
 
 func (f *fakePending) set(doc string, edits ...PendingEdit) {
@@ -1185,7 +1193,7 @@ func TestOpsToasts(t *testing.T) {
 		for _, want := range []string{
 			`class="toast toast-fail" role="alert" data-toast-id="` + failID + `"`,
 			`<strong>Apply stopped at “Update the edge”</strong>`,
-			`Ssh: connection refused. Home kept its previous files, so nothing changed for visitors.`,
+			`Ssh: connection refused. Home’s files are unchanged, so nothing changed for visitors. The VPS’s update is still to do: try again to finish it.`,
 			`<a href="/changes" data-panel-open>See details</a>`,
 			`action="/ops/close"`,
 		} {

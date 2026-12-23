@@ -73,7 +73,7 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 		t.Errorf("run: %+v", r)
 	}
 
-	// nginx -t refuses: Apply fails, rolls back home and edge-applied.json,
+	// nginx -t refuses: Apply fails, edge-applied.json stays as it was, it
 	// says so, and leaves the pending edit ready to fix or retry.
 	o.calls = nil
 	o.pending.set(sshDoc + strings.Replace(opsTestAgent, "45801", "45803", 1))
@@ -84,10 +84,10 @@ func TestApplySendsTheEdgeOverSSH(t *testing.T) {
 	wantStrings(t, "calls", o.callList(), []string{"send edge deploy@198.51.100.7"})
 	r = o.run()
 	if r.OK || !strings.Contains(r.Result.Text, "Nginx -t refused the new nginx.conf") ||
-		!strings.Contains(r.Result.Rollback, "Home kept its previous files") || r.Result.Link != "/edge" {
+		!strings.Contains(r.Result.Rollback, "nothing changed for visitors. The VPS’s update is still to do") || r.Result.Link != "/edge" {
 		t.Errorf("run: %+v", r.Result)
 	}
-	// edge-applied.json was restored to the previous version, so nothing is stale
+	// edge-applied.json is still the previous version, so nothing is stale
 	// on the edge, while the pending change stays in Changes for retry.
 	wantStrings(t, "stale after rollback", stale(), nil)
 	if pd, err := o.s.ops.compute(); err != nil || len(pd.changes) == 0 {

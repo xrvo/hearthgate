@@ -411,6 +411,11 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 		edgeModified := res != nil && res.Copied && !(res.Restored && len(res.Sent) == 1 && res.Sent[0] == "nginx/nginx.conf")
 		return edgeModified, err
 	}
+	if pd.edgeTook != nil { // SE4: home's half of the tunnel follows the VPS's
+		if err := pd.edgeTook(); err != nil {
+			return true, err
+		}
+	}
 	if res.RestartsTunnel() && s.waitEdgeTunnel(ctx, pd.cfg, c, p) != nil && ctx.Err() == nil {
 		p.Emit(project.Event{Kind: project.EventLog, Step: stepWaitTunnel, Text: "Home hasn't connected yet; the checks below say more."})
 	}

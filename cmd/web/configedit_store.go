@@ -502,3 +502,36 @@ func (c configPending) Applied(cfg *config.Settings) {
 		}
 	}
 }
+
+// HomeApplied hides the edits up to the one that made cfg that changed only
+// what home serves: they are in effect, while a later or earlier one still
+// waits for the edge. They can't be undone from the list any more, as an
+// applied edit can't (SE4).
+func (c configPending) HomeApplied(cfg *config.Settings) {
+	e := c.s.configEdit()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	last := -1
+	for i, ed := range e.edits {
+		if ed.cfg != nil && reflect.DeepEqual(ed.cfg, cfg) {
+			last = i
+		}
+	}
+	// The settings before each edit are read before any is hidden.
+	var hide []int
+	for i := 0; i <= last; i++ {
+		before, err := config.ParseSettings(e.edits[i].before)
+		if err == nil && homeOnlyEdit(before, e.edits[i].cfg) {
+			hide = append(hide, i)
+		}
+	}
+	for _, i := range hide {
+		e.edits[i].title, e.edits[i].before = "", nil
+	}
+}
+
+// homeOnlyEdit reports whether going from a to b changes neither the edge's
+// files nor home's half of the tunnel: both come from edge and agents alone.
+func homeOnlyEdit(a, b *config.Settings) bool {
+	return b != nil && reflect.DeepEqual(a.Edge, b.Edge) && reflect.DeepEqual(a.Agents, b.Agents)
+}
