@@ -83,6 +83,23 @@ func Clean(s string) string {
 	}, s)
 }
 
+// maxTextRunes bounds text from the edge quoted in a message.
+const maxTextRunes = 300
+
+// CleanText makes text from the edge fit to quote in a message: one line
+// (line breaks become spaces), Clean, and at most maxTextRunes runes.
+func CleanText(s string) string {
+	s = Clean(strings.NewReplacer("\r", " ", "\n", " ").Replace(s))
+	s = strings.TrimSpace(s)
+	n := 0
+	for i := range s {
+		if n++; n > maxTextRunes {
+			return s[:i] + "…"
+		}
+	}
+	return s
+}
+
 // problem is a failure the client can explain.
 type problem int
 
@@ -149,7 +166,9 @@ func classifyConn(err error) problem {
 // connError explains a failed connection, wrapping a sentinel where callers
 // need one. l is what the login offered, or nil. A cancelled or expired
 // caller context is returned verbatim rather than unwrapped into a generic
-// timeout message.
+// timeout message. An error with nothing to explain can carry the VPS's own
+// words (its disconnect message), so its text is cleaned; the error itself
+// stays wrapped.
 func (c *Client) connError(ctx context.Context, err error, l *login) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
@@ -164,7 +183,7 @@ func (c *Client) connError(ctx context.Context, err error, l *login) error {
 	if e := c.explainErr(classifyConn(err), "", a); e != nil {
 		return e
 	}
-	return fmt.Errorf("ssh %s port %d: %w", c.Target, c.Port, err)
+	return &explainedError{msg: fmt.Sprintf("ssh %s port %d: %s", c.Target, c.Port, CleanText(err.Error())), kind: err}
 }
 
 // classify recognises a failed command from what the edge printed.
@@ -424,7 +443,7 @@ var (
 	ErrHostKeyUnknown = errors.New("no saved ssh host key")
 )
 
-// explainedError carries explain's message unchanged and wraps a sentinel.
+// explainedError shows msg and wraps kind, a sentinel or the original error.
 type explainedError struct {
 	msg  string
 	kind error

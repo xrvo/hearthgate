@@ -115,7 +115,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{- with .Access.KeyLine}}<dt>Its authorized_keys line</dt><dd class="mono small wrap">{{.}}</dd>{{end}}
 <dt>VPS host key, pinned in known_hosts</dt><dd class="mono small">{{range .Access.HostFPs}}{{.}}<br>{{else}}{{with .Access.KnownErr}}{{.}}{{else}}none pinned, so Hearthgate doesn’t connect. Turn SSH access off and set it up again: the connection test pins the key.{{end}}{{end}}</dd>
 </dl>
-<form method="post" action="/edge/ssh/off" class="actions">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Turn off SSH access</button><span class="hint">Removes edge.ssh from hearthgate.yml. The dashboard keeps working from home; only this panel locks.</span></form>
+<form method="post" action="/edge/ssh/off" class="actions">{{template "csrf" $.Data}}<button class="btnq" type="submit">Turn off SSH access</button><span class="hint">Removes edge.ssh from hearthgate.yml, cancels a running operation that uses SSH, and disconnects. The dashboard keeps working from home; only this panel locks.</span></form>
 </div>
 </section>
 {{- end}}{{else}}{{with .Setup}}

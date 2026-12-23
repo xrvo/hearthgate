@@ -520,7 +520,7 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 	dir := cand.SSHDir()
 	return opSpec{
 		Kind: "ssh-test", Title: "Testing SSH to " + target, Done: "Tested SSH to " + target,
-		Steps: []opStep{{Key: "ssh-test", Title: "Connect as " + target}},
+		Steps: []opStep{{Key: "ssh-test", Title: "Connect as " + target}}, SSH: true,
 		Run: func(ctx context.Context, p project.Progress) (_ opResult, err error) {
 			t := &sshTest{ID: sshTestIDs.Add(1), Target: target, User: user, Host: sshHost, Port: port, Dir: dir, At: s.now()}
 			es.setTest(t)
@@ -532,6 +532,7 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 			defer func() {
 				msg := "The test stopped before it finished."
 				switch {
+				case errors.Is(err, context.Canceled):
 				case err != nil:
 					msg, _ = splitCause(err.Error())
 				case !finished:
@@ -611,13 +612,14 @@ func (s *server) sshTestSpec(cand *config.Settings) opSpec {
 }
 
 // findingCause is a failed check as one sentence: the first line of its
-// detail, which names what was found, or else its message.
+// detail, which names what was found, or else its message. It is cleaned and
+// capped: both can quote the edge.
 func findingCause(f project.Finding) string {
 	if f.Detail != "" {
 		c, _ := splitCause(f.Detail)
 		return c
 	}
-	return sentence(f.Message)
+	return sentence(headline(f.Message))
 }
 
 // pinFirstKey pins key for host and port when the test id is still the
@@ -729,13 +731,18 @@ func (s *server) sshOn(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/edge?msg=ssh-on", http.StatusSeeOther)
 }
 
-// sshOff removes edge.ssh and keeps the key and known_hosts.
+// sshOff removes edge.ssh and keeps the key and known_hosts. That is in
+// effect at once: no new operation gets a client, a running one that uses
+// SSH is cancelled, and the connection is closed. None of it takes the
+// OpLock, which that operation holds.
 func (s *server) sshOff(w http.ResponseWriter, r *http.Request) {
 	if err := s.setEdgeSSH(nil); err != nil {
 		s.log.Printf("removing edge.ssh: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "SSH access is still on", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 		return
 	}
+	s.ops.stopSSH()
+	remote.DisconnectAll()
 	s.edge().setTest(nil)
 	http.Redirect(w, r, "/edge?msg=ssh-off", http.StatusSeeOther)
 }

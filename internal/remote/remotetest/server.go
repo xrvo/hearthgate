@@ -34,6 +34,9 @@ type Options struct {
 	RSA bool
 	// Silent accepts TCP connections and never says anything.
 	Silent bool
+	// NoExec signs clients in, answers their keep-alives and opens sessions,
+	// but never answers a command (Commands still lists it).
+	NoExec bool
 	// Authorized, when set, is the only client key accepted; otherwise any
 	// public key is.
 	Authorized ssh.PublicKey
@@ -49,6 +52,7 @@ type Server struct {
 	ln      net.Listener
 	mu      sync.Mutex
 	handler Handler
+	noExec  bool
 	cmds    []string
 	logins  int
 	conns   []net.Conn
@@ -62,7 +66,7 @@ func New(t testing.TB, h Handler, opt Options) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, ln: ln, handler: h}
+	s := &Server{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, ln: ln, handler: h, noExec: opt.NoExec}
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			if opt.Authorized != nil && !bytes.Equal(key.Marshal(), opt.Authorized.Marshal()) {
@@ -247,11 +251,16 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			req.Reply(false, nil)
 			return
 		}
-		req.Reply(true, nil)
+		if !s.noExec {
+			req.Reply(true, nil)
+		}
 		s.mu.Lock()
 		s.cmds = append(s.cmds, payload.Command)
 		h := s.handler
 		s.mu.Unlock()
+		if s.noExec {
+			continue // until the client closes the session
+		}
 		go func() {
 			for range reqs { // signals and the like
 			}

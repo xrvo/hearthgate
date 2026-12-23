@@ -50,6 +50,34 @@ type Client struct {
 // Client.MaxOutput bytes.
 var ErrTooMuchOutput = errors.New("the edge sent more output than expected")
 
+// The absolute limits on one command, from the connection to its exit
+// status. Neither a keep-alive answer nor more output extends them; a
+// caller's shorter deadline wins.
+const (
+	// QueryLimit is for a command that only asks the edge something.
+	QueryLimit = 2 * time.Minute
+	// ChangeLimit is for one that may pull images or start containers.
+	ChangeLimit = 15 * time.Minute
+)
+
+// Limits are the limits run uses; tests shorten them.
+var Limits = struct{ Query, Change time.Duration }{QueryLimit, ChangeLimit}
+
+// ErrTimeLimit is wrapped by the error of a command that reached its limit
+// (Limits). It is neither the caller's cancel nor its deadline, whose
+// context errors are returned as they are.
+var ErrTimeLimit = errors.New("the command reached its time limit")
+
+// composeLimit is the limit of `docker compose <args>`.
+func composeLimit(args string) time.Duration {
+	verb, _, _ := strings.Cut(strings.TrimSpace(args), " ")
+	switch verb {
+	case "up", "pull", "create", "start", "restart":
+		return Limits.Change
+	}
+	return Limits.Query
+}
+
 // validDir is the edge directory's grammar (formats.md, ssh.dir): it
 // reaches the remote shell, so it is checked here too, and quoted all the
 // same.
@@ -95,17 +123,18 @@ func (c *Client) checkDir() error {
 	return c.check()
 }
 
-// Run executes a shell script on the edge and returns its standard output.
-// When it fails, the error says what went wrong and what to try.
+// Run executes a shell script that asks the edge something, within
+// Limits.Query, and returns its standard output. When it fails, the error
+// says what went wrong and what to try.
 func (c *Client) Run(ctx context.Context, script string, stdin io.Reader) ([]byte, error) {
-	return c.run(ctx, script, stdin, nil)
+	return c.run(ctx, Limits.Query, script, stdin, nil)
 }
 
-// RunStream is Run for a script whose output is the point (project's
-// SendEdge): each line of standard output is handed to onLine as it
-// arrives. Added; the script redirects its standard error itself.
+// RunStream is Run for a script that changes the edge (project's SendEdge),
+// within Limits.Change: each line of standard output is handed to onLine as
+// it arrives. The script redirects its standard error itself.
 func (c *Client) RunStream(ctx context.Context, script string, stdin io.Reader, onLine func(string)) error {
-	_, err := c.run(ctx, script, stdin, onLine)
+	_, err := c.run(ctx, Limits.Change, script, stdin, onLine)
 	return err
 }
 
@@ -149,9 +178,32 @@ func (c *Client) openSession(ctx context.Context, cl *ssh.Client) (*ssh.Session,
 	}
 }
 
-// run is Run, also handing each line of standard output to live as it
+// run is runCommand within limit. Every command passes here, so each has
+// one.
+func (c *Client) run(ctx context.Context, limit time.Duration, script string, stdin io.Reader, live func(string)) ([]byte, error) {
+	lctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	out, err := c.runCommand(lctx, script, stdin, live)
+	end, _ := lctx.Deadline()
+	callers, has := ctx.Deadline()
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && (!has || end.Before(callers)) {
+		return out, &explainedError{kind: ErrTimeLimit,
+			msg: fmt.Sprintf("the VPS didn't finish within %s, so Hearthgate stopped waiting", limitText(limit))}
+	}
+	return out, err
+}
+
+// limitText is "2 minutes", or a shorter limit as time.Duration prints it.
+func limitText(d time.Duration) string {
+	if d >= 2*time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
+}
+
+// runCommand is Run, also handing each line of standard output to live as it
 // arrives.
-func (c *Client) run(ctx context.Context, script string, stdin io.Reader, live func(string)) ([]byte, error) {
+func (c *Client) runCommand(ctx context.Context, script string, stdin io.Reader, live func(string)) ([]byte, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -321,13 +373,14 @@ func (c *Client) user() string {
 	return user
 }
 
-// Compose runs `docker compose <args>` in the edge directory. Arguments must
-// be trusted: they are passed to the remote shell as written.
+// Compose runs `docker compose <args>` in the edge directory, within the
+// limit of its first word (composeLimit). Arguments must be trusted: they
+// are passed to the remote shell as written.
 func (c *Client) Compose(ctx context.Context, args string) ([]byte, error) {
 	if err := c.checkDir(); err != nil {
 		return nil, err
 	}
-	return c.Run(ctx, fmt.Sprintf("cd %s && docker compose %s", quotedDir(c.Dir), args), nil)
+	return c.run(ctx, composeLimit(args), fmt.Sprintf("cd %s && docker compose %s", quotedDir(c.Dir), args), nil, nil)
 }
 
 // ComposeStream is Compose for commands whose output is the point: each line,
@@ -336,8 +389,25 @@ func (c *Client) ComposeStream(ctx context.Context, args string, onLine func(str
 	if err := c.checkDir(); err != nil {
 		return err
 	}
-	_, err := c.run(ctx, fmt.Sprintf("cd %s && docker compose %s 2>&1", quotedDir(c.Dir), args), nil, onLine)
+	_, err := c.run(ctx, composeLimit(args), fmt.Sprintf("cd %s && docker compose %s 2>&1", quotedDir(c.Dir), args), nil, onLine)
 	return err
+}
+
+// DisconnectAll closes every shared connection. Commands running on one
+// fail; a login under way is waited for (at most ConnectTimeout), then
+// closed too.
+func DisconnectAll() {
+	conns.mu.Lock()
+	all := make([]*shared, 0, len(conns.conns))
+	for _, s := range conns.conns {
+		all = append(all, s)
+	}
+	conns.mu.Unlock()
+	for _, s := range all {
+		s.mu.Lock()
+		s.closeLocked()
+		s.mu.Unlock()
+	}
 }
 
 // capWriter passes on at most max bytes. Past that it calls over once, which
@@ -361,26 +431,24 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	return w.w.Write(p)
 }
 
-// tailBuffer keeps at most the last max bytes written to it.
+// tailBuffer keeps the last max bytes written to it. It trims only once it
+// holds twice that, so many small writes cost no more than one large one.
 type tailBuffer struct {
 	max int
 	buf []byte
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
-	if t.max <= 0 {
-		return len(p), nil
+	n := len(p)
+	if n >= t.max {
+		t.buf = append(t.buf[:0], p[n-t.max:]...)
+		return n, nil
 	}
-	if len(p) >= t.max {
-		t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
-		return len(p), nil
+	if len(t.buf)+n > 2*t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
 	}
 	t.buf = append(t.buf, p...)
-	if over := len(t.buf) - t.max; over > 0 {
-		copy(t.buf, t.buf[over:])
-		t.buf = t.buf[:t.max]
-	}
-	return len(p), nil
+	return n, nil
 }
 
-func (t *tailBuffer) String() string { return string(t.buf) }
+func (t *tailBuffer) String() string { return string(t.buf[max(0, len(t.buf)-t.max):]) }

@@ -34,9 +34,10 @@ var tunnelPoll = 3 * time.Second
 // WaitForTunnel asks the edge, every few seconds for up to wait, until it
 // has a handshake with home no older than MaxHandshakeAge. It returns nil
 // once it has, ErrNotConnected when wait runs out (saying why the edge could
-// not be reached, if that was the problem), or ctx's error. Failing to reach
-// the edge usually only means asking again; a sign-in or host-key refusal
-// cannot resolve by waiting, so it is returned at once.
+// not be reached, if that was the problem), or ctx's error. A question still
+// unanswered when wait runs out ends with it. Failing to reach the edge
+// usually only means asking again; a sign-in or host-key refusal cannot
+// resolve by waiting, so it is returned at once.
 func WaitForTunnel(ctx context.Context, c *remote.Client, cfg *config.Settings, wait time.Duration, p Progress) error {
 	if cfg.Edge.SSH == nil {
 		return errEdgeNoSSH
@@ -58,9 +59,11 @@ func permanentEdgeError(err error) bool {
 
 func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Settings, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
+	askCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	var last error
 	for {
-		st, err := QueryEdge(ctx, c, cfg, nil)
+		st, err := QueryEdge(askCtx, c, cfg, nil)
 		if err == nil {
 			last = nil
 			if age, err := st.HandshakeAge(); err == nil && age <= MaxHandshakeAge {
@@ -70,7 +73,11 @@ func waitForTunnel(ctx context.Context, c CheckRemote, cfg *config.Settings, wai
 			if permanentEdgeError(err) {
 				return err
 			}
-			last = err
+			if askCtx.Err() == nil {
+				last = err
+			} else if last == nil {
+				last = errors.New("it didn't answer in time")
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -317,7 +324,7 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 	case err == nil || ctx.Err() != nil:
 	case !res.Copied:
 		err = fmt.Errorf("the edge didn't take its new files: %w", err)
-	case marker == nginxTestMark:
+	case marker == nginxTestMark && !errors.Is(err, remote.ErrTimeLimit):
 		if res.Restored {
 			err = fmt.Errorf("%w; the previous nginx.conf is back in place (%v)", ErrNginxRefused, err)
 		} else {

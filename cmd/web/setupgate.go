@@ -53,7 +53,7 @@ func (s *server) homePath() string {
 var beforeSetupPaths = map[string]bool{
 	"/password": true, "/logout": true, "/static/app.js": true, "/live": true,
 	"/settings/backup": true, "/settings/support": true, "/settings/support/bundle": true,
-	"/ops": true, "/ops/close": true, "/edge/bundle": true,
+	"/ops": true, "/ops/close": true, "/ops/cancel": true, "/edge/bundle": true,
 }
 
 // beforeSetupViews are the /live views that stream while setup isn't done:

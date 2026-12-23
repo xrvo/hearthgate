@@ -264,6 +264,11 @@ func TestRunChecksWithoutSSH(t *testing.T) {
 // key authorized and its host key trusted, and points the SSH client at it.
 func (e *edgeHarness) fakeVPS(t *testing.T, h remotetest.Handler) *remotetest.Server {
 	t.Helper()
+	return e.fakeVPSOpt(t, h, remotetest.Options{})
+}
+
+func (e *edgeHarness) fakeVPSOpt(t *testing.T, h remotetest.Handler, opt remotetest.Options) *remotetest.Server {
+	t.Helper()
 	k, err := e.s.readDeployKey()
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +277,8 @@ func (e *edgeHarness) fakeVPS(t *testing.T, h remotetest.Handler) *remotetest.Se
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := remotetest.New(t, h, remotetest.Options{Authorized: authorized})
+	opt.Authorized = authorized
+	srv := remotetest.New(t, h, opt)
 	line := remote.HostKeyLine("198.51.100.7", 22, srv.HostKey) + "\n"
 	if err := writeFileAtomic(e.s.state, fileKnownHosts, []byte(line), 0o600); err != nil {
 		t.Fatal(err)

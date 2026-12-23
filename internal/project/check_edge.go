@@ -124,7 +124,7 @@ func PreflightEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, onF
 	}
 	p := ParsePreflight(string(out))
 	fs.add(Finding{Status: StatusOK, Message: fmt.Sprintf("ssh to %s works", cfg.SSHTarget())})
-	docker, compose := remote.Clean(p.Docker), remote.Clean(p.Compose)
+	docker, compose := remote.CleanText(p.Docker), remote.CleanText(p.Compose)
 	if ComposeTooOld(p.Compose) {
 		fs.add(Finding{
 			Status:  StatusFail,
@@ -303,7 +303,7 @@ func ParseHandshakeAge(out string) (time.Duration, error) {
 		}
 	}
 	if now == 0 {
-		return 0, fmt.Errorf("unexpected output from the edge: %q", out)
+		return 0, fmt.Errorf("unexpected output from the edge: %q", remote.CleanText(out))
 	}
 	if last == 0 {
 		return 0, fmt.Errorf("home has never connected")
