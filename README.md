@@ -171,24 +171,50 @@ A hostname that is a CNAME can't have a record of its own. Put it on the parent 
 
 ### Keep apps away from the UI
 
-Optional hardening. Any container on the Docker host, including apps on `hearthgate-dmz` and `hearthgate-mgmt`, can reach the UI's published port; the password, the sign-in backoff and CSRF checks protect it. For more, block both networks on the Docker host:
+Optional hardening. Any container on the Docker host, whichever network it is on, can reach the UI's published port; the password, the sign-in backoff and CSRF checks protect it. For more, have the host drop what comes to that port from anywhere but your LAN and the host itself.
+
+First find the host's LAN interface: the name after `dev` in the output of `ip route show default`. Put it in place of `eth0` below. A wrong name keeps your LAN away from the UI until you remove the rules; they touch no other port, so SSH to the host, your apps and the tunnel go on. If you publish the UI on a host port other than 8484, put that port in too.
+
+Then run one of these as root. Use `nft` if the host has it:
 
 ```sh
-iptables -I DOCKER-USER -s 10.210.1.0/24,10.210.2.0/24 -p tcp -m conntrack --ctorigdstport 8484 --ctdir ORIGINAL -j DROP
-iptables -I INPUT -s 10.210.1.0/24,10.210.2.0/24 -p tcp --dport 8484 -j DROP
+nft add table inet hearthgate
+nft add chain inet hearthgate ui '{ type filter hook prerouting priority mangle; policy accept; }'
+nft add rule inet hearthgate ui iifname != '{ "lo", "eth0" }' fib daddr type local tcp dport 8484 drop
 ```
 
-The second rule is for Docker before 28. With Docker's nftables firewall backend, which has no `DOCKER-USER` chain, use a table of your own:
+If you also open the UI over a VPN or a second network card, add its interface inside the last braces: `{ "lo", "eth0", "tailscale0" }`. Without `nft`, use `iptables`, which takes one interface:
 
 ```sh
-nft add table ip hearthgate
-nft add chain ip hearthgate forward '{ type filter hook forward priority filter; policy accept; }'
-nft add rule ip hearthgate forward ip saddr '{ 10.210.1.0/24, 10.210.2.0/24 }' meta l4proto tcp ct original proto-dst 8484 ct direction original drop
+iptables -t mangle -I PREROUTING ! -i eth0 -p tcp --dport 8484 -m addrtype --dst-type LOCAL ! --src-type LOCAL -m comment --comment hearthgate-ui -j DROP
+ip6tables -t mangle -I PREROUTING ! -i eth0 -p tcp --dport 8484 -m addrtype --dst-type LOCAL ! --src-type LOCAL -m comment --comment hearthgate-ui -j DROP
 ```
 
-Save the rule with your system's firewall persistence. For nftables, save `nft list table ip hearthgate` with `table ip hearthgate` and `flush table ip hearthgate` above it, and no `flush ruleset`, which would also remove Docker's tables. Docker Desktop has no host firewall for this: keep apps you don't trust off both networks.
+Both cover IPv4 and IPv6, either of Docker's firewall backends, and Docker before 28. Your own containers that open the UI, such as a reverse proxy, are kept out too.
 
-If you publish the UI on a host port other than 8484, put that port in the rules.
+**To remove them,** run `nft delete table inet hearthgate`, or the two `iptables` commands with `-D` in place of `-I`. Running the commands twice adds a second copy, which does no harm; with `iptables`, remove it as many times as you added it.
+
+**They are gone after a reboot.** To load them at each start, put the commands you ran in `/usr/local/sbin/hearthgate-ui-rules` under a first line `#!/bin/sh`, make it executable with `chmod 755`, save this as `/etc/systemd/system/hearthgate-ui-rules.service`, and run `systemctl enable hearthgate-ui-rules`:
+
+```ini
+[Unit]
+Description=Keep containers away from Hearthgate's UI
+After=nftables.service firewalld.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hearthgate-ui-rules
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- **ufw** leaves these rules alone. Its own rules don't filter the ports Docker publishes, so they can't replace these.
+- **firewalld** can clear the `iptables` rules when it starts; use the `nft` ones.
+- **`nftables.service`**, if you restart it, usually clears every table first, Docker's too: run the commands again.
+
+They don't cover containers on the host's own network (`network_mode: host`), which count as the host, or on a macvlan or ipvlan network, which count as devices on your LAN. Nor do they cover rootless Docker, where containers connect as a program on the host, or Docker Desktop, which has no host firewall for this. There, don't run apps you don't trust.
 
 ## Limitations
 
