@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sort"
@@ -306,6 +307,9 @@ func ParseSettings(data []byte) (*Settings, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return nil, yamlError(err)
 	}
+	if err := yamlEnd(dec); err != nil {
+		return nil, err
+	}
 
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
@@ -494,6 +498,9 @@ func ParseResolvedEdge(data []byte) (*ResolvedEdge, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("vps-ip.json is corrupt: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("vps-ip.json is corrupt: there is more after its one JSON object")
 	}
 	if err := r.check(); err != nil {
 		return nil, err

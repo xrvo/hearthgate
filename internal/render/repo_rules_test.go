@@ -65,6 +65,23 @@ func TestGoModRequires(t *testing.T) {
 	}
 }
 
+// TestGoPatchAndVulnerabilityCheck: go.mod names a patch release, so no build
+// uses an older one, and CI runs govulncheck at the exact version
+// CONTRIBUTING.md lists.
+func TestGoPatchAndVulnerabilityCheck(t *testing.T) {
+	if !regexp.MustCompile(`(?m)^go 1\.\d+\.\d+$`).MatchString(readRepoFile(t, "go.mod")) {
+		t.Error("go.mod's go line names no patch release")
+	}
+	run := regexp.MustCompile(`(?m)^\s+run: go run (golang\.org/x/vuln/cmd/govulncheck@v\d+\.\d+\.\d+) \./\.\.\.$`)
+	m := run.FindStringSubmatch(readRepoFile(t, ".github/workflows/ci.yml"))
+	if m == nil {
+		t.Fatal("ci.yml doesn't run govulncheck at a pinned version")
+	}
+	if !strings.Contains(readRepoFile(t, "CONTRIBUTING.md"), "`"+m[1]+"`") {
+		t.Errorf("CONTRIBUTING.md's Upstream versions doesn't list %s", m[1])
+	}
+}
+
 // TestNoOsExec: Hearthgate runs no outside program (the image is FROM scratch).
 func TestNoOsExec(t *testing.T) {
 	root := repoRoot(t)

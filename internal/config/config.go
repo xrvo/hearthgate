@@ -74,7 +74,8 @@ func validAddress(s string) bool {
 // ValidTargetHost reports whether host is a valid single-label Docker
 // container/service name (or HostTarget for agents). Dots are refused
 // so IPv4 literals and external/metadata FQDNs cannot reach Caddy or edge
-// nginx; integer/hex/octal IPv4 encodings and Hearthgate's own service names
+// nginx; integer/hex/octal IPv4 encodings, Hearthgate's own service names and
+// the names a hosts file gives the machine itself (localhost, ip6-localhost, …)
 // are refused too.
 func ValidTargetHost(host string) bool {
 	if !reContainer.MatchString(host) {
@@ -105,12 +106,13 @@ var reservedTargetPrefixes = []string{
 	"hearthgate-caddy", "hearthgate_caddy",
 	"hearthgate-hearthgate", "hearthgate_hearthgate",
 	"hearthgate-edge", "hearthgate_edge",
+	"ip6-", // ip6-localhost, ip6-loopback, ip6-allnodes, … in /etc/hosts
 }
 
 func isReservedTargetHost(host string) bool {
 	lower := strings.ToLower(host)
 	switch lower {
-	case "localhost", "gateway", "wireguard", "caddy", "nginx", "hearthgate":
+	case "localhost", "localhost4", "localhost6", "gateway", "wireguard", "caddy", "nginx", "hearthgate":
 		return true
 	}
 	for _, p := range reservedTargetPrefixes {
@@ -127,7 +129,7 @@ func parseTarget(s string) (Target, error) {
 		return Target{}, fmt.Errorf("%q must look like container:port (a single container name, not an IP address or domain)", s)
 	}
 	if isReservedTargetHost(host) {
-		return Target{}, fmt.Errorf("%q targets a reserved Hearthgate service name (must look like container:port)", s)
+		return Target{}, fmt.Errorf("%q targets a reserved name: Hearthgate's own services, localhost and ip6-* names can't be targets", s)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || !validPort(port) {

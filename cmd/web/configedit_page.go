@@ -43,7 +43,8 @@ type configPageData struct {
 	File *configFile
 	Text string // the file as it is
 	// Adopt is the file as adopting it writes it, for a file changed
-	// outside; AdoptErr says why it can't be adopted.
+	// outside; AdoptErr says why it can't be adopted, or why the UI's own
+	// file can't be used.
 	Adopt    string
 	AdoptErr []string
 	Edits    []PendingEdit
@@ -77,6 +78,8 @@ func (s *server) renderConfig(w http.ResponseWriter, r *http.Request, status int
 		} else {
 			d.Adopt = string(out)
 		}
+	} else if f.Err != nil { // SE8: written by a version that accepted it
+		d.AdoptErr = parseErrors(f.Err).Except()
 	}
 	d.Edits = configPending{s}.Edits()
 	s.render(w, r, status, "configedit", page{Title: "hearthgate.yml", Nav: "settings", Data: d})

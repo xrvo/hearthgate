@@ -9,6 +9,7 @@ package project
 // leads a write out of it.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -85,6 +87,66 @@ func WriteAtomic(root *os.Root, name string, data []byte, mode fs.FileMode) erro
 		d.Close()
 	}
 	return nil
+}
+
+// tempName matches the temporary files a write leaves when the process is
+// killed before its rename: WriteAtomic's, and monitor.SaveSettings', whose
+// name has no leading dot.
+var tempName = regexp.MustCompile(`^(\..+|monitoring\.json)\.tmp-[0-9a-f]{16}$`)
+
+// SweepTemp removes unfinished temporary files (tempName, regular files only)
+// from the data volume, its subdirectories dataDirs and the home volumes, and
+// reports how many. It holds the project lock, and fails without removing
+// anything when it can't get it before ctx is done. Not every writer takes
+// that lock, so call it only at start-up, before anything writes. A directory
+// that is missing is skipped; one that fails doesn't stop the others.
+func (v Volumes) SweepTemp(ctx context.Context, dataDirs ...string) (removed int, err error) {
+	unlock, err := (&Project{Dir: v.Data}).Lock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	dirs := []string{v.Data}
+	for _, d := range dataDirs {
+		dirs = append(dirs, filepath.Join(v.Data, d))
+	}
+	for _, d := range outVolumes {
+		dirs = append(dirs, filepath.Join(v.Out, d))
+	}
+	var errs []error
+	for _, dir := range dirs {
+		n, err := sweepDir(dir)
+		removed += n
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
+// sweepDir is SweepTemp for the files directly in dir.
+func sweepDir(dir string) (removed int, err error) {
+	root, err := openDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return 0, err
+	}
+	var errs []error
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !tempName.MatchString(e.Name()) {
+			continue
+		}
+		if err := root.Remove(e.Name()); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(errs...)
 }
 
 // OpenDir opens dir as an os.Root, refusing symlinks and non-directories.

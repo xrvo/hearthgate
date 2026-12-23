@@ -288,6 +288,29 @@ func TestConfigSaveReplacesAtomicallyAndRejectsStaleHash(t *testing.T) {
 	}
 }
 
+// A file the UI wrote that this version refuses: every page still answers,
+// /config says what is wrong with it, and a backup can be restored.
+func TestConfigWrittenByTheUIButRefused(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	c.adopt()
+	for doc, want := range map[string]string{
+		c.readConfig() + "---\ntls: {}\n":                                                  "a second YAML document starts here",
+		"edge:\n  address: vps.example.com\npublish:\n  a.example.com: ip6-localhost:80\n": "targets a reserved name",
+	} {
+		c.writeConfig(doc)
+		if err := c.s.configEdit().record([]byte(doc)); err != nil {
+			t.Fatal(err)
+		}
+		body := c.page()
+		if strings.Contains(body, `id="config-outside"`) || !strings.Contains(body, `id="unusable"`) || !strings.Contains(body, want) {
+			t.Errorf("/config doesn't say %q:\n%s", want, body)
+		}
+		for _, path := range []string{"/", "/hostnames", "/agents", "/edge", "/changes", "/settings", "/settings/certificates", "/setup/restore"} {
+			wantStatus(t, c.get(path, c.token), http.StatusOK)
+		}
+	}
+}
+
 func TestConfigChangedOutsideAndAdopt(t *testing.T) {
 	c := newConfigHarness(t, configTestDoc)
 

@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/state"
@@ -277,5 +279,115 @@ func TestRemoveHomeAndData(t *testing.T) {
 	}
 	if err := v.RemoveData("../outside"); err == nil {
 		t.Error("RemoveData allowed traversal")
+	}
+}
+
+// SweepTemp removes exactly what an interrupted write leaves, in the data
+// volume, the named subdirectory and both home volumes, and nothing else.
+func TestSweepTempRemovesOnlyUnfinishedFiles(t *testing.T) {
+	v, parent := testVolumes(t)
+	const rnd = ".tmp-0123456789abcdef"
+	put := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	gone := []string{
+		put(filepath.Join(v.Data, "."+StateFile+rnd)),
+		put(filepath.Join(v.Data, "."+SettingsFile+rnd)),
+		put(filepath.Join(v.Data, "monitoring.json"+rnd)),
+		put(filepath.Join(v.Data, "metrics", ".history.json.gz"+rnd)),
+		put(filepath.Join(v.Out, "wireguard", ".wg0.conf"+rnd)),
+		put(filepath.Join(v.Out, "caddy", ".caddy.json"+rnd)),
+	}
+	outside := filepath.Join(parent, "outside")
+	kept := []string{
+		put(filepath.Join(v.Data, StateFile)),
+		put(filepath.Join(v.Data, StateFile+rnd)),              // no leading dot
+		put(filepath.Join(v.Data, rnd)),                        // no name
+		put(filepath.Join(v.Data, ".a.tmp-0123456789abcde")),   // 15 digits
+		put(filepath.Join(v.Data, ".a.tmp-0123456789abcdef0")), // 17 digits
+		put(filepath.Join(v.Data, ".a.tmp-0123456789ABCDEF")),  // upper case
+		put(filepath.Join(v.Data, ".a.tmp-0123456789abcdeg")),  // not hex
+		put(filepath.Join(v.Data, ".a"+rnd+".bak")),            // more after it
+		put(filepath.Join(v.Data, "other", ".a"+rnd)),          // a directory not named
+		put(filepath.Join(v.Data, ".dir"+rnd, ".a"+rnd)),       // a directory with such a name
+		put(filepath.Join(v.Out, ".a"+rnd)),                    // beside the home volumes
+		put(filepath.Join(outside, "."+StateFile+rnd)),         // reached only by links
+		filepath.Join(v.Data, ".link"+rnd),
+		filepath.Join(v.Data, "linked"),
+	}
+	symlink(t, filepath.Join(outside, "."+StateFile+rnd), filepath.Join(v.Data, ".link"+rnd))
+	symlink(t, outside, filepath.Join(v.Data, "linked"))
+
+	// The linked directory is refused; the others are still swept.
+	n, err := v.SweepTemp(context.Background(), "linked", "missing", "metrics")
+	if err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("SweepTemp = %v, want the linked directory refused", err)
+	}
+	if n != len(gone) {
+		t.Errorf("removed %d files, want %d", n, len(gone))
+	}
+	for _, path := range gone {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is still there (%v)", path, err)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("SweepTemp touched %s: %v", path, err)
+		}
+	}
+	if n, err := v.SweepTemp(context.Background(), "missing", "metrics"); n != 0 || err != nil {
+		t.Errorf("second SweepTemp = %d, %v", n, err)
+	}
+}
+
+// What WriteAtomic names its temporary file is what SweepTemp looks for.
+func TestSweepTempMatchesWriteAtomic(t *testing.T) {
+	v, _ := testVolumes(t)
+	root, err := OpenDir(v.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	// A directory in the way fails the rename; the error names both files.
+	if err := root.Mkdir("taken", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = WriteAtomic(root, "taken", []byte("x"), 0o600)
+	var le *os.LinkError
+	if !errors.As(err, &le) {
+		t.Fatalf("WriteAtomic over a directory = %v, want a LinkError", err)
+	}
+	if !tempName.MatchString(filepath.Base(le.Old)) {
+		t.Errorf("SweepTemp would leave WriteAtomic's %q", le.Old)
+	}
+}
+
+// With the project lock held elsewhere, SweepTemp removes nothing.
+func TestSweepTempNeedsTheLock(t *testing.T) {
+	v, _ := testVolumes(t)
+	left := filepath.Join(v.Data, ".a.tmp-0123456789abcdef")
+	if err := os.WriteFile(left, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := (&Project{Dir: v.Data}).Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if n, err := v.SweepTemp(ctx); n != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("SweepTemp = %d, %v, want the deadline", n, err)
+	}
+	if _, err := os.Lstat(left); err != nil {
+		t.Errorf("SweepTemp ran without the lock: %v", err)
 	}
 }

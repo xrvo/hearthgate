@@ -40,6 +40,20 @@ func yamlError(err error) error {
 	return errors.Join(errs...)
 }
 
+// yamlEnd checks that dec, which has read the settings, has nothing left:
+// only comments, blank lines and an end marker (...) may follow them.
+func yamlEnd(dec *yaml.Decoder) error {
+	var next yaml.Node
+	err := dec.Decode(&next)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err != nil {
+		return yamlError(err)
+	}
+	return fmt.Errorf("line %d: a second YAML document starts here; the settings must be a single document", next.Line)
+}
+
 func friendly(msg string) string {
 	if m := reUnknownField.FindStringSubmatch(msg); m != nil {
 		out := fmt.Sprintf("line %s: unknown setting %q", m[1], m[2])

@@ -49,6 +49,8 @@ const (
 	listenAddr = ":8484"
 	// healthTimeout bounds health's connect to the UI.
 	healthTimeout = 2 * time.Second
+	// sweepLockWait bounds the wait for the project lock at start-up.
+	sweepLockWait = 2 * time.Second
 )
 
 // Startup is what the process hands the server core (server.go) once it
@@ -180,6 +182,21 @@ func firstStart(o options) error {
 	return nil
 }
 
+// sweepTemp removes the temporary files a killed Hearthgate left in its
+// volumes. Only serve calls it: reset-password and health run beside a server
+// that may be writing. A failure is logged and the start goes on.
+func sweepTemp(ctx context.Context, o options) {
+	ctx, cancel := context.WithTimeout(ctx, sweepLockWait)
+	defer cancel()
+	n, err := o.vol.SweepTemp(ctx, metricsDir)
+	if n > 0 {
+		fmt.Fprintf(o.out, "Removed unfinished temporary files from an earlier run: %d.\n", n)
+	}
+	if err != nil {
+		fmt.Fprintln(o.errw, "hearthgate: looking for unfinished temporary files:", err)
+	}
+}
+
 // openState opens Hearthgate's data volume via project.OpenDir (refusing symlinks).
 func openState(o options) (*os.Root, error) {
 	state, err := project.OpenDir(o.state)
@@ -202,6 +219,7 @@ func serve(ctx context.Context, o options) int {
 		return fail(err)
 	}
 	defer state.Close()
+	sweepTemp(ctx, o) // before anything below writes
 	if err := firstStart(o); err != nil {
 		return fail(err)
 	}
