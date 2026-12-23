@@ -15,6 +15,7 @@ import (
 
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 const pathCompose = "compose.yml"
@@ -301,6 +302,24 @@ func TestEdgeMarksFromThePoll(t *testing.T) {
 	if len(copied) != 1 || !slices.Equal(copied[0].Files, []string{pathNginx}) {
 		t.Fatalf("poll events: %+v", copied)
 	}
+}
+
+// A poll from before a file's mark is older news than the mark.
+func TestEdgeMarksIgnoreAPollOlderThanTheMark(t *testing.T) {
+	h := newMarksHarness(t)
+	old, _ := h.s.readEdgeFiles()
+	h.fs.AddEdge(monitor.EdgeSample{At: h.now(), Installed: true, Files: map[string]string{pathNginx: sha256Hex(old[pathNginx].Content)}})
+	h.advance(time.Second)
+	sent := render.Files{pathNginx: {Content: []byte("sent since")}}
+	if _, err := h.s.markEdgeCopied(sent, []string{pathNginx}, markedByPush); err != nil {
+		t.Fatal(err)
+	}
+	h.m.check()
+	wantStrings(t, "the kept file differs from what the VPS has", h.stale(), []string{pathNginx})
+	h.advance(time.Second)
+	h.fs.AddEdge(monitor.EdgeSample{At: h.now(), Installed: true, Files: map[string]string{pathNginx: sha256Hex(old[pathNginx].Content)}})
+	h.m.check()
+	wantStrings(t, "after a newer poll", h.stale(), nil)
 }
 
 func TestEdgeMarksNothingWithoutObservations(t *testing.T) {

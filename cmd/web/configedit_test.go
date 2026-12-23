@@ -622,3 +622,56 @@ func TestConfigLastWriteSymlinkRefusedAndReplaced(t *testing.T) {
 		t.Errorf("after adopt: status=%v err=%v, want configManaged", f2, err)
 	}
 }
+
+// Once home's half of an Apply is in effect, the edits that only change what
+// home serves stop being pending, and undoing the rest doesn't undo them.
+func TestConfigHomeAppliedHidesHomeOnlyEdits(t *testing.T) {
+	c := newConfigHarness(t, configTestDoc)
+	c.adopt()
+	e, pend := c.s.configEdit(), configPending{c.s}
+	pend.Applied(parseOK(t, c.readConfig()))
+	save := func(title string, edit func(d *configDoc)) {
+		t.Helper()
+		f := readConfigForm(postForm(url.Values{configHashField: {c.hash()}}))
+		if err := e.save(f, title, func(d *configDoc) error { edit(d); return nil }); err != nil {
+			t.Fatal(err, f.Errs)
+		}
+	}
+	titles := func() []string {
+		var out []string
+		for _, ed := range pend.Edits() {
+			out = append(out, ed.Title)
+		}
+		return out
+	}
+	publish := func(name string) func(*configDoc) {
+		return func(d *configDoc) { d.Publish = append(d.Publish, docHost{name, "app:80"}) }
+	}
+	save("one", publish("one.example.net"))
+	afterOne := c.readConfig()
+	save("agent", func(d *configDoc) { d.Agents = append(d.Agents, docAgent{"extra", "extra:9100", 45850}) })
+	applied := parseOK(t, c.readConfig())
+	save("later", publish("later.example.net"))
+
+	pend.HomeApplied(applied)
+	if got := titles(); !slices.Equal(got, []string{"agent", "later"}) {
+		t.Fatalf("pending: %q", got)
+	}
+	if err := e.discard(c.hash()); err != nil {
+		t.Fatal(err)
+	}
+	if c.readConfig() != afterOne {
+		t.Errorf("Undo all went past what is in effect:\n%s", c.readConfig())
+	}
+	if got := titles(); got != nil {
+		t.Errorf("after Undo all: %q", got)
+	}
+
+	// The port is home's half of the tunnel: it waits with the edge.
+	save("port", func(d *configDoc) { d.WireGuardPort = 51999 })
+	save("two", publish("two.example.net"))
+	pend.HomeApplied(parseOK(t, c.readConfig()))
+	if got := titles(); !slices.Equal(got, []string{"port"}) || pend.Edits()[0].Undo {
+		t.Errorf("pending: %+v", pend.Edits())
+	}
+}

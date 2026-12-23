@@ -232,7 +232,11 @@ func (m *edgeMarker) check() {
 	// SSH: the edge's own checksums.
 	if es, ok := s.store.LatestEdge(); ok && es.Installed && !set.Stale(monitor.SourceEdge, es.At, now) {
 		var same []string
+		marks := s.edgeCopiedMarks()
 		for _, p := range waiting {
+			if m, ok := marks[p]; ok && !es.At.After(m.At) {
+				continue // SE4: a poll from before the mark doesn't outdate it
+			}
 			if sum, ok := es.Files[p]; ok && sum == sha256Hex(bundle[p].Content) {
 				same = append(same, p)
 			}

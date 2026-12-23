@@ -249,6 +249,13 @@ func (s *server) loadEdgeCopied() edgeCopied {
 	return rec
 }
 
+// edgeCopiedMarks is loadEdgeCopied's marks, for a caller without the lock (SE4).
+func (s *server) edgeCopiedMarks() map[string]copiedMark {
+	edgeCopiedMu.Lock()
+	defer edgeCopiedMu.Unlock()
+	return s.loadEdgeCopied().Files
+}
+
 func (s *server) saveEdgeCopied(rec edgeCopied) error {
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {

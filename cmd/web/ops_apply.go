@@ -6,22 +6,26 @@
 // Apply handed over (edge-applied.json, edge.go). The tray counts it and
 // opens Review, which lists the home and edge files, the command each change
 // needs, and warns when one restarts a tunnel. Apply writes the home files
-// (ApplyPlan), keeps the edge files, then gives the edge part to
-// sendEdgeOverSSH (edge_ops.go) when SSH is on; without SSH Apply ends
+// (ApplyPlan), then gives the edge part to sendEdgeOverSSH (edge_ops.go) when
+// SSH is on, and keeps the edge files once the VPS has them; without SSH Apply
+// keeps them at once and ends
 // with the files and the commands to run on the VPS, and the Edge page says
 // the edge needs updating until the user marks it done.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +56,9 @@ type PendingSource interface {
 	// Applied is called once Apply has written the files rendered from cfg:
 	// the edits made up to cfg are in effect now.
 	Applied(cfg *config.Settings)
+	// HomeApplied is called when only home's half of cfg is in effect: the
+	// edits up to cfg that change nothing else stop being pending.
+	HomeApplied(cfg *config.Settings)
 }
 
 // PendingEdit is one saved edit not yet applied.
@@ -96,6 +103,10 @@ type pending struct {
 	// hash names everything Apply would write, so Apply writes what Review
 	// showed and nothing newer.
 	hash string
+	// edgeTook, set by Apply, is called once the VPS has taken its files and
+	// run what they need, before home is waited for: it keeps them as applied
+	// and writes home's half of the tunnel. nil does nothing.
+	edgeTook func() error
 }
 
 // home and edge split the changes by side.
@@ -703,7 +714,6 @@ type applySnapshot struct {
 	home          map[string]fileSnap
 	vpsIP         fileSnap
 	edgeApplied   fileSnap
-	edgeCopied    fileSnap
 	prevEdgeFiles render.Files
 	hasPrevEdge   bool
 }
@@ -778,12 +788,6 @@ func (o *opsState) snapshotBeforeApply() (*applySnapshot, error) {
 	if snap.edgeApplied, err = readRootSnap(o.s.state, fileEdgeApplied); err != nil {
 		return nil, fmt.Errorf("reading %s before apply: %w", fileEdgeApplied, err)
 	}
-	edgeCopiedMu.Lock()
-	snap.edgeCopied, err = readRootSnap(o.s.state, fileEdgeCopied)
-	edgeCopiedMu.Unlock()
-	if err != nil {
-		return nil, fmt.Errorf("reading %s before apply: %w", fileEdgeCopied, err)
-	}
 	if prev, _, perr := o.s.loadEdgeApplied(); perr == nil {
 		snap.prevEdgeFiles = prev
 		snap.hasPrevEdge = true
@@ -791,27 +795,64 @@ func (o *opsState) snapshotBeforeApply() (*applySnapshot, error) {
 	return snap, nil
 }
 
-func (o *opsState) restoreHome(snap *applySnapshot, restoreCopied bool) error {
-	if snap == nil {
-		return nil
+// tunnelHomeKey is home's half of the tunnel: with vps-ip.json, what must
+// match what the VPS has.
+const tunnelHomeKey = render.HomeWireGuardConf
+
+// homeFirst is plan without home's half of the tunnel, which stays as snap
+// has it: what Apply writes before the VPS has taken its files. With nothing
+// to keep there it is plan.
+func homeFirst(plan *project.Plan, snap *applySnapshot) *project.Plan {
+	wg := snap.home[tunnelHomeKey]
+	edge, err := config.ParseResolvedEdge(snap.vpsIP.data)
+	if !wg.existed || !snap.vpsIP.existed || err != nil {
+		return plan
 	}
-	var errs []string
+	first := *plan
+	first.Edge = *edge
+	first.Files = maps.Clone(plan.Files)
+	f := first.Files[tunnelHomeKey]
+	f.Content = wg.data
+	first.Files[tunnelHomeKey] = f
+	return &first
+}
+
+// changesTunnel reports whether plan changes home's half of the tunnel.
+func changesTunnel(plan *project.Plan, snap *applySnapshot) bool {
+	ip, err := plan.Edge.Encode()
+	return err != nil || !bytes.Equal(ip, snap.vpsIP.data) ||
+		!bytes.Equal(plan.Files[tunnelHomeKey].Content, snap.home[tunnelHomeKey].data)
+}
+
+// restoreHome puts back all of home's files, vps-ip.json and
+// edge-applied.json.
+func (o *opsState) restoreHome(snap *applySnapshot) error {
+	return errors.Join(o.restoreFiles(snap, applyHomeKeys), o.restoreEdgeApplied(snap))
+}
+
+// restoreFiles puts back the home files keys and vps-ip.json where they
+// differ from snap. Without the project lock it touches nothing and says so.
+func (o *opsState) restoreFiles(snap *applySnapshot, keys []string) error {
 	if snap.vols.Data != "" {
-		if unlock, err := o.project().Lock(context.Background()); err == nil {
-			defer unlock()
+		unlock, err := o.project().Lock(context.Background())
+		if err != nil {
+			return fmt.Errorf("locking the project: %w", err)
 		}
+		defer unlock()
 	}
-	for _, key := range applyHomeKeys {
-		fsnap := snap.home[key]
-		var err error
-		if fsnap.existed {
-			err = snap.vols.WriteHome(key, fsnap.data)
-		} else {
+	var errs []error
+	for _, key := range keys {
+		want := snap.home[key]
+		now, err := snap.vols.ReadHome(key)
+		switch {
+		case want.existed && err == nil && bytes.Equal(now, want.data):
+			continue
+		case want.existed:
+			err = snap.vols.WriteHome(key, want.data)
+		default:
 			err = snap.vols.RemoveHome(key)
 		}
-		if err != nil {
-			errs = append(errs, err.Error())
-		}
+		errs = append(errs, err)
 	}
 	if snap.vols.Data != "" {
 		var err error
@@ -820,58 +861,111 @@ func (o *opsState) restoreHome(snap *applySnapshot, restoreCopied bool) error {
 		} else {
 			err = snap.vols.RemoveData(project.ResolvedEdgeFile)
 		}
-		if err != nil {
-			errs = append(errs, err.Error())
-		}
+		errs = append(errs, err)
 	}
-	if o.s.state != nil {
-		restoreState := func(name string, fsnap fileSnap) {
-			var err error
-			if fsnap.existed {
-				err = writeFileAtomic(o.s.state, name, fsnap.data, 0o600)
-			} else if err = o.s.state.Remove(name); errors.Is(err, fs.ErrNotExist) {
-				err = nil
-			}
-			if err != nil {
-				errs = append(errs, err.Error())
-			}
-		}
-		restoreState(fileEdgeApplied, snap.edgeApplied)
-		if restoreCopied {
-			edgeCopiedMu.Lock()
-			restoreState(fileEdgeCopied, snap.edgeCopied)
-			edgeCopiedMu.Unlock()
-		}
-	}
-	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
-func rollbackSummary(homeErr error, edgeTouched bool, edgeErr error) string {
-	switch {
-	case homeErr == nil && !edgeTouched:
-		return "Home kept its previous files, so nothing changed for visitors."
-	case homeErr == nil && edgeTouched && edgeErr == nil:
-		return "Home and the edge were put back to their previous files, so nothing changed for visitors."
-	case homeErr == nil && edgeTouched:
-		return fmt.Sprintf("Home was put back to its previous files, but the edge couldn't be put back (%v): check the Edge page.", edgeErr)
-	case !edgeTouched:
-		return fmt.Sprintf("Home's previous files couldn't all be put back (%v): apply again.", homeErr)
-	case edgeErr == nil:
-		return fmt.Sprintf("The edge was put back to its previous files, but home's couldn't all be put back (%v): apply again.", homeErr)
-	default:
-		return fmt.Sprintf("Neither home nor the edge could be put back cleanly (home: %v; edge: %v): check the Edge page and apply again.", homeErr, edgeErr)
+// restoreEdgeApplied puts back edge-applied.json, so the edge's change is
+// pending again. edge-copied.json stays: it says what the VPS has, which
+// each send records for itself.
+func (o *opsState) restoreEdgeApplied(snap *applySnapshot) error {
+	if o.s.state == nil {
+		return nil
 	}
+	if snap.edgeApplied.existed {
+		return writeFileAtomic(o.s.state, fileEdgeApplied, snap.edgeApplied.data, 0o600)
+	}
+	return removeIfExists(o.s.state, fileEdgeApplied)
+}
+
+// causeText is err's first line, to put in brackets in a sentence.
+func causeText(err error) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	return strings.TrimSuffix(headline(first), ".")
+}
+
+// rollbackSummary says what a full rollback put back. live is whether home's
+// new files had been in effect, tunnel whether they changed home's half of
+// the tunnel.
+func rollbackSummary(homeErr error, live, edgeTouched bool, edgeErr error, tunnel bool) string {
+	switch {
+	case homeErr == nil && !edgeTouched && !live:
+		return "Home kept its previous files, so nothing changed for visitors."
+	case homeErr == nil && !edgeTouched:
+		return "Home was put back to its previous files."
+	case homeErr == nil && edgeErr == nil:
+		return "Home and the edge were put back to their previous files."
+	case homeErr == nil:
+		text := fmt.Sprintf("Home was put back to its previous files, but the edge couldn't be put back (%s): apply again, or check the Edge page.", causeText(edgeErr))
+		if tunnel {
+			text += " Until then the tunnel may be down, as the edge may have the new address or port."
+		}
+		return text
+	case !edgeTouched:
+		return fmt.Sprintf("Home's previous files couldn't all be put back (%s): apply again.", causeText(homeErr))
+	case edgeErr == nil:
+		return fmt.Sprintf("The edge was put back to its previous files, but home's couldn't all be put back (%s): apply again.", causeText(homeErr))
+	default:
+		return fmt.Sprintf("Neither home nor the edge could be put back cleanly (home: %s; edge: %s): check the Edge page and apply again.", causeText(homeErr), causeText(edgeErr))
+	}
+}
+
+// keptAtHome is what an Apply says whose VPS half stopped.
+type keptAtHome struct {
+	home        bool  // home's own files changed, and stay
+	tunnel      bool  // home's half of the tunnel changes with the VPS's
+	tunnelErr   error // it couldn't be put back
+	edgeTouched bool  // files had reached the VPS
+	edgeErr     error // they couldn't be put back
+}
+
+func (k keptAtHome) String() string {
+	var b strings.Builder
+	switch {
+	case k.home:
+		b.WriteString("Home’s changes are in effect and stay.")
+	case !k.edgeTouched:
+		b.WriteString("Home’s files are unchanged, so nothing changed for visitors.")
+	default:
+		b.WriteString("Home’s files are unchanged.")
+	}
+	switch {
+	case k.edgeTouched && k.edgeErr != nil:
+		fmt.Fprintf(&b, " The VPS couldn’t be put back (%s), so it may have some of its new files.", causeText(k.edgeErr))
+	case k.edgeTouched:
+		b.WriteString(" The VPS was put back to its previous files.")
+	}
+	b.WriteString(" The VPS’s update is still to do: try again to finish it.")
+	switch {
+	case k.tunnelErr != nil:
+		fmt.Fprintf(&b, " Home couldn’t be put back to match the VPS (%s), so the tunnel may be down until then.", causeText(k.tunnelErr))
+	case k.tunnel && k.edgeErr != nil:
+		b.WriteString(" Home keeps its previous tunnel settings until then, so the tunnel may be down.")
+	case k.tunnel:
+		b.WriteString(" Home keeps its previous tunnel settings until then.")
+	}
+	return b.String()
 }
 
 // applySpec is Apply for pd: write the home files, keep the edge files,
 // give the edge part to sendEdge or to the user, and run the checks when
-// nothing is left for the user to do. A stopped Apply undoes what it wrote:
-// home's files, vps-ip.json, edge-applied.json and, when already
-// sent over SSH, the edge's files go back to their previous content while
-// hearthgate.yml keeps the pending edits ready to fix or retry.
+// nothing is left for the user to do.
+//
+// When it sends the edge its files, home's own files (caddy.json and the
+// rules) come first; edge-applied.json, wg0.conf and vps-ip.json follow only
+// once the VPS has taken its files. So wherever it stops, a kill included,
+// home's change is in effect, the edge's is pending, and home's half of the
+// tunnel is the one the VPS had.
+//
+// What a stopped Apply undoes depends on where it stopped:
+//   - writing home's own files, or an Apply with nothing to send: all of it;
+//   - the VPS half (from when home's files are written until the VPS has its
+//     files and home was waited for): the edge's files and home's half of the
+//     tunnel. Home's own files stay: the VPS has no say in them;
+//   - the checks after that: all of it, on both sides.
+//
+// hearthgate.yml keeps what is pending, to fix or try again.
 func (o *opsState) applySpec(pd *pending) opSpec {
 	cfg := pd.cfg
 	home, edge := pd.home(), pd.edge()
@@ -941,67 +1035,12 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			if snapErr != nil {
 				return res, snapErr
 			}
-			homeTouched := false
-			rollback := func(edgeTouched bool) {
-				if !homeTouched && !edgeTouched {
-					return
-				}
-				homeErr := o.restoreHome(snap, !edgeTouched)
-				var edgeErr error
-				if edgeTouched {
-					rb := o.apply.rollbackEdge
-					if rb == nil && cfg.Edge.SSH != nil {
-						rb = rollbackEdgeOverSSH
-					}
-					switch {
-					case !snap.hasPrevEdge:
-						edgeErr = errors.New("no previous edge files were kept")
-					case rb != nil:
-						p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: "Putting the edge's previous files back ..."})
-						rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), edgeRollbackTimeout)
-						edgeErr = rb(rbCtx, o, cfg, snap.prevEdgeFiles, p)
-						cancel()
-					}
-				}
-				res.Rollback = rollbackSummary(homeErr, edgeTouched, edgeErr)
-				p.Emit(project.Event{Kind: project.EventLog, Step: project.StepWrite, Text: res.Rollback})
-				o.notify(view.TopicPending)
+			first := pd.plan
+			if willSend {
+				first = homeFirst(pd.plan, snap)
 			}
-
-			if drop {
-				p.Emit(project.Event{Kind: project.EventStep, Step: stepDrop, Title: dropText})
-				p.Emit(project.Event{Kind: project.EventLog, Step: stepDrop, Text: "Until the new certificate comes, visitors get a TLS error."})
-				if _, err = o.project().HoldCaddyCerts(ctx, cfg); err != nil {
-					return res, fmt.Errorf("asking Caddy to drop the old certificate: %w", err)
-				}
-				homeTouched = true
-				o.apply.dropCerts(ctx, cfg, p)
-				if err := ctx.Err(); err != nil {
-					rollback(false)
-					return res, err
-				}
-			}
-			homeTouched = true
-			if _, err := o.project().ApplyPlan(pd.plan, o.s.edgeHas(), false, p); err != nil {
-				rollback(false)
-				return res, fmt.Errorf("writing the home files: %w", err)
-			}
-			if len(edge) > 0 {
-				if err := o.s.saveEdgeApplied(pd.plan.Files); err != nil {
-					rollback(false)
-					return res, fmt.Errorf("keeping the new edge files: %w", err)
-				}
-			}
+			tunnel := changesTunnel(pd.plan, snap)
 			written := o.now()
-
-			if caddy {
-				p.Emit(project.Event{Kind: project.EventStep, Step: stepHome, Title: "Caddy loads its new file"})
-				o.apply.waitHome(ctx, o, written, p)
-				if err := ctx.Err(); err != nil {
-					rollback(false)
-					return res, err
-				}
-			}
 			applied := false
 			commitApplied := func() {
 				if applied {
@@ -1012,11 +1051,140 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 				o.record(monitor.Event{At: written, Kind: monitor.EventApplied, Message: "Applied " + what})
 				o.notify(view.TopicPending)
 			}
+			// putEdgeBack sends the VPS its previous files, for up to
+			// edgeRollbackTimeout even when ctx has ended.
+			putEdgeBack := func() error {
+				rb := o.apply.rollbackEdge
+				if rb == nil && cfg.Edge.SSH != nil {
+					rb = rollbackEdgeOverSSH
+				}
+				if !snap.hasPrevEdge {
+					return errors.New("no previous edge files were kept")
+				}
+				if rb == nil {
+					return nil
+				}
+				p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: "Putting the edge's previous files back ..."})
+				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), edgeRollbackTimeout)
+				defer cancel()
+				return rb(rbCtx, o, cfg, snap.prevEdgeFiles, p)
+			}
+			live := false // home's new files, or the certificate hold, are in effect
+			rollback := func(edgeTouched bool) {
+				homeErr := o.restoreHome(snap)
+				var edgeErr error
+				if edgeTouched {
+					edgeErr = putEdgeBack()
+				}
+				res.Rollback = rollbackSummary(homeErr, live, edgeTouched, edgeErr, tunnel)
+				p.Emit(project.Event{Kind: project.EventLog, Step: project.StepWrite, Text: res.Rollback})
+				o.notify(view.TopicPending)
+			}
+			// stopEdgeHalf ends an Apply whose VPS half stopped: home's own
+			// files stay as written. The edge's change is pending again before
+			// the VPS is asked for anything.
+			took := false
+			stopEdgeHalf := func(edgeTouched bool) {
+				k := keptAtHome{home: homeOwnChanged(home), tunnel: tunnel, edgeTouched: edgeTouched}
+				k.tunnelErr = o.restoreEdgeApplied(snap)
+				if edgeTouched {
+					k.edgeErr = putEdgeBack()
+				}
+				if took && k.edgeErr != nil && len(o.s.edgeStale(pd.plan.Files.WithPrefix(render.EdgePrefix))) == 0 {
+					// The VPS took everything and still has it, so home,
+					// which matches it, keeps its side too.
+					if err := o.s.saveEdgeApplied(pd.plan.Files); err == nil {
+						commitApplied()
+						res.Rollback = "The VPS couldn’t be put back (" + causeText(k.edgeErr) + "), so home and the VPS both keep their new files: nothing is left to apply."
+						p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: res.Rollback})
+						o.s.kickAfterApply(true)
+						return
+					}
+				}
+				if took || first == pd.plan { // otherwise it was never written
+					k.tunnelErr = errors.Join(k.tunnelErr, o.restoreFiles(snap, []string{tunnelHomeKey}))
+				}
+				res.Rollback = k.String()
+				p.Emit(project.Event{Kind: project.EventLog, Step: stepEdge, Text: res.Rollback})
+				if k.home {
+					o.pending.HomeApplied(cfg)
+					o.record(monitor.Event{At: written, Kind: monitor.EventApplied, Message: "Applied the changes at home; the VPS’s are still to do"})
+				}
+				if k.home || edgeTouched {
+					o.s.kickAfterApply(edgeTouched)
+				}
+				o.notify(view.TopicPending)
+			}
+
+			if drop {
+				p.Emit(project.Event{Kind: project.EventStep, Step: stepDrop, Title: dropText})
+				p.Emit(project.Event{Kind: project.EventLog, Step: stepDrop, Text: "Until the new certificate comes, visitors get a TLS error."})
+				if _, err = o.project().HoldCaddyCerts(ctx, cfg); err != nil {
+					return res, fmt.Errorf("asking Caddy to drop the old certificate: %w", err)
+				}
+				live = true
+				o.apply.dropCerts(ctx, cfg, p)
+				if err := ctx.Err(); err != nil {
+					rollback(false)
+					return res, err
+				}
+			}
+			if _, err := o.project().ApplyPlan(first, o.s.edgeHas(), false, p); err != nil {
+				rollback(false)
+				return res, fmt.Errorf("writing the home files: %w", err)
+			}
+			if len(edge) > 0 && !willSend {
+				if err := o.s.saveEdgeApplied(pd.plan.Files); err != nil {
+					rollback(false)
+					return res, fmt.Errorf("keeping the new edge files: %w", err)
+				}
+			}
+			live, written = true, o.now()
+
+			if caddy {
+				p.Emit(project.Event{Kind: project.EventStep, Step: stepHome, Title: "Caddy loads its new file"})
+				o.apply.waitHome(ctx, o, written, p)
+				if err := ctx.Err(); err != nil {
+					if willSend {
+						stopEdgeHalf(false)
+					} else {
+						rollback(false)
+					}
+					return res, err
+				}
+			}
 			if len(edge) > 0 {
 				if send != nil {
-					if sent, err = send(ctx, o, pd, p); err != nil {
+					var homeErr error
+					pd.edgeTook = func() error {
+						if took {
+							return homeErr
+						}
+						took = true
+						homeErr = o.s.saveEdgeApplied(pd.plan.Files)
+						if homeErr == nil {
+							_, homeErr = o.project().ApplyPlan(pd.plan, nil, false, func(e project.Event) {
+								if e.Kind == project.EventLog { // still the edge's step
+									e.Step = stepEdge
+									p.Emit(e)
+								}
+							})
+						}
+						if homeErr != nil {
+							homeErr = fmt.Errorf("writing home's tunnel settings: %w", homeErr)
+						}
+						return homeErr
+					}
+					if sent, err = send(ctx, o, pd, p); err == nil {
+						err = pd.edgeTook()
+					}
+					if err != nil {
 						res.Link = "/edge"
-						rollback(sent)
+						if homeErr != nil {
+							rollback(sent) // home's own files failed, not the VPS
+						} else {
+							stopEdgeHalf(sent)
+						}
 						return res, err
 					}
 				}
@@ -1053,6 +1221,12 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 			return res, nil
 		},
 	}
+}
+
+// homeOwnChanged reports whether home holds a file other than its half of the
+// tunnel.
+func homeOwnChanged(home project.Changes) bool {
+	return slices.ContainsFunc(home, func(c project.Change) bool { return c.Path != tunnelHomeKey })
 }
 
 // caChanges reports whether Apply would change the certificate authority
