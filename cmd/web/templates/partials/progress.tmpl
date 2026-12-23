@@ -41,7 +41,14 @@ Data: panelView. */}}
 </ol>
 {{- if .Last}}<p class="op-last mono small">{{.Last}}</p>{{end}}
 <p class="small ink2">Closing this panel doesn’t stop it.</p>
-<p class="small"><a href="/ops?id={{.ID}}">Show the whole output</a></p>
+<div class="pfoot">
+{{- if .Cancelling}}
+<p class="small muted">Cancelling …</p>
+{{- else}}
+<form method="post" action="/ops/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btnq" type="submit">Cancel</button></form>
+{{- end}}
+<a class="tlink" href="/ops?id={{.ID}}">Show the whole output</a>
+</div>
 {{- end}}
 {{- else if eq .Mode "fail"}}{{with .Op}}
 <ol class="psteps">
@@ -224,9 +231,14 @@ never parsed. */}}
 {{define "ops-log"}}{{if .Show}}
 <section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}" aria-labelledby="op-title">
 <div class="op-head">
-<span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else}}Stopped{{end}}</span>
+<span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else if .Cancelled}}Cancelled{{else}}Stopped{{end}}</span>
 <div class="op-what"><h2 id="op-title">{{.Title}}</h2>
 <p class="small muted">Started <span data-since="{{.Started}}">{{.Ago}}</span></p></div>
+{{- if .Cancelling}}
+<p class="small muted">Cancelling …</p>
+{{- else if .Running}}
+<form method="post" action="/ops/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">{{if $.Back}}<input type="hidden" name="back" value="{{$.Back}}">{{end}}<button class="btnq" type="submit">Cancel</button></form>
+{{- end}}
 </div>
 <ol class="steps">
 {{- range .Steps}}

@@ -186,11 +186,9 @@ func edgeText(s string) string {
 }
 
 func (l *edgeLogs) add(line string) {
-	l.Lines = append(l.Lines, edgeText(line))
-	if n := len(l.Lines) - edgeLogMaxLines; n > 0 {
-		l.Lines = append(l.Lines[:0:0], l.Lines[n:]...)
-		l.Dropped += n
-	}
+	var n int
+	l.Lines, n = keepLast(l.Lines, edgeText(line), edgeLogMaxLines)
+	l.Dropped += n
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +203,7 @@ func (s *server) startEdgeOp(w http.ResponseWriter, r *http.Request, spec opSpec
 func (s *server) startEdgeOpTo(w http.ResponseWriter, r *http.Request, spec opSpec, back string) {
 	if _, err := s.ops.start(spec); err != nil {
 		s.message(w, r, http.StatusConflict, "Another operation is running",
-			"Only one operation runs at a time. Wait for the one at the top of the page to finish, then try again.")
+			"Only one operation runs at a time. Wait for the one at the top of the page to finish, or cancel it, then try again.")
 		return
 	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
@@ -237,8 +235,10 @@ func (s *server) kickEdgePoll() {
 }
 
 // sshSpec wraps an operation that needs SSH: it reads the config, builds the
-// client, and kicks the edge poll afterwards.
+// client, and kicks the edge poll afterwards. Turning SSH access off cancels
+// it.
 func (s *server) sshSpec(spec opSpec, run func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error)) opSpec {
+	spec.SSH = true
 	spec.Run = func(ctx context.Context, p project.Progress) (opResult, error) {
 		cfg, err := s.sshConfig()
 		if err != nil {
@@ -393,6 +393,8 @@ func (s *server) waitEdgeTunnel(ctx context.Context, cfg *config.Settings, c *re
 // the edge the files Apply just kept and runs what they need, then waits
 // for home to connect when the tunnel restarted. A tunnel that doesn't come
 // back is left to the checks after it. Without SSH it is the manual path.
+// Its error tells how it stopped (stopOf with ctx): it failed, the VPS
+// didn't finish in time, or the user cancelled it or turned SSH off.
 // On error, the bool reports whether files were copied onto the edge and not
 // already restored there (so Apply knows whether to roll back the edge).
 func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Progress) (bool, error) {
@@ -400,6 +402,9 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 		return false, nil
 	}
 	s := o.s
+	if now, err := readConfig(s.dir); err == nil && now.Edge.SSH == nil {
+		return false, errSSHOff // since the changes were reviewed
+	}
 	c := s.client(pd.cfg)
 	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), false, stepEdge, p)
 	if err != nil {
@@ -409,18 +414,25 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 	if res.RestartsTunnel() && s.waitEdgeTunnel(ctx, pd.cfg, c, p) != nil && ctx.Err() == nil {
 		p.Emit(project.Event{Kind: project.EventLog, Step: stepWaitTunnel, Text: "Home hasn't connected yet; the checks below say more."})
 	}
+	o.doneWithSSH() // the checks after it need none
 	return true, ctx.Err()
 }
 
 // rollbackEdgeOverSSH sends prev (the previous edge files from before Apply)
-// back to the edge over SSH after a stopped Apply.
+// back to the edge over SSH after a stopped Apply. ctx outlives the
+// operation's cancel, but not SSH access: it sends nothing once that is off.
 func rollbackEdgeOverSSH(ctx context.Context, o *opsState, cfg *config.Settings, prev render.Files, p project.Progress) error {
 	if cfg.Edge.SSH == nil {
 		return nil
 	}
 	s := o.s
+	ctx, done := o.untilSSHOff(ctx)
+	defer done()
 	c := s.client(cfg)
 	_, err := s.sendEdgeFiles(ctx, cfg, c, prev, false, stepEdge, p)
+	if errors.Is(context.Cause(ctx), errSSHOff) {
+		return errSSHOff
+	}
 	return err
 }
 
@@ -439,6 +451,9 @@ func (s *server) statusSpec() opSpec {
 		Steps: []opStep{{Key: "edge", Title: "Edge"}}},
 		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error) {
 			s.inspectEdge(ctx, cfg, c, p)
+			if ctx.Err() != nil {
+				return opResult{}, ctx.Err()
+			}
 			if fails := s.ops.fails(); fails > 0 {
 				return opResult{Failed: true, FailTitle: "The edge has " + plural(fails, "problem"),
 					Text: s.ops.firstFail(), More: "Later problems often follow from the first one, so start there."}, nil
@@ -563,6 +578,9 @@ func (s *server) logsSpec(service string) opSpec {
 			es.mu.Unlock()
 			n := len(logs.Lines)
 			mu.Unlock()
+			if err == nil {
+				err = ctx.Err() // reading ends without an error when it is cancelled
+			}
 			if err != nil {
 				return opResult{Link: "/edge"}, err
 			}
@@ -587,7 +605,7 @@ func (s *server) edgeLogsPost(w http.ResponseWriter, r *http.Request) {
 func (s *server) checksSpec() opSpec {
 	steps := []opStep{{Key: "config", Title: "Configuration"}, {Key: "dns", Title: "DNS"},
 		{Key: "endpoints", Title: "Public endpoints"}, {Key: "edge", Title: "Edge"}}
-	return opSpec{Kind: "check", Title: "Running the checks", Done: "All checks passed", Steps: steps,
+	return opSpec{Kind: "check", Title: "Running the checks", Done: "All checks passed", Steps: steps, SSH: s.readEdgeSSH(),
 		Run: func(ctx context.Context, p project.Progress) (opResult, error) {
 			cfg, err := readConfig(s.dir)
 			if err != nil {

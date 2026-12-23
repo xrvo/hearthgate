@@ -304,3 +304,7 @@ func AcquireAndIdleExpireForTest(ctx context.Context, c *Client) (*ssh.Client, f
 	s.idleExpire(cl, s.idleGen)
 	return cl, release, nil
 }
+
+func ConnErrorForTest(c *Client, err error) error { return c.connError(context.Background(), err, nil) }
+
+func NewTailForTest(max int) *tailBuffer { return &tailBuffer{max: max} }

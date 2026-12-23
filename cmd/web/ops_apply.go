@@ -916,6 +916,7 @@ func (o *opsState) applySpec(pd *pending) opSpec {
 
 	return opSpec{
 		Kind: "apply", Title: "Applying " + what, Done: "Applied " + what, Steps: steps,
+		SSH: willSend && cfg.Edge.SSH != nil, // SE3: turning SSH off cancels it until the edge half is done
 		Run: func(ctx context.Context, p project.Progress) (res opResult, err error) {
 			sent := false
 			finishedOK := false

@@ -467,7 +467,7 @@ func (c *Client) dial(ctx context.Context, l *login, cb ssh.HostKeyCallback, alg
 			// If the socket deadline came from the caller's context rather
 			// than timing.connect, report DeadlineExceeded even when the
 			// socket timer fires microseconds before ctx.Err() updates.
-			if hasCallerDeadline && !deadline.After(callerDeadline) {
+			if hasCallerDeadline && deadline.Equal(callerDeadline) { // SE3: a later one didn't end it
 				return nil, context.DeadlineExceeded
 			}
 			return nil, fmt.Errorf("%w: %w", errHandshakeTimeout, err)

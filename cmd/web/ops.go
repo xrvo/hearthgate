@@ -30,11 +30,13 @@ import (
 	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/remote"
 )
 
 func init() {
 	addRoute("GET", "/ops", (*server).opsPage)
 	addRoute("POST", "/ops/close", (*server).opsClose)
+	addRoute("POST", "/ops/cancel", (*server).opsCancel)
 	views.Register(opsBarView())
 	views.Register(opsPageView())
 	views.Register(changesPageView())
@@ -54,6 +56,42 @@ const (
 
 // errBusy refuses an operation while another runs.
 var errBusy = errors.New("another operation is running")
+
+// Why an operation's context ended, as its context.Cause.
+var (
+	errOpCancelled = errors.New("the user cancelled the operation")
+	errSSHOff      = errors.New("SSH access was turned off")
+)
+
+// stopKind is why an operation stopped before its end.
+type stopKind int
+
+const (
+	stopFailed    stopKind = iota // a step failed
+	stopTimedOut                  // the VPS didn't finish a command in time
+	stopCancelled                 // the user cancelled it
+	stopSSHOff                    // the user turned SSH access off
+)
+
+// stopOf says why an operation whose context is ctx stopped with err.
+// Apply's edge half can ask too: err is what it returned.
+func stopOf(ctx context.Context, err error) stopKind {
+	if errors.Is(err, context.Canceled) {
+		switch cause := context.Cause(ctx); {
+		case errors.Is(cause, errOpCancelled):
+			return stopCancelled
+		case errors.Is(cause, errSSHOff):
+			return stopSSHOff
+		}
+	}
+	if errors.Is(err, remote.ErrTimeLimit) {
+		return stopTimedOut
+	}
+	return stopFailed
+}
+
+// cancelled reports whether the user stopped it.
+func (k stopKind) cancelled() bool { return k == stopCancelled || k == stopSSHOff }
 
 // Step states, as the strip shows them.
 const (
@@ -85,6 +123,7 @@ type opSpec struct {
 	Title string   // while it runs: "Applying 3 changes"
 	Done  string   // when it succeeds: "Applied 3 changes"
 	Steps []opStep // the steps it expects to take, in order; more may appear
+	SSH   bool     // it uses SSH: turning SSH access off cancels it
 	// Run does the work. It reports through p and returns what to tell the
 	// user. A non-nil error ends the operation as failed, with the error's
 	// text as the result. It must stop when ctx ends.
@@ -132,6 +171,13 @@ type opRun struct {
 	Fails   int    // failed checks
 	Fail1   string // the first failed check, as one sentence
 	Result  opResult
+	Stop    stopKind // why it stopped, when an error ended it
+
+	ssh        bool                    // it uses SSH and isn't done with it (doneWithSSH)
+	cancel     context.CancelCauseFunc // ends its context
+	cancelling bool                    // cancel was called; it is stopping
+	sshOff     chan struct{}           // closed when SSH access is turned off while it runs
+
 	closed  bool      // the user dismissed the finished operation
 	done    string    // spec.Done, for settleTunnelWait
 	toastAt time.Time // when the outcome became ready to toast (Ended, or settleTunnelWait)
@@ -219,13 +265,17 @@ func (o *opsState) beginExclusive(ctx context.Context) (func(), error) {
 // start runs spec in the background and returns its id, or errBusy while
 // another operation runs. The operation takes the OpLock before its first
 // step, waiting (and saying so) while the edge poll holds it, and keeps it
-// until it ends. It stops when the server does.
+// until it ends. It stops when the server does, when the user cancels it,
+// and, if it uses SSH, when SSH access is turned off.
 func (o *opsState) start(spec opSpec) (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now(), Wizard: !o.s.setupDone(), done: spec.Done}
+	run := &opRun{ID: hex.EncodeToString(b[:]), Kind: spec.Kind, Title: spec.Title, Started: o.now(), Wizard: !o.s.setupDone(), done: spec.Done,
+		ssh: spec.SSH, sshOff: make(chan struct{})}
+	ctx, cancel := context.WithCancelCause(o.s.ctx)
+	run.cancel = cancel
 	for _, st := range spec.Steps {
 		st.State, st.failed = stepWait, false
 		run.Steps = append(run.Steps, st)
@@ -233,6 +283,7 @@ func (o *opsState) start(spec opSpec) (string, error) {
 	o.mu.Lock()
 	if o.busy || (o.cur != nil && o.cur.Ended.IsZero()) {
 		o.mu.Unlock()
+		cancel(nil)
 		return "", errBusy
 	}
 	o.cur = run
@@ -249,23 +300,98 @@ func (o *opsState) start(spec opSpec) (string, error) {
 
 	work := func() {
 		defer o.wg.Done()
-		ctx := o.s.ctx
+		defer cancel(nil)
 		p := project.Progress(func(e project.Event) { o.event(run, e) })
 		if !o.lock.TryLock() {
 			p(project.Event{Kind: project.EventLog, Text: "Waiting for the edge poll to finish ..."})
 			if err := o.lock.Lock(ctx); err != nil {
-				o.finish(run, spec, opResult{}, err)
+				o.finish(ctx, run, spec, opResult{}, err)
 				return
 			}
 		}
 		defer o.lock.Unlock()
 		res, err := safeRun(ctx, spec.Run, p)
-		o.finish(run, spec, res, err)
+		o.finish(ctx, run, spec, res, err)
 	}
 	if !o.s.goBG(work) {
 		go work() // Close has begun: s.ctx has ended, so the run ends at once
 	}
 	return run.ID, nil
+}
+
+// stop cancels the operation id while it runs. It does nothing to one that
+// is already stopping, has ended, or isn't the current one.
+func (o *opsState) stop(id string) {
+	o.mu.Lock()
+	run := o.cur
+	ok := run != nil && run.ID == id && run.Ended.IsZero() && !run.cancelling
+	if ok {
+		run.cancelling = true
+		run.cancel(errOpCancelled)
+	}
+	o.mu.Unlock()
+	if ok {
+		o.notify(view.TopicProgress)
+	}
+}
+
+// stopSSH cancels the running operation if it still needs SSH, and ends what
+// runs under untilSSHOff. It doesn't wait for the operation.
+func (o *opsState) stopSSH() {
+	o.mu.Lock()
+	run := o.cur
+	ok := run != nil && run.Ended.IsZero()
+	if ok {
+		select {
+		case <-run.sshOff:
+		default:
+			close(run.sshOff)
+		}
+		if ok = run.ssh && !run.cancelling; ok {
+			run.cancelling = true
+			run.cancel(errSSHOff)
+		}
+	}
+	o.mu.Unlock()
+	if ok {
+		o.notify(view.TopicProgress)
+	}
+}
+
+// doneWithSSH says the running operation needs SSH no more, so turning it
+// off lets the rest finish.
+func (o *opsState) doneWithSSH() {
+	o.mu.Lock()
+	if o.cur != nil {
+		o.cur.ssh = false
+	}
+	o.mu.Unlock()
+}
+
+// untilSSHOff returns ctx, ended with the cause errSSHOff when SSH access is
+// turned off, for SSH work that a cancelled operation still does. Call the
+// function it returns when the work ends.
+func (o *opsState) untilSSHOff(ctx context.Context) (context.Context, func()) {
+	o.mu.Lock()
+	run := o.cur
+	o.mu.Unlock()
+	if run == nil {
+		return ctx, func() {}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	select {
+	case <-run.sshOff:
+		cancel(errSSHOff) // already: nothing may start
+	default:
+	}
+	go func() {
+		select {
+		case <-run.sshOff:
+			cancel(errSSHOff)
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { cancel(nil) }
 }
 
 // safeRun calls run, turning a panic into an error: an operation's bug must
@@ -303,6 +429,7 @@ func (o *opsState) event(run *opRun, e project.Event) {
 	case project.EventFinding:
 		if e.Finding != nil {
 			f := *e.Finding
+			f.Detail = project.EdgeDetail(f.Detail) // it can quote the edge
 			if f.Status == project.StatusFail {
 				run.Fails++
 				if run.Fail1 == "" {
@@ -321,8 +448,8 @@ func (o *opsState) event(run *opRun, e project.Event) {
 	o.notify(view.TopicProgress)
 }
 
-// finish ends run with Run's result.
-func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
+// finish ends run, whose context was ctx, with Run's result.
+func (o *opsState) finish(ctx context.Context, run *opRun, spec opSpec, res opResult, err error) {
 	o.mu.Lock()
 	run.Ended = o.now()
 	run.toastAt = run.Ended
@@ -332,6 +459,10 @@ func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 		run.Title = spec.Title + ": stopped"
 		res.Text, res.More = splitCause(err.Error())
 		res.Failed, res.FailTitle = false, ""
+		if run.Stop = stopOf(ctx, err); run.Stop.cancelled() {
+			run.Title = spec.Title + ": cancelled"
+			res.Text, res.More = cancelledText(run.Stop, spec.SSH), ""
+		}
 	case res.Failed:
 		run.Title = res.FailTitle
 		if run.Title == "" {
@@ -340,6 +471,7 @@ func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 	default:
 		run.Title = spec.Done
 	}
+	res.Text = headline(res.Text)
 	run.Result = res
 	for i := range run.Steps {
 		switch run.Steps[i].State {
@@ -357,6 +489,19 @@ func (o *opsState) finish(run *opRun, spec opSpec, res opResult, err error) {
 	o.mu.Unlock()
 	o.record(monitor.Event{At: o.now(), Kind: monitor.EventOperation, Operation: spec.Kind, OK: ok, Message: title})
 	o.notify(view.TopicProgress)
+}
+
+// cancelledText is what a cancelled operation says; ssh is whether it used
+// SSH.
+func cancelledText(k stopKind, ssh bool) string {
+	text := "You cancelled it"
+	if k == stopSSHOff {
+		text = "You turned SSH access off, so it stopped"
+	}
+	if ssh {
+		text += "; a command it had started on the VPS may still finish there"
+	}
+	return text + "."
 }
 
 // record adds an event to the activity log when monitoring is wired.
@@ -394,11 +539,23 @@ func (r *opRun) failedStep() string {
 
 func (r *opRun) add(l opLine) {
 	l.Text = capLine(l.Text)
-	r.Lines = append(r.Lines, l)
-	if n := len(r.Lines) - opMaxLines; n > 0 {
-		r.Lines = append(r.Lines[:0:0], r.Lines[n:]...)
-		r.Dropped += n
+	var n int
+	r.Lines, n = keepLast(r.Lines, l, opMaxLines)
+	r.Dropped += n
+}
+
+// keepLast appends v to s and drops from the front what is over max, and
+// says how many it dropped. It moves the window instead of copying it:
+// append copies the window only when it runs out of room, so a line costs
+// the same however many came before it.
+func keepLast[T any](s []T, v T, max int) ([]T, int) {
+	s = append(s, v)
+	n := len(s) - max
+	if n <= 0 {
+		return s, 0
 	}
+	clear(s[:n]) // the dropped ones needn't be kept until the next copy
+	return s[n:], n
 }
 
 // capLine keeps one line of printable text within opMaxLineRune runes.
@@ -415,6 +572,10 @@ func capLine(s string) string {
 	}
 	return string([]rune(s)[:opMaxLineRune-1]) + "…"
 }
+
+// headline is one line of text that can quote the edge, for an operation's
+// result: remote.Clean and capLine.
+func headline(s string) string { return capLine(remote.Clean(s)) }
 
 // findingLines prints a Finding as the checks always have: the status word, the
 // message, the detail indented, and the hints.
@@ -433,15 +594,15 @@ func findingLines(f project.Finding) []string {
 	return out
 }
 
-// sentence ends s with a full stop and starts it with a capital.
 // splitCause splits an error's text into its first line, as a sentence,
 // and the rest: an explained failure names the cause on its first line and
-// what to check on the lines after it.
+// what to check on the lines after it. Both are cleaned and capped.
 func splitCause(s string) (cause, more string) {
 	first, rest, _ := strings.Cut(strings.TrimSpace(s), "\n")
-	return sentence(first), strings.TrimSpace(rest)
+	return sentence(headline(first)), project.EdgeDetail(strings.TrimSpace(rest))
 }
 
+// sentence ends s with a full stop and starts it with a capital.
 func sentence(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -449,7 +610,7 @@ func sentence(s string) string {
 	}
 	r, n := utf8.DecodeRuneInString(s)
 	s = strings.ToUpper(string(r)) + s[n:]
-	if !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "?") && !strings.HasSuffix(s, "!") {
+	if !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "?") && !strings.HasSuffix(s, "!") && !strings.HasSuffix(s, "…") {
 		s += "."
 	}
 	return s
@@ -531,21 +692,25 @@ type opsView struct {
 	Show     bool // an operation runs, or ended and is not closed
 	NotFound bool // /ops?id=... requested an operation no longer in memory
 	Running  bool
-	OK       bool
-	Wizard   bool
-	ID       string
-	Kind     string
-	Title    string
-	Started  string // RFC 3339, for data-since
-	Ago      string // "12 s ago"
-	Steps    []stepView
-	Last     string // the latest line, while it runs
-	Result   opResult
-	Fails    int
-	Lines    []opLine // /ops only
-	Dropped  int
-	CSRF     string
-	Back     string // where Dismiss returns to
+	// Cancelling is set while it stops after a cancel, Cancelled once the
+	// user's cancel (or turning SSH off) ended it.
+	Cancelling, Cancelled bool
+
+	OK      bool
+	Wizard  bool
+	ID      string
+	Kind    string
+	Title   string
+	Started string // RFC 3339, for data-since
+	Ago     string // "12 s ago"
+	Steps   []stepView
+	Last    string // the latest line, while it runs
+	Result  opResult
+	Fails   int
+	Lines   []opLine // /ops only
+	Dropped int
+	CSRF    string
+	Back    string // where Dismiss returns to
 }
 
 type stepView struct{ Title, State, Word string }
@@ -581,7 +746,7 @@ func (o *opsState) viewByID(id, csrf, back string, lines bool) opsView {
 		return opsView{CSRF: csrf, Back: back}
 	}
 	v := opsView{
-		Show: true, Running: run.Ended.IsZero(), OK: run.OK, Wizard: run.Wizard, ID: run.ID, Kind: run.Kind, Title: run.Title,
+		Show: true, Running: run.Ended.IsZero(), Cancelling: run.cancelling && run.Ended.IsZero(), Cancelled: !run.OK && run.Stop.cancelled(), OK: run.OK, Wizard: run.Wizard, ID: run.ID, Kind: run.Kind, Title: run.Title,
 		Started: run.Started.UTC().Format(time.RFC3339), Ago: ago(o.now().Sub(run.Started)),
 		Result: run.Result, Fails: run.Fails, CSRF: csrf, Back: back,
 	}
@@ -696,6 +861,14 @@ func stepProgress(steps []opStep) string {
 }
 
 func opStoppedLabel(r *opRun) string {
+	label := stoppedLabel(r)
+	if s, ok := strings.CutSuffix(label, " stopped"); ok && r.Stop.cancelled() {
+		return s + " cancelled"
+	}
+	return label
+}
+
+func stoppedLabel(r *opRun) string {
 	if r.Kind == "apply" {
 		if r.Result.Failed {
 			return "Apply checks failed"
@@ -907,6 +1080,9 @@ func (o *opsState) panel(csrf, back string, moved, standalone bool, tab string) 
 		v.Mode, v.Op = "fail", &op
 		if op.Kind == "apply" && !op.Result.Failed {
 			v.Title = "Apply stopped"
+			if op.Cancelled {
+				v.Title = "Apply cancelled"
+			}
 		} else {
 			v.Title = op.Title
 		}
@@ -1097,6 +1273,17 @@ func (s *server) opsPage(w http.ResponseWriter, r *http.Request) {
 // Referer path (validated through backTo).
 func (s *server) opsClose(w http.ResponseWriter, r *http.Request) {
 	s.ops.close(r.PostFormValue("id"))
+	s.opsBack(w, r)
+}
+
+// opsCancel cancels the running operation the form names and goes back as
+// opsClose does. The operation ends by itself soon after.
+func (s *server) opsCancel(w http.ResponseWriter, r *http.Request) {
+	s.ops.stop(r.PostFormValue("id"))
+	s.opsBack(w, r)
+}
+
+func (s *server) opsBack(w http.ResponseWriter, r *http.Request) {
 	back := r.PostFormValue("back")
 	if back == "" {
 		back = refererPath(r)
