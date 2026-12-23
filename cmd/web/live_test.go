@@ -40,10 +40,14 @@ func liveTestView(n *atomic.Int64) view.View[*server] {
 	}}
 }
 
-// liveServer serves h.s over TLS with the given WriteTimeout.
+// liveServer serves h.s over TLS with the given WriteTimeout. Its clients have
+// the address the harness signs in from.
 func liveServer(t *testing.T, h *harness, h2 bool, writeTimeout time.Duration) *httptest.Server {
 	t.Helper()
-	ts := httptest.NewUnstartedServer(h.s)
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.RemoteAddr = testClient + ":1234"
+		h.s.ServeHTTP(w, r)
+	}))
 	ts.EnableHTTP2 = h2
 	ts.Config.WriteTimeout = writeTimeout
 	ts.Config.ReadHeaderTimeout = 2 * time.Second
@@ -260,7 +264,8 @@ func TestLiveCapsStreamsPerSession(t *testing.T) {
 	}
 }
 
-// Streams end on sign-out, on a password change (every other session's),
+// Streams end on sign-out, on a password change (every session's; the
+// browser that made it reconnects with its new one),
 // on a reset from another process (at the sweep) and at shutdown.
 func TestLiveEndsWithTheSession(t *testing.T) {
 	h, _ := newLiveHarness(t)
@@ -285,7 +290,12 @@ func TestLiveEndsWithTheSession(t *testing.T) {
 		t.Fatalf("change password: %d", w.Code)
 	}
 	sb.wantEnd(t, time.Second, "a password change")
-	sa.wantOpen(t, "its own password change")
+	sa.wantEnd(t, time.Second, "its own password change")
+	if st := openStream(t, ts, "/live?view=l1-test", a); st.resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("reconnecting with the old token: %d", st.resp.StatusCode)
+	}
+	sa = openStream(t, ts, "/live?view=l1-test", sessionCookie(w).Value)
+	sa.initial(t, 5)
 	if st := openStream(t, ts, "/live?view=l1-test", b); st.resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("reconnecting after the change: %d", st.resp.StatusCode)
 	}

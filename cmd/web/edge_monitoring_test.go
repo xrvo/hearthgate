@@ -318,7 +318,7 @@ func TestEdgeMonitoringRegionsAreInTheView(t *testing.T) {
 
 func (e *edgeHarness) newSession() view.SessionID {
 	e.t.Helper()
-	_, sess, err := e.s.sessions.create()
+	_, sess, err := e.s.sessions.create(testClient)
 	if err != nil {
 		e.t.Fatal(err)
 	}

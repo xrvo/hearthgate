@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,8 +83,7 @@ func TestPasswordRules(t *testing.T) {
 	}
 }
 
-// Plan A § Verification: the claim code is single-use, and failed attempts
-// trigger backoff.
+// Plan A § Verification: the claim code is single-use.
 func TestClaim(t *testing.T) {
 	h := newHarness(t)
 	markSetUp(t, h.s)
@@ -136,28 +138,64 @@ func TestClaim(t *testing.T) {
 	}
 }
 
-func TestClaimBackoff(t *testing.T) {
+// The right setup code claims the UI however many wrong passwords and codes
+// came before it, from its own address or others.
+func TestClaimHasNoBackoff(t *testing.T) {
 	h := newHarness(t)
 	markSetUp(t, h.s)
+	h.claim()
+	tripGlobal(h)
+	for i := 0; i < freeFailures+8; i++ {
+		h.s.limit.fail(bucket{key: testClient}, h.s.now())
+	}
+	text, err := (&SetupCode{state: h.s.state, log: io.Discard}).reset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.code = text
 	wrong := url.Values{"code": {"AAAA-AAAA-AAAA-AAAA"}, "password": {testPassword}, "confirm": {testPassword}}
-	for i := 0; i < freeFailures+1; i++ {
+	for i := 0; i < globalFreeFailures+5; i++ {
 		wantStatus(t, h.request("POST", "/claim", "", wrong), http.StatusForbidden)
 	}
-	right := url.Values{"code": {h.code}, "password": {testPassword}, "confirm": {testPassword}}
-	w := h.request("POST", "/claim", "", right)
-	wantStatus(t, w, http.StatusTooManyRequests)
-	if w.Header().Get("Retry-After") != "1" || !h.s.code.Open() {
-		t.Fatalf("Retry-After %q; the code was checked during the wait: %v", w.Header().Get("Retry-After"), !h.s.code.Open())
+	if !h.s.code.Open() {
+		t.Fatal("wrong codes closed the claim")
 	}
-	h.advance(time.Second)
-	wantStatus(t, h.request("POST", "/claim", "", wrong), http.StatusForbidden)
-	w = h.request("POST", "/claim", "", right)
-	wantStatus(t, w, http.StatusTooManyRequests)
-	if w.Header().Get("Retry-After") != "2" {
-		t.Errorf("the wait didn't double: Retry-After %q", w.Header().Get("Retry-After"))
-	}
-	h.advance(2 * time.Second)
 	h.claim()
+}
+
+// Two claims with the right code at once: one gets the UI, the other is sent
+// to sign in, and the winner's password is the one saved.
+func TestClaimOneWinner(t *testing.T) {
+	h := newHarness(t)
+	markSetUp(t, h.s)
+	pws := []string{"the first password", "the second password", "the third password"}
+	won := make([]bool, len(pws))
+	var wg sync.WaitGroup
+	for i, pw := range pws {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := h.request("POST", "/claim", "", url.Values{"code": {h.code}, "password": {pw}, "confirm": {pw}})
+			won[i] = sessionCookie(w) != nil
+			if to := w.Header().Get("Location"); w.Code != http.StatusSeeOther || won[i] != (to == "/") || !won[i] && to != "/login" {
+				t.Errorf("claim %d: %d to %q, signed in: %v", i, w.Code, to, won[i])
+			}
+		}()
+	}
+	wg.Wait()
+	winners := 0
+	stored, _ := h.s.readPassword()
+	for i, pw := range pws {
+		if won[i] {
+			winners++
+		}
+		if checkPassword(stored, pw) != won[i] {
+			t.Errorf("claim %d: signed in %v, but its password saved is %v", i, won[i], !won[i])
+		}
+	}
+	if winners != 1 {
+		t.Errorf("%d claims won, want 1", winners)
+	}
 }
 
 func TestBackoffSchedule(t *testing.T) {
@@ -321,8 +359,25 @@ func TestChangePassword(t *testing.T) {
 
 	w := h.request("POST", "/password", a, url.Values{csrfField: {csrf}, "current": {testPassword}, "password": {next}, "confirm": {next}})
 	wantRedirect(t, w, "/password?changed=1")
-	if e := h.ended(); len(e) != 1 || e[0] != (ended{idOf(b), view.EndPasswordChanged}) {
-		t.Errorf("ended %v, want only the other session", e)
+	want := []ended{{idOf(a), view.EndPasswordChanged}, {idOf(b), view.EndPasswordChanged}}
+	if e := h.ended(); len(e) != 2 || !slices.Contains(e, want[0]) || !slices.Contains(e, want[1]) {
+		t.Errorf("ended %v, want both old sessions", e)
+	}
+	// The browser that changed it goes on signed in, under new tokens.
+	c := sessionCookie(w)
+	if c == nil || !tokenFormat.MatchString(c.Value) || c.Value == a || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("session cookie %+v", c)
+	}
+	wantRedirect(t, h.get("/", a), "/login")
+	a = c.Value
+	if h.csrf(a) == csrf {
+		t.Error("the CSRF token didn't change")
+	}
+	stored, _ := h.s.readPassword()
+	if d := cookieNamed(w, deviceCookieName); d == nil {
+		t.Error("no new device cookie")
+	} else if _, ok := deviceID(stored, d.Value, h.s.now()); !ok {
+		t.Error("the new device cookie isn't known under the new password")
 	}
 	if body := h.get("/password?changed=1", a).Body.String(); !strings.Contains(body, "Other sessions were signed out") {
 		t.Errorf("no confirmation:\n%s", body)
@@ -331,6 +386,83 @@ func TestChangePassword(t *testing.T) {
 	wantRedirect(t, h.get("/", b), "/login")
 	wantStatus(t, h.request("POST", "/login", "", url.Values{"password": {testPassword}}), http.StatusForbidden)
 	h.signIn(next)
+}
+
+// A password change doesn't restart the 12 hours of the session that made it.
+func TestChangePasswordKeepsSessionAge(t *testing.T) {
+	h := newHarness(t)
+	markSetUp(t, h.s)
+	tok := h.claim()
+	for i := 0; i < 11*2; i++ {
+		h.advance(30 * time.Minute)
+		wantStatus(t, h.get("/", tok), http.StatusOK)
+	}
+	const next = "a brand new password"
+	w := h.request("POST", "/password", tok, url.Values{csrfField: {h.csrf(tok)}, "current": {testPassword}, "password": {next}, "confirm": {next}})
+	wantRedirect(t, w, "/password?changed=1")
+	tok = sessionCookie(w).Value
+	h.advance(59 * time.Minute)
+	wantStatus(t, h.get("/", tok), http.StatusOK)
+	h.advance(time.Minute)
+	wantRedirect(t, h.get("/", tok), "/login")
+}
+
+// A session answers only to the address that signed in. From another one its
+// cookie is no session: nothing is done, and the real session is unchanged.
+func TestSessionBoundToClient(t *testing.T) {
+	h := newHarness(t, route{"GET", "/", signedIn, nil}, route{"POST", "/thing", signedIn, nil})
+	h.s.views.Register(testView())
+	saved := serveLive
+	t.Cleanup(func() { serveLive = saved })
+	serveLive = func(*server, http.ResponseWriter, *http.Request, liveRequest) {}
+
+	const home, away = "[2001:db8:1:2::10]:5000", "[2001:db8:1:3::10]:5000"
+	h.claim()
+	tok := sessionCookie(h.postFrom(home, testPassword, nil))
+	if tok == nil {
+		t.Fatal("no session")
+	}
+	id := idOf(tok.Value)
+	sess, _, _ := h.s.sessions.get(tok.Value, "2001:db8:1:2::/64", false)
+	form := url.Values{csrfField: {sess.csrf}}
+
+	// Another address in the same /64 is the same client.
+	wantStatus(t, h.from("[2001:db8:1:2:ffff::9]:1", "GET", "/", nil, tok), http.StatusOK)
+	n := h.servedCount()
+	h.advance(30 * time.Minute)
+	for _, addr := range []string{away, "192.0.2.50:5000"} {
+		for _, r := range []struct{ method, path string }{{"GET", "/"}, {"POST", "/thing"}, {"POST", "/logout"}, {"POST", "/password"}, {"GET", "/nowhere"}} {
+			f := form
+			if r.method == "GET" {
+				f = nil
+			}
+			w := h.from(addr, r.method, r.path, f, tok)
+			wantRedirect(t, w, "/login")
+			if cookieNamed(w, cookieName) != nil {
+				t.Errorf("%s %s touched the session cookie", r.method, r.path)
+			}
+		}
+		wantStatus(t, h.from(addr, "GET", "/live?view=w2-test", nil, tok), http.StatusUnauthorized)
+		wantStatus(t, h.from(addr, "GET", "/login", nil, tok), http.StatusOK) // the form, not the way home
+		// Signing in there starts another session and leaves this one.
+		w := h.from(addr, "POST", "/login", url.Values{"password": {testPassword}}, tok)
+		wantRedirect(t, w, "/")
+		wantStatus(t, h.from(addr, "GET", "/", nil, sessionCookie(w)), http.StatusOK)
+	}
+	if got := h.servedCount() - n; got != 2 { // the two sessions signed in there
+		t.Errorf("%d pages served, want 2", got)
+	}
+	if e := h.ended(); len(e) != 0 || !h.s.sessionAlive(id) {
+		t.Fatalf("a request from another address ended sessions: %v", e)
+	}
+	wantStatus(t, h.from(home, "GET", "/live?view=w2-test", nil, tok), http.StatusOK)
+	// None of that was activity: the idle hour runs from the last request
+	// from home.
+	h.advance(30 * time.Minute)
+	wantRedirect(t, h.from(home, "GET", "/", nil, tok), "/login")
+	if e := h.ended(); len(e) != 1 || e[0] != (ended{id, view.EndExpired}) {
+		t.Errorf("ended %v", e)
+	}
 }
 
 // `web reset-password` runs in another process: it removes the password and
@@ -461,6 +593,154 @@ func TestBackoffPerClient(t *testing.T) {
 	}
 }
 
+// from sends method path from the remote address addr with cookies and, when
+// form is not nil, the form.
+func (h *harness) from(addr, method, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	h.t.Helper()
+	r := httptest.NewRequest(method, "https://"+testHost+path, strings.NewReader(form.Encode()))
+	if form != nil {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	r.Header.Set("Origin", "https://"+testHost)
+	for _, c := range cookies {
+		r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	r.RemoteAddr = addr
+	w := httptest.NewRecorder()
+	h.s.ServeHTTP(w, r)
+	return w
+}
+
+// cookieNamed returns the cookie w sets under name, cleared or not.
+func cookieNamed(w *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+// tripGlobal has other addresses guess wrong until the global wait is at its
+// longest.
+func tripGlobal(h *harness) {
+	h.t.Helper()
+	for i := 0; i < globalFreeFailures+8; i++ {
+		h.advance(h.s.limit.global.wait(h.s.now()))
+		wantStatus(h.t, h.postFrom(fmt.Sprintf("10.9.%d.1:1", i), "wrong password!", nil), http.StatusForbidden)
+	}
+}
+
+// A browser that has signed in keeps a backoff of its own: other clients'
+// wrong passwords don't hold it, and its own don't hold them.
+func TestKnownDeviceBackoff(t *testing.T) {
+	h := newHarness(t)
+	markSetUp(t, h.s)
+	h.claim()
+	right, wrong := url.Values{"password": {testPassword}}, url.Values{"password": {"wrong password!"}}
+	const home, away = "192.0.2.20:1", "192.0.2.30:1"
+	w := h.from(home, "POST", "/login", right)
+	dev := cookieNamed(w, deviceCookieName)
+	if dev == nil || dev.Name != "__Host-hg-device" || !dev.Secure || !dev.HttpOnly || dev.SameSite != http.SameSiteStrictMode ||
+		dev.Path != "/" || dev.Domain != "" || dev.MaxAge != 90*24*3600 {
+		t.Fatalf("device cookie %+v", dev)
+	}
+	other := cookieNamed(h.from(home, "POST", "/login", right), deviceCookieName)
+	// It is no sign-in.
+	wantRedirect(t, h.from(home, "GET", "/", nil, dev), "/login")
+
+	tripGlobal(h)
+	wantStatus(t, h.from(home, "POST", "/login", right), http.StatusTooManyRequests)
+	wantRedirect(t, h.from(home, "POST", "/login", right, dev), "/")
+	wantRedirect(t, h.from(away, "POST", "/login", right, dev), "/") // wherever it is
+
+	// Its own wrong guesses hold it, at any address, and nobody else.
+	global := h.s.limit.global
+	for i := 0; i < freeFailures+1; i++ {
+		wantStatus(t, h.from(home, "POST", "/login", wrong, dev), http.StatusForbidden)
+	}
+	w = h.from(away, "POST", "/login", right, dev)
+	wantStatus(t, w, http.StatusTooManyRequests)
+	if got := w.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After %q", got)
+	}
+	wantRedirect(t, h.from(home, "POST", "/login", right, other), "/")
+	if h.s.limit.global != global {
+		t.Errorf("a known device moved the global backoff: %+v, was %+v", h.s.limit.global, global)
+	}
+	h.advance(time.Second)
+	wantStatus(t, h.from(home, "POST", "/login", wrong, dev), http.StatusForbidden)
+	if got := h.from(home, "POST", "/login", right, dev).Header().Get("Retry-After"); got != "2" {
+		t.Errorf("the device's wait didn't double: Retry-After %q", got)
+	}
+	h.advance(2 * time.Second)
+
+	// Changing the password uses the same bucket.
+	w = h.from(home, "POST", "/login", right, dev)
+	wantRedirect(t, w, "/")
+	tok := sessionCookie(w)
+	csrf := csrfInput.FindStringSubmatch(h.from(home, "GET", "/password", nil, tok).Body.String())[1]
+	const next = "a brand new password"
+	change := url.Values{csrfField: {csrf}, "current": {testPassword}, "password": {next}, "confirm": {next}}
+	h.s.limit.global.until = h.s.now().Add(maxWait)
+	wantStatus(t, h.from(home, "POST", "/password", change, tok), http.StatusTooManyRequests)
+	w = h.from(home, "POST", "/password", change, tok, dev)
+	wantRedirect(t, w, "/password?changed=1")
+
+	// Under the new password only the browser that changed it is known.
+	right.Set("password", next)
+	wantStatus(t, h.from(home, "POST", "/login", right, dev), http.StatusTooManyRequests)
+	wantRedirect(t, h.from(home, "POST", "/login", right, cookieNamed(w, deviceCookieName)), "/")
+}
+
+func TestDeviceID(t *testing.T) {
+	old := pbkdf2Iterations
+	pbkdf2Iterations = 1000
+	defer func() { pbkdf2Iterations = old }()
+	stored, _ := hashPassword(testPassword)
+	again, _ := hashPassword(testPassword)
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	v := newDevice(stored, now)
+	p := strings.Split(v, ".")
+	id, ok := deviceID(stored, v, now.Add(deviceMax-time.Second))
+	if !ok || id != p[0] {
+		t.Fatalf("a fresh device: %q, %v", id, ok)
+	}
+	if v2 := newDevice(stored, now); strings.HasPrefix(v2, p[0]) {
+		t.Error("two devices share an ID")
+	}
+	later := strconv.FormatInt(now.Add(2*deviceMax).Unix(), 10)
+	otherID := strings.Repeat("A", 22)
+	flip := "A"
+	if p[2][0] == 'A' {
+		flip = "B"
+	}
+	for name, c := range map[string]struct {
+		stored []byte
+		value  string
+		now    time.Time
+	}{
+		"expired":            {stored, v, now.Add(deviceMax)},
+		"another hash":       {again, v, now},
+		"no hash":            {nil, p[0] + "." + p[1] + "." + deviceMAC(nil, p[0], p[1]), now},
+		"not a hash":         {[]byte("x"), p[0] + "." + p[1] + "." + deviceMAC([]byte("x"), p[0], p[1]), now},
+		"another ID":         {stored, otherID + "." + p[1] + "." + p[2], now},
+		"a later expiry":     {stored, p[0] + "." + later + "." + p[2], now},
+		"another MAC":        {stored, p[0] + "." + p[1] + "." + flip + p[2][1:], now},
+		"no MAC":             {stored, p[0] + "." + p[1] + ".", now},
+		"more after it":      {stored, v + "A", now},
+		"a line after it":    {stored, v + "\n", now},
+		"a longer ID":        {stored, "A" + p[0] + "." + p[1] + "." + deviceMAC(stored, "A"+p[0], p[1]), now},
+		"a signed expiry":    {stored, p[0] + ".+" + p[1] + "." + deviceMAC(stored, p[0], "+"+p[1]), now},
+		"empty":              {stored, "", now},
+		"far longer than it": {stored, strings.Repeat(v, 100), now},
+	} {
+		if id, ok := deviceID(c.stored, c.value, c.now); ok || id != "" {
+			t.Errorf("%s: known as %q", name, id)
+		}
+	}
+}
+
 func TestClientKey(t *testing.T) {
 	for addr, want := range map[string]string{
 		"192.0.2.7:1":                   "192.0.2.7",
@@ -509,19 +789,20 @@ func TestLimiterBounded(t *testing.T) {
 	var l limiter
 	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; i < maxClients+500; i++ {
-		l.fail(fmt.Sprintf("c%d", i), now.Add(time.Duration(i)*time.Millisecond))
+		l.fail(bucket{key: fmt.Sprintf("c%d", i)}, now.Add(time.Duration(i)*time.Millisecond))
 		if len(l.clients) > maxClients {
 			t.Fatalf("%d entries", len(l.clients))
 		}
 	}
+	has := func(key string) bool { return l.clients[bucket{key: key}] != nil }
 	// The oldest went first; the newest are kept.
-	if l.clients["c0"] != nil || l.clients["c499"] != nil || l.clients["c500"] == nil || l.clients[fmt.Sprintf("c%d", maxClients+499)] == nil {
+	if has("c0") || has("c499") || !has("c500") || !has(fmt.Sprintf("c%d", maxClients+499)) {
 		t.Error("eviction didn't drop the oldest first")
 	}
 	// Forgotten entries go before live ones.
 	later := now.Add(time.Hour)
-	l.fail("fresh", later)
-	if len(l.clients) != 1 || l.clients["fresh"] == nil {
+	l.fail(bucket{key: "fresh"}, later)
+	if len(l.clients) != 1 || !has("fresh") {
 		t.Errorf("stale entries kept: %d", len(l.clients))
 	}
 }
@@ -546,7 +827,7 @@ func TestResetPasswordPreventsSplitBrainAndResurrection(t *testing.T) {
 
 	// replacePassword for the old session must refuse without invoking write.
 	wrote := false
-	gone, err := h.s.sessions.replacePassword(sessID, func() error {
+	_, gone, err := h.s.sessions.replacePassword(sessID, func() error {
 		wrote = true
 		return nil
 	})
@@ -641,7 +922,7 @@ func TestReplacePasswordPreservesEndExpiredReason(t *testing.T) {
 
 	h.advance(sessionIdle + time.Second)
 	wrote := false
-	gone, err := h.s.sessions.replacePassword(sessID, func() error {
+	_, gone, err := h.s.sessions.replacePassword(sessID, func() error {
 		wrote = true
 		return nil
 	})

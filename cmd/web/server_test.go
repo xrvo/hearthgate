@@ -172,6 +172,9 @@ func sessionCookie(w *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
+// testClient is the clientKey of httptest's requests.
+const testClient = "192.0.2.1"
+
 const testPassword = "correct horse battery"
 
 // claim claims the UI with the harness's code and returns the new session's
@@ -502,7 +505,7 @@ func TestNavigation(t *testing.T) {
 	body := h.get("/password", token).Body.String()
 	nav(body, "/ Dashboard", "/hostnames Hostnames", "/agents Agents", "/edge Edge", "/activity Activity",
 		`/settings Settings aria-current="page"`)
-	sess, _, _ := h.s.sessions.get(token, false)
+	sess, _, _ := h.s.sessions.get(token, testClient, false)
 	if !strings.Contains(body, `<form class="signout" method="post" action="/logout"><input type="hidden" name="csrf" value="`+sess.csrf+`">`) {
 		t.Errorf("no sign-out form with the session's token:\n%s", body)
 	}
@@ -529,7 +532,7 @@ func TestLiveMainAttributes(t *testing.T) {
 		t.Error("liveOn found an unregistered view")
 	}
 	r := httptest.NewRequest("GET", "/", nil)
-	sess, _, _ := h.s.sessions.get(token, false)
+	sess, _, _ := h.s.sessions.get(token, testClient, false)
 	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, sess))
 	w := httptest.NewRecorder()
 	h.s.render(w, r, http.StatusOK, "message", page{Title: "T", Nav: "dashboard",
@@ -565,7 +568,7 @@ func TestLive(t *testing.T) {
 
 	writeTestFile(t, filepath.Join(h.s.dir, project.ConfigName), "") // SC10: a test view streams once setup is done
 	wantStatus(t, h.get("/live?view=w2-test&host=a.example.com&host=b&evil=1&range=24h&csrf=x", token), http.StatusOK)
-	sess, _, _ := h.s.sessions.get(token, false)
+	sess, _, _ := h.s.sessions.get(token, testClient, false)
 	if len(got) != 1 {
 		t.Fatalf("stream calls: %d", len(got))
 	}

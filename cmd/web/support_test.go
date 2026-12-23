@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -426,7 +427,14 @@ func TestSupportRedactionHardening(t *testing.T) {
 			}
 		}
 	}()
-	needles := c.s.supportNeedles(roots, httptest.NewRequest("GET", "/settings/support/bundle", nil))
+	stored, _ := c.s.readPassword()
+	device := newDevice(stored, c.s.now())
+	r := httptest.NewRequest("GET", "/settings/support/bundle", nil)
+	r.AddCookie(&http.Cookie{Name: deviceCookieName, Value: device})
+	needles := c.s.supportNeedles(roots, r)
+	if got := string(scrubSupport([]byte("leaked "+device), needles)); strings.Contains(got, device) {
+		t.Errorf("the device cookie was not redacted: %q", got)
+	}
 	scrubbed := string(scrubSupport([]byte("leaked "+corruptKey), needles))
 	if strings.Contains(scrubbed, corruptKey) {
 		t.Errorf("corrupt state.json fallback missed key: %q", scrubbed)

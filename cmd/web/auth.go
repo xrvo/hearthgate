@@ -1,14 +1,20 @@
 // Authentication: one account whose password is a PBKDF2 hash in Hearthgate's
-// data volume, in-memory sessions, a per-client and global backoff on wrong
-// passwords and setup codes, and CSRF tokens.
+// data volume, in-memory sessions, a backoff on wrong passwords (per known
+// device, and per client and global for the rest), and CSRF tokens.
 //
 // Sessions: a 256-bit random token in the cookie __Host-hg (Secure,
 // HttpOnly, SameSite=Strict, Path=/); 1 h idle and 12 h absolute timeouts.
 // The server keeps only the token's SHA-256, which is also the session's
-// view.SessionID, so nothing it hands the live layer is a credential. Each
+// view.SessionID, so nothing it hands the live layer is a credential. A
+// session answers only to the client (clientKey) that signed in; from any
+// other address its token is no session, and the session goes on. Each
 // session remembers a stamp of the password file it was made under; when the
 // file changes or goes (a password change here, `docker compose exec hearthgate hearthgate reset-password`
 // from another process), every session with an older stamp has ended.
+//
+// Signing in also gives the browser a device cookie, __Host-hg-device, for
+// 90 days. It is not a sign-in: it only gives the browser a backoff of its
+// own (§ Known devices).
 //
 // Every session that ends is reported on s.ends after it is gone: sign-out
 // (EndLogout), a password change or reset (EndPasswordChanged) and the
@@ -18,6 +24,7 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,6 +50,10 @@ import (
 
 const (
 	cookieName = "__Host-hg"
+	// deviceCookieName marks a browser that has signed in under the current
+	// password.
+	deviceCookieName = "__Host-hg-device"
+	deviceMax        = 90 * 24 * time.Hour
 	// csrfField is the hidden form field that carries the session's CSRF
 	// token on every POST.
 	csrfField = "csrf"
@@ -157,7 +168,7 @@ func (s *server) claimOpen() bool { return s.code != nil && s.code.Open() }
 // ---------------------------------------------------------------------------
 // Backoff
 
-// backoff is one limit on wrong passwords and setup codes: a few free tries,
+// backoff is one limit on wrong passwords: a few free tries,
 // then a wait that doubles with each wrong one up to a minute, during which
 // nothing is checked. Failures are forgotten after a quiet quarter of an hour
 // or a success.
@@ -172,12 +183,14 @@ const (
 	maxWait      = time.Minute
 	forgetAfter  = 15 * time.Minute
 
-	// Each client (remote address) has its own backoff so one anonymous client
-	// can't lock out the owner, while a global backoff with globalFreeFailures
-	// free tries bounds guesses across all clients together. Once tripped, all
-	// sources together get at most one check a minute.
+	// Each client (remote address) has its own backoff, and a global backoff
+	// with globalFreeFailures free tries bounds guesses across all of them
+	// together: once tripped, they get at most one check a minute between
+	// them. A known device (below) is held only by its own wrong guesses, so
+	// a browser the owner has signed in with is never kept waiting by others.
 	globalFreeFailures = 30
-	// maxClients bounds the per-client table; the oldest entry goes first.
+	// maxClients bounds the table of clients and devices; the oldest entry
+	// goes first.
 	maxClients = 4096
 )
 
@@ -209,11 +222,18 @@ func (b *backoff) failAfter(now time.Time, free int) {
 
 func (b *backoff) succeed() { *b = backoff{} }
 
-// limiter is the backoff of every check: one per client and a global one.
-// Callers hold s.authMu. The zero value is ready.
+// bucket names whose backoff a check counts against: a client's (clientKey)
+// or a known device's (its cookie's ID).
+type bucket struct {
+	key    string
+	device bool
+}
+
+// limiter is the backoff of every check: one per client or known device, and
+// a global one for the clients. Callers hold s.authMu. The zero value is ready.
 type limiter struct {
 	global  backoff
-	clients map[string]*backoff
+	clients map[bucket]*backoff
 }
 
 // clientKey names the client of r by the connection's remote address, never
@@ -237,28 +257,33 @@ func clientKey(r *http.Request) string {
 	return ip.String()
 }
 
-// wait returns how long checks from key are refused: the longer of its own
-// wait and the global one.
-func (l *limiter) wait(key string, now time.Time) time.Duration {
-	d := l.global.wait(now)
-	if c := l.clients[key]; c != nil {
+// wait returns how long checks for b are refused: its own wait, or for a
+// client the global one if that is longer.
+func (l *limiter) wait(b bucket, now time.Time) time.Duration {
+	var d time.Duration
+	if !b.device {
+		d = l.global.wait(now)
+	}
+	if c := l.clients[b]; c != nil {
 		d = max(d, c.wait(now))
 	}
 	return d
 }
 
-func (l *limiter) fail(key string, now time.Time) {
-	l.global.failAfter(now, globalFreeFailures)
-	c := l.clients[key]
+func (l *limiter) fail(b bucket, now time.Time) {
+	if !b.device {
+		l.global.failAfter(now, globalFreeFailures)
+	}
+	c := l.clients[b]
 	if c == nil {
 		if l.clients == nil {
-			l.clients = map[string]*backoff{}
+			l.clients = map[bucket]*backoff{}
 		}
 		if len(l.clients) >= maxClients {
 			l.evict(now)
 		}
 		c = &backoff{}
-		l.clients[key] = c
+		l.clients[b] = c
 	}
 	c.fail(now)
 }
@@ -266,11 +291,11 @@ func (l *limiter) fail(key string, now time.Time) {
 // evict makes room: it drops the entries forgotten by now, or if there are
 // none the one whose last failure is oldest.
 func (l *limiter) evict(now time.Time) {
-	oldest, oldestKey := now, ""
+	oldest, oldestKey := now, bucket{}
 	for k, c := range l.clients {
 		if now.Sub(c.last) > forgetAfter {
 			delete(l.clients, k)
-		} else if oldestKey == "" || c.last.Before(oldest) {
+		} else if oldestKey == (bucket{}) || c.last.Before(oldest) {
 			oldest, oldestKey = c.last, k
 		}
 	}
@@ -279,9 +304,9 @@ func (l *limiter) evict(now time.Time) {
 	}
 }
 
-// succeed forgets key's failures. The global count stays: it is the sum of
-// everyone's, and only a quiet spell clears it.
-func (l *limiter) succeed(key string) { delete(l.clients, key) }
+// succeed forgets b's failures. The global count stays: it is the sum of
+// every client's, and only a quiet spell clears it.
+func (l *limiter) succeed(b bucket) { delete(l.clients, b) }
 
 // tooMany answers a check refused by the backoff. Callers hold s.authMu.
 func (s *server) tooMany(w http.ResponseWriter, r *http.Request, d time.Duration, form string, f authForm) {
@@ -292,10 +317,68 @@ func (s *server) tooMany(w http.ResponseWriter, r *http.Request, d time.Duration
 }
 
 // ---------------------------------------------------------------------------
+// Known devices
+
+// A device cookie is <id>.<expiry>.<mac>: a random 16-byte ID, the Unix time
+// it stops counting, and an HMAC-SHA256 of both keyed by the password file's
+// content. Nothing about it is stored, and a new password makes every device
+// unknown. The file holds a random salt and a derived key, so a cookie gives
+// no way to test guesses at the password.
+//
+// The cookie grants nothing: it only picks the bucket a wrong password counts
+// against. Never log it.
+var deviceFormat = regexp.MustCompile(`^([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,11})\.([A-Za-z0-9_-]{43})$`)
+
+// deviceMAC authenticates a device's ID and expiry under the password file's
+// content, stored.
+func deviceMAC(stored []byte, id, expiry string) string {
+	m := hmac.New(sha256.New, stored)
+	io.WriteString(m, "hearthgate device 1\n"+id+"."+expiry)
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// newDevice makes a device cookie's value under stored.
+func newDevice(stored []byte, now time.Time) string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	id, expiry := base64.RawURLEncoding.EncodeToString(b), strconv.FormatInt(now.Add(deviceMax).Unix(), 10)
+	return id + "." + expiry + "." + deviceMAC(stored, id, expiry)
+}
+
+// deviceID returns the ID in a device cookie's value; ok is false for one that
+// has expired or wasn't made under stored.
+func deviceID(stored []byte, value string, now time.Time) (id string, ok bool) {
+	m := deviceFormat.FindStringSubmatch(value)
+	if m == nil || !hashFormat.Match(stored) { // without a real hash there is no key
+		return "", false
+	}
+	if !hmac.Equal([]byte(m[3]), []byte(deviceMAC(stored, m[1], m[2]))) {
+		return "", false
+	}
+	expiry, err := strconv.ParseInt(m[2], 10, 64)
+	if err != nil || now.Unix() >= expiry {
+		return "", false
+	}
+	return m[1], true
+}
+
+// bucketOf returns the bucket for a password check of r against stored: its
+// device's if the browser is known, else its client's.
+func (s *server) bucketOf(r *http.Request, stored []byte) bucket {
+	if c, err := r.Cookie(deviceCookieName); err == nil {
+		if id, ok := deviceID(stored, c.Value, s.now()); ok {
+			return bucket{key: id, device: true}
+		}
+	}
+	return bucket{key: clientKey(r)}
+}
+
+// ---------------------------------------------------------------------------
 // Sessions
 
 type session struct {
 	id      view.SessionID // hex SHA-256 of the cookie's token
+	client  string         // clientKey of the sign-in, the only one it answers to
 	csrf    string
 	created time.Time
 	seen    time.Time // the last request, not counting /live
@@ -333,16 +416,17 @@ func idOf(token string) view.SessionID {
 	return view.SessionID(hex.EncodeToString(sum[:]))
 }
 
-// create starts a session under the current password and returns its token.
-func (st *sessionStore) create() (token string, sess session, err error) {
-	token, sess, _, err = st.createEvicting()
+// create starts a session for client under the current password and returns
+// its token.
+func (st *sessionStore) create(client string) (token string, sess session, err error) {
+	token, sess, _, err = st.createEvicting(client)
 	return token, sess, err
 }
 
-// createEvicting starts a session under the current password, capping the
+// createEvicting starts a session for client under the current password, capping the
 // store at maxSessions by sweeping ended sessions first and then evicting
 // the least-recently-seen session.
-func (st *sessionStore) createEvicting() (token string, sess session, evicted []ended, err error) {
+func (st *sessionStore) createEvicting(client string) (token string, sess session, evicted []ended, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	stamp, ok := st.stamp()
@@ -370,7 +454,7 @@ func (st *sessionStore) createEvicting() (token string, sess session, evicted []
 		}
 	}
 	token = randomToken()
-	p := &session{id: idOf(token), csrf: randomToken(), created: now, seen: now, stamp: stamp}
+	p := &session{id: idOf(token), client: client, csrf: randomToken(), created: now, seen: now, stamp: stamp}
 	st.m[p.id] = p
 	return token, *p, evicted, nil
 }
@@ -386,8 +470,10 @@ func (st *sessionStore) endReason(p *session, now time.Time, stamp [32]byte, sta
 	return 0
 }
 
-// get returns the session for token. touch counts the request as activity.
-func (st *sessionStore) get(token string, touch bool) (session, []ended, bool) {
+// get returns the session for token, asked for by client. For any client but
+// the one that signed in there is none, and the session is left as it was.
+// touch counts the request as activity.
+func (st *sessionStore) get(token, client string, touch bool) (session, []ended, bool) {
 	if !tokenFormat.MatchString(token) {
 		return session{}, nil, false
 	}
@@ -395,7 +481,7 @@ func (st *sessionStore) get(token string, touch bool) (session, []ended, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	p := st.m[id]
-	if p == nil {
+	if p == nil || p.client != client {
 		return session{}, nil, false
 	}
 	now := st.now()
@@ -450,12 +536,15 @@ func (st *sessionStore) sweep() []ended {
 var errSessionEnded = errors.New("session ended before password change")
 
 // replacePassword checks that keep (when non-empty) is still valid under the
-// current password stamp before running write, then moves keep to the new
-// stamp and removes every other session. Nothing can check a session
-// in between, and an out-of-process reset-password cannot be undone.
-func (st *sessionStore) replacePassword(keep view.SessionID, write func() error) ([]ended, error) {
+// current password stamp before running write, then ends every session. keep
+// goes on as a new one, with a new token and CSRF token, the same client and
+// the same age; replacePassword returns its token, or "" without one. Nothing
+// can check a session in between, and an out-of-process reset-password cannot
+// be undone.
+func (st *sessionStore) replacePassword(keep view.SessionID, write func() error) (token string, gone []ended, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	var next session
 	if keep != "" {
 		p := st.m[keep]
 		stamp, ok := st.stamp()
@@ -469,23 +558,23 @@ func (st *sessionStore) replacePassword(keep view.SessionID, write func() error)
 				delete(st.m, keep)
 				out = append(out, ended{keep, why})
 			}
-			return out, errSessionEnded
+			return "", out, errSessionEnded
 		}
+		next = *p
 	}
 	if err := write(); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	stamp, ok := st.stamp()
-	var out []ended
-	for id, p := range st.m {
-		if id == keep && ok {
-			p.stamp = stamp
-			continue
-		}
+	for id := range st.m {
 		delete(st.m, id)
-		out = append(out, ended{id, view.EndPasswordChanged})
+		gone = append(gone, ended{id, view.EndPasswordChanged})
 	}
-	return out, nil
+	if stamp, ok := st.stamp(); ok && keep != "" {
+		token = randomToken()
+		next.id, next.csrf, next.stamp = idOf(token), randomToken(), stamp
+		st.m[next.id] = &next
+	}
+	return token, gone, nil
 }
 
 // endAll reports sessions that have ended, in a fixed order.
@@ -512,14 +601,15 @@ func (s *server) sweepLoop(ctx context.Context) {
 
 type sessionKey struct{}
 
-// authenticate returns the request's session. touch counts the request as
+// authenticate returns the request's session, if it comes from the client
+// that signed in. touch counts the request as
 // activity for the idle timeout.
 func (s *server) authenticate(r *http.Request, touch bool) (session, bool) {
 	c, err := r.Cookie(cookieName)
 	if err != nil {
 		return session{}, false
 	}
-	sess, gone, ok := s.sessions.get(c.Value, touch)
+	sess, gone, ok := s.sessions.get(c.Value, clientKey(r), touch)
 	s.endAll(gone)
 	return sess, ok
 }
@@ -555,17 +645,25 @@ func clearCookie(w http.ResponseWriter) {
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
-// signIn starts a session for w, ending the one r came with, if any.
-func (s *server) signIn(w http.ResponseWriter, r *http.Request) error {
+// setDeviceCookie makes w's browser a known device under stored.
+func (s *server) setDeviceCookie(w http.ResponseWriter, stored []byte) {
+	http.SetCookie(w, &http.Cookie{Name: deviceCookieName, Value: newDevice(stored, s.now()), Path: "/",
+		MaxAge: int(deviceMax / time.Second), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+}
+
+// signIn starts a session for w, ending the one r came with, if any, and
+// makes the browser a known device under stored, the password file's content.
+func (s *server) signIn(w http.ResponseWriter, r *http.Request, stored []byte) error {
 	if old, ok := s.authenticate(r, false); ok && s.sessions.remove(old.id) {
 		s.endAll([]ended{{old.id, view.EndLogout}})
 	}
-	token, _, evicted, err := s.sessions.createEvicting()
+	token, _, evicted, err := s.sessions.createEvicting(clientKey(r))
 	if err != nil {
 		return err
 	}
 	s.endAll(evicted)
 	setCookie(w, token)
+	s.setDeviceCookie(w, stored)
 	return nil
 }
 
@@ -623,23 +721,21 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key := clientKey(r)
+	// No backoff: the code's 80 random bits are out of reach of guessing, and
+	// reset-password must always let the owner back in. The hash is made only
+	// once the code is right, so wrong codes cost the server nothing.
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	if d := s.limit.wait(key, s.now()); d > 0 {
-		s.tooMany(w, r, d, "claim", authForm{})
-		return
-	}
-	// The hash is made only once the code is right, so wrong codes cost
-	// the server nothing.
 	var gone []ended
+	var stored []byte
 	var splitReset bool
 	err := s.code.Use(r.PostFormValue("code"), func() error {
 		hash, err := hashPassword(pw)
 		if err != nil {
 			return err
 		}
-		gone, err = s.sessions.replacePassword("", func() error {
+		stored = hash
+		_, gone, err = s.sessions.replacePassword("", func() error {
 			if err := s.savePassword(hash); err != nil {
 				return err
 			}
@@ -666,7 +762,6 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	case errors.Is(err, ErrSetupCodeWrong):
-		s.limit.fail(key, s.now())
 		s.renderForm(w, r, http.StatusForbidden, "claim", authForm{Error: "That setup code is not right. Copy it again from the server's log."})
 		return
 	default:
@@ -675,8 +770,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 			"Something went wrong saving it. If the server's log shows a new setup code, use it to try again.")
 		return
 	}
-	s.limit.succeed(key)
-	if err := s.signIn(w, r); err != nil {
+	if err := s.signIn(w, r, stored); err != nil {
 		s.internal(w, r, err)
 		return
 	}
@@ -697,7 +791,6 @@ func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	pw := r.PostFormValue("password")
-	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	if s.claimOpen() {
@@ -709,17 +802,18 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "No password is set. Run docker compose exec hearthgate hearthgate reset-password on the server for a setup code."})
 		return
 	}
-	if d := s.limit.wait(key, s.now()); d > 0 {
+	from := s.bucketOf(r, stored)
+	if d := s.limit.wait(from, s.now()); d > 0 {
 		s.tooMany(w, r, d, "signin", authForm{})
 		return
 	}
 	if !checkPassword(stored, pw) {
-		s.limit.fail(key, s.now())
+		s.limit.fail(from, s.now())
 		s.renderForm(w, r, http.StatusForbidden, "signin", authForm{Error: "That password is not right."})
 		return
 	}
-	s.limit.succeed(key)
-	if err := s.signIn(w, r); err != nil {
+	s.limit.succeed(from)
+	if err := s.signIn(w, r, stored); err != nil {
 		s.internal(w, r, err)
 		return
 	}
@@ -746,30 +840,30 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.renderForm(w, r, http.StatusBadRequest, "password", authForm{Error: msg})
 		return
 	}
-	key := clientKey(r)
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	if s.claimOpen() {
 		s.needSignIn(w, r)
 		return
 	}
-	if d := s.limit.wait(key, s.now()); d > 0 {
+	stored, _ := s.readPassword()
+	from := s.bucketOf(r, stored)
+	if d := s.limit.wait(from, s.now()); d > 0 {
 		s.tooMany(w, r, d, "password", authForm{})
 		return
 	}
-	stored, _ := s.readPassword()
 	if !checkPassword(stored, r.PostFormValue("current")) {
-		s.limit.fail(key, s.now())
+		s.limit.fail(from, s.now())
 		s.renderForm(w, r, http.StatusForbidden, "password", authForm{Error: "Your current password is not right."})
 		return
 	}
-	s.limit.succeed(key)
+	s.limit.succeed(from)
 	hash, err := hashPassword(pw)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	gone, err := s.sessions.replacePassword(sess.id, func() error {
+	token, gone, err := s.sessions.replacePassword(sess.id, func() error {
 		if err := s.savePassword(hash); err != nil {
 			return err
 		}
@@ -782,7 +876,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	s.endAll(gone)
-	if errors.Is(err, errSessionEnded) {
+	if errors.Is(err, errSessionEnded) || (err == nil && token == "") { // reset-password ran meanwhile
 		s.needSignIn(w, r)
 		return
 	}
@@ -790,6 +884,8 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	setCookie(w, token)
+	s.setDeviceCookie(w, hash)
 	http.Redirect(w, r, "/password?changed=1", http.StatusSeeOther)
 }
 

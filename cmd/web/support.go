@@ -382,8 +382,10 @@ func (s *server) supportNeedles(roots []*os.Root, r *http.Request) []string {
 		}
 	}
 	if r != nil {
-		if c, err := r.Cookie(cookieName); err == nil {
-			raw = append(raw, c.Value)
+		for _, name := range []string{cookieName, deviceCookieName} {
+			if c, err := r.Cookie(name); err == nil {
+				raw = append(raw, c.Value)
+			}
 		}
 		if sess, ok := r.Context().Value(sessionKey{}).(session); ok && sess.csrf != "" {
 			raw = append(raw, sess.csrf)

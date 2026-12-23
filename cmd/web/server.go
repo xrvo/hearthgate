@@ -101,7 +101,7 @@ type server struct {
 	table   map[string]map[string]route // path, then method
 
 	authMu   sync.Mutex // serialises password and code checks, and the backoff
-	limit    limiter    // per-client plus global backoff
+	limit    limiter    // per-device, per-client and global backoff
 	sessions *sessionStore
 
 	pages map[string]*template.Template
@@ -516,7 +516,9 @@ func setSecurityHeaders(h http.Header, hsts bool) {
 // to the claim page while the claim is open, else to sign-in. Nothing
 // reveals whether the path exists.
 func (s *server) needSignIn(w http.ResponseWriter, r *http.Request) {
-	if _, err := r.Cookie(cookieName); err == nil {
+	// The cookie of a session bound to another address stays: that session
+	// goes on, and the browser may return to its address.
+	if c, err := r.Cookie(cookieName); err == nil && !s.sessions.alive(idOf(c.Value)) {
 		clearCookie(w)
 	}
 	if r.URL.Path == "/live" {

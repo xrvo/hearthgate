@@ -37,7 +37,7 @@ const (
 )
 
 var (
-	// ErrSetupCodeWrong: the code doesn't match. auth.go applies its backoff.
+	// ErrSetupCodeWrong: the code doesn't match.
 	ErrSetupCodeWrong = errors.New("that setup code is not right")
 	// ErrClaimClosed: there is no setup code, because the UI has been
 	// claimed.
