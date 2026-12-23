@@ -153,9 +153,52 @@ func TestResolvedEdge(t *testing.T) {
 		`{"address":"203.0.113.5","ip":"203.0.113.7"}`,
 		`{"address":"a b","ip":"203.0.113.7"}`,
 		`{"address":"vps.example.com","ip":"203.0.113.7","x":1}`,
+		`{"address":"vps.example.com","ip":"203.0.113.7"}{"address":"vps.example.com","ip":"203.0.113.8"}`,
+		`{"address":"vps.example.com","ip":"203.0.113.7"} x`,
+		`{"address":"vps.example.com","ip":"203.0.113.7"}}`,
 	} {
 		if _, err := ParseResolvedEdge([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+	if _, err := ParseResolvedEdge([]byte(" " + string(data) + "\r\n\t \n")); err != nil {
+		t.Errorf("white space around the object: %v", err)
+	}
+}
+
+// The settings are one YAML document: another one is refused, and the markers,
+// comments and blank lines that may surround a single one are not.
+func TestSettingsAreOneDocument(t *testing.T) {
+	const doc = "edge:\n  address: vps.example.com\n"
+	for name, text := range map[string]string{
+		"plain":                 doc,
+		"no final newline":      strings.TrimSuffix(doc, "\n"),
+		"CRLF":                  strings.ReplaceAll(doc, "\n", "\r\n"),
+		"leading marker":        "---\n" + doc,
+		"comment, then marker":  "# mine\n\n---\n" + doc,
+		"directive":             "%YAML 1.1\n---\n" + doc,
+		"end marker":            doc + "...\n",
+		"end marker, comment":   doc + "...\n\n# the end\n\n",
+		"both markers":          "---\n" + doc + "...",
+		"comments, blank lines": doc + "\n\n# the end\n  # really\n\n",
+		"--- in a comment":      doc + "# ---\n# edge: x\n",
+	} {
+		if s, err := ParseSettings([]byte(text)); err != nil || s.Edge.Address != "vps.example.com" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, tc := range map[string]struct{ text, want string }{
+		"second document":       {doc + "---\n" + doc, "line 3: a second YAML document"},
+		"after an end marker":   {doc + "...\n---\ntls:\n  ca: internal\n", "line 4: a second YAML document"},
+		"not settings":          {doc + "--- text\n", "a second YAML document"},
+		"bare marker":           {doc + "---\n", "a second YAML document"},
+		"invalid second":        {doc + "---\na: [\n", "not valid YAML"},
+		"stray text after end":  {doc + "...\n}{\n", "not valid YAML"},
+		"agents in the second":  {"---\n" + doc + "---\nagents: {}\n", "line 4: a second YAML document"},
+		"first one invalid too": {"nope: 1\n---\n" + doc, "unknown setting"},
+	} {
+		if _, err := ParseSettings([]byte(tc.text)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, tc.want)
 		}
 	}
 }
@@ -236,10 +279,20 @@ func TestPublishRefusesIPFQDNAndReservedTargets(t *testing.T) {
 		"hearthgate:8484",
 		"hearthgate-caddy-1:443",
 		"hearthgate-edge-nginx-1:443",
+		"localhost4:80",
+		"LocalHost6:80",
+		"ip6-localhost:80",
+		"IP6-loopback:443",
+		"ip6-allnodes:80",
 	} {
 		doc := []byte(base + bad + "\n")
 		if _, err := ParseSettings(doc); err == nil {
 			t.Errorf("ParseSettings accepted publish target %s", bad)
+		}
+	}
+	for _, ok := range []string{"ip6:80", "ip6tables-ui:80", "localhost5:80", "my-ip6-app:80"} {
+		if _, err := ParseSettings([]byte(base + ok + "\n")); err != nil {
+			t.Errorf("ParseSettings refused publish target %s: %v", ok, err)
 		}
 	}
 }

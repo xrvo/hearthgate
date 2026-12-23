@@ -27,6 +27,10 @@ jobs:
         run: go test -tags e2e ./...
       - name: Test (32-bit)
         run: CGO_ENABLED=0 GOARCH=386 go test ./internal/backup/... ./internal/config/... ./internal/render/...
+      # Fails on a known vulnerability in code Hearthgate reaches, the standard
+      # library's included. Pinned here, not in go.mod: see CONTRIBUTING.md.
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   # Both architectures a release publishes, each on a native runner: WireGuard
   # cannot be configured under emulation.

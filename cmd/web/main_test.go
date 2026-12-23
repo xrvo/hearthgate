@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/render"
 )
@@ -381,6 +382,64 @@ func TestFirstStartWritesCaddyOnceAndNeverRewrites(t *testing.T) {
 				t.Errorf("start %d changed %s: %q", i+2, path, data)
 			}
 		}
+	}
+}
+
+// A start removes unfinished temporary files before it builds the UI;
+// reset-password and health, which run beside a server, leave them. A sweep
+// that fails is logged and the start goes on.
+func TestOnlyAStartSweepsTemporaryFiles(t *testing.T) {
+	o, out, errw := testOptions(t)
+	const rnd = ".tmp-0123456789abcdef"
+	left := []string{
+		filepath.Join(o.state, "."+project.StateFile+rnd),
+		filepath.Join(o.state, monitor.SettingsName+rnd),
+		filepath.Join(o.state, metricsDir, "."+monitor.SnapshotName+rnd),
+		filepath.Join(o.vol.Out, "wireguard", ".wg0.conf"+rnd),
+		filepath.Join(o.vol.Out, "caddy", ".caddy.json"+rnd),
+	}
+	if err := os.Mkdir(filepath.Join(o.state, metricsDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range left {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	there := func() (n int) {
+		for _, path := range left {
+			if _, err := os.Lstat(path); err == nil {
+				n++
+			}
+		}
+		return n
+	}
+	run(context.Background(), []string{"health"}, o)
+	if c := run(context.Background(), []string{"reset-password"}, o); c != 0 {
+		t.Fatalf("reset-password: exit %d: %s", c, errw)
+	}
+	if n := there(); n != len(left) {
+		t.Fatalf("health or reset-password removed files: %d of %d left", n, len(left))
+	}
+
+	build, atBuild := o.newUI, -1
+	o.newUI = func(st Startup) (UI, error) { atBuild = there(); return build(st) }
+	if got := startAndStop(t, o, out); !strings.Contains(got, "unfinished temporary files from an earlier run: 5.") {
+		t.Errorf("the start didn't say it removed the files:\n%s", got)
+	}
+	if atBuild != 0 {
+		t.Errorf("%d temporary files left when the UI was built", atBuild)
+	}
+
+	// The lock file can't be opened: logged, and the UI still starts.
+	lock := filepath.Join(o.state, ".lock")
+	if err := errors.Join(os.Remove(lock), os.Mkdir(lock, 0o700), os.WriteFile(left[0], nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	o.newUI = build
+	startAndStop(t, o, out)
+	if there() != 1 || !strings.Contains(errw.String(), "unfinished temporary files") {
+		t.Errorf("without the lock: %d files left, log %q", there(), errw)
 	}
 }
 

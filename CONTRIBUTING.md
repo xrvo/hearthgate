@@ -54,14 +54,15 @@ docker build -t "$(sed -n 's/^ *image: \(ghcr\.io\/xrvo\/hearthgate:.*\)/\1/p' d
 
 ## Upstream versions
 
-Each upstream image is pinned by a version tag at the level where upstream ships only fixes, so patch releases arrive on their own and breaking changes do not. Move a tag by hand when its line ends:
+Each upstream image and tool is pinned by a version tag at the level where upstream ships only fixes, so patch releases arrive on their own and breaking changes do not. Move a tag by hand when its line ends:
 
-| Image | Where | Tag | Bump by hand |
+| Upstream | Where | Tag | Bump by hand |
 | --- | --- | --- | --- |
 | WireGuard | `docker-compose.yml` (`wireguard` service and `HEARTHGATE_WIREGUARD_IMAGE`) | `linuxserver/wireguard:1.0.20260223` | When a new wireguard-tools release ships: linuxserver publishes it under a new `1.0.<date>` tag. Their weekly rebuilds of the current release, with Alpine fixes, arrive under the same tag. |
 | nginx | `docker-compose.yml` (`HEARTHGATE_NGINX_IMAGE`, for the edge) | `nginx:1.30-alpine` | **Once a year.** nginx replaces its stable branch, the even minor, about every April. Move to the new one (`1.32`), never to an odd mainline minor. |
 | Caddy | `docker-compose.yml` (`caddy` service) | `caddy:2.11-alpine` | When a new minor ships, read its [release notes](https://github.com/caddyserver/caddy/releases) for changes that affect the generated `caddy.json` before moving to it. |
-| Go | `Dockerfile` | `golang:1.27-alpine` | When a new Go release ships. Move the `go` line in `go.mod` with it. |
+| Go | `Dockerfile` | `golang:1.27-alpine` | When a new Go release ships. Move the `go` line in `go.mod` with it. The tag brings patch releases; when one fixes a vulnerability CI reports, raise the patch in that `go` line too, so nothing builds with an older one. |
+| govulncheck | `.github/workflows/ci.yml` (`unit` job) | `golang.org/x/vuln/cmd/govulncheck@v1.11.0` | When a new version ships. CI runs it with `go run`, so it is not in `go.mod`; its vulnerability data is always current. |
 
 The edge runs the WireGuard and nginx images named in the `hearthgate` service's environment; a test ties the WireGuard one to the home service's. After moving any of them, run the end-to-end test; CI runs it on both `amd64` and `arm64`.
 

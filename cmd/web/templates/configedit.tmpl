@@ -21,6 +21,12 @@
 <form method="post" action="/config/adopt">{{template "csrf" .}}{{template "configedit-hash" .File}}<button class="btn" type="submit">Adopt this file</button></form>
 {{- end}}
 </section>
+{{- else if .AdoptErr}}
+<section class="card cardp" id="unusable">
+<h2 class="h2">This file can't be used</h2>
+<p>Until it is fixed, nothing can be saved or applied. What is already running keeps running. Fix these in the file, then reload this page, or <a href="/setup/restore">restore a backup</a>:</p>
+{{template "configedit-errors" .AdoptErr}}
+</section>
 {{- end}}
 {{- if .Edits}}
 <section class="card cardp">
