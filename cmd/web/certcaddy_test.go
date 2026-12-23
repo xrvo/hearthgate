@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -467,5 +468,87 @@ func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
 	}
 	if why, _ := wErr.s.kickRefusal(cfgErr, true); why != "" {
 		t.Errorf("auto-kick cooldown burned after KickCaddy error: %q", why)
+	}
+}
+
+func certObtained(host string, at time.Time) string {
+	return `{"level":"info","ts":` + fmt.Sprint(at.Unix()) + `.5,"logger":"tls.obtain","msg":"certificate obtained successfully","identifier":"` + host + `"}`
+}
+
+// While automatic kicks bring no certificate, the gap between them doubles
+// from 10 minutes to 6 hours. A certificate, or a change to the hostnames or
+// the certificate settings, starts it over; "Try again now" keeps its own gap.
+func TestAutoKickGapGrows(t *testing.T) {
+	w := setUpHarness(t)
+	start := w.s.now()
+	fail := connReset(wizHost, start)
+	useTLSLog(t, fail...)
+	// flap brings the tunnel back every minute for d and returns when Caddy
+	// was asked, in minutes from the first.
+	flap := func(d time.Duration) (at []int) {
+		t.Helper()
+		begin := w.s.now()
+		for w.s.now().Sub(begin) < d {
+			before := lastKick(w)
+			w.s.kickAfterTunnel()
+			if !lastKick(w).Equal(before) {
+				at = append(at, int(w.s.now().Sub(begin)/time.Minute))
+			}
+			w.advance(time.Minute)
+		}
+		return at
+	}
+	if got := flap(time.Hour); !slices.Equal(got, []int{0, 10, 30}) {
+		t.Fatalf("kicks in an hour of flapping at minutes %v", got)
+	}
+	// 70, 150, 310, 630 (320 later), then every 360.
+	if got := flap(23 * time.Hour); !slices.Equal(got, []int{10, 90, 250, 570, 930, 1290}) {
+		t.Fatalf("kicks in the next 23 hours at minutes %v", got)
+	}
+	cfg, err := readConfig(w.s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := w.s.now()
+	if why, _ := w.s.kickRefusal(cfg, true); !strings.Contains(why, "the next automatic try waits until") {
+		t.Errorf("refusal = %q", why)
+	}
+	if why, _ := w.s.kickRefusal(cfg, false); why != "" {
+		t.Errorf("the button waits too: %q", why)
+	}
+
+	// Another hostname or certificate setting starts over; another app doesn't.
+	k := w.s.kicks()
+	k.lastAuto = last.Add(-11 * time.Minute)
+	changed := func(change func(*config.Settings)) bool {
+		c := *cfg
+		c.Publish = slices.Clone(cfg.Publish)
+		change(&c)
+		why, _ := w.s.kickRefusal(&c, true)
+		return why == ""
+	}
+	for name, c := range map[string]struct {
+		change func(*config.Settings)
+		want   bool
+	}{
+		"nothing":  {func(*config.Settings) {}, false},
+		"target":   {func(c *config.Settings) { c.Publish[0].Target.Port++ }, false},
+		"hostname": {func(c *config.Settings) { c.Publish[0].Hostname = "new.example.com" }, true},
+		"added": {func(c *config.Settings) {
+			c.Publish = append(c.Publish, config.Published{Hostname: "new.example.com"})
+		}, true},
+		"authority": {func(c *config.Settings) { c.TLS.CA = config.CALetsEncryptStaging }, true},
+		"email":     {func(c *config.Settings) { c.TLS.Email = "new@example.com" }, true},
+	} {
+		if got := changed(c.change); got != c.want {
+			t.Errorf("changed %s: may kick = %v, want %v", name, got, c.want)
+		}
+	}
+
+	// A certificate since the last kick, then a new failure: 10 minutes again.
+	k.lastAuto = last
+	useTLSLog(t, append(append([]string{}, certObtained(wizHost, last)), connReset(wizHost, last.Add(time.Minute))...)...)
+	if got := flap(time.Hour); !slices.Equal(got, []int{10, 20, 40}) {
+		t.Errorf("kicks after a certificate at minutes %v", got)
 	}
 }

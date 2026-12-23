@@ -225,8 +225,8 @@ func (p *PublicProbe) path(ctx context.Context, cfg *config.Settings, t ProbeTar
 	if err != nil {
 		var unverified *tls.CertificateVerificationError
 		if errors.As(err, &unverified) && len(unverified.UnverifiedCertificates) > 0 {
-			s.CertExpiry = unverified.UnverifiedCertificates[0].NotAfter
-			s.CertIssued = unverified.UnverifiedCertificates[0].NotBefore
+			s.CertExpiry = wireTime(unverified.UnverifiedCertificates[0].NotAfter)
+			s.CertIssued = wireTime(unverified.UnverifiedCertificates[0].NotBefore)
 		}
 		f := project.TLSFailure(cfg, hostname, addr, err)
 		if f.Hop == project.HopGateway {
@@ -238,8 +238,8 @@ func (p *PublicProbe) path(ctx context.Context, cfg *config.Settings, t ProbeTar
 	certs := conn.ConnectionState().PeerCertificates
 	now := p.clock.Now()
 	if len(certs) > 0 {
-		s.CertExpiry = certs[0].NotAfter
-		s.CertIssued = certs[0].NotBefore
+		s.CertExpiry = wireTime(certs[0].NotAfter)
+		s.CertIssued = wireTime(certs[0].NotBefore)
 	}
 	if f := project.CertificateFinding(cfg, hostname, addr, certs, now); f.Status != project.StatusOK {
 		if !usable(certs, hostname, now) {

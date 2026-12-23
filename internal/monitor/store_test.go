@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -996,5 +998,161 @@ func TestStoreAddEventRejectsFuture(t *testing.T) {
 	}
 	if ev := back.Events(time.Time{}, t0.Add(time.Hour)); len(ev) != 1 || ev[0].Message != "within skew" {
 		t.Fatalf("reloaded events = %+v", ev)
+	}
+}
+
+// Times the store is handed end up in UTC, or as no time when their year
+// can't be written, so what holds them can always be saved.
+func TestStoreKeepsWritableTimes(t *testing.T) {
+	odd := time.Date(2040, 1, 1, 0, 0, 0, 0, time.FixedZone("", 24*3600))
+	late := time.Date(9999, 12, 31, 23, 0, 0, 0, time.FixedZone("", -2*3600))
+	dir := t.TempDir()
+	clk := fake.NewClock(t0)
+	s, _ := newStore(t, dir, clk)
+	s.AddProbe(monitor.ProbeSample{Hostname: "a.example.com", At: t0, CertExpiry: odd, CertIssued: late})
+	s.AddEdge(monitor.EdgeSample{At: t0, Installed: true, Containers: []monitor.EdgeContainer{{Service: "nginx", Started: odd}, {Service: "wireguard", Started: late}}})
+	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventCertRenewed, Expiry: odd})
+	s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventCertRenewed, Expiry: late})
+
+	p, _ := s.LatestProbe("a.example.com")
+	if p.CertExpiry != odd.UTC() || !p.CertIssued.IsZero() {
+		t.Errorf("probe times %v, %v", p.CertExpiry, p.CertIssued)
+	}
+	e, _ := s.LatestEdge()
+	for _, v := range []any{p, e, s.Events(time.Time{}, t0.Add(time.Hour))} {
+		if _, err := json.Marshal(v); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := s.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	back, _ := newStore(t, dir, clk)
+	ev := back.Events(time.Time{}, t0.Add(time.Hour))
+	if back.LoadError() != nil || len(ev) != 2 || !ev[0].Expiry.Equal(odd) || !ev[1].Expiry.IsZero() {
+		t.Errorf("reloaded %+v, %v", ev, back.LoadError())
+	}
+}
+
+// Save keeps the file within what loading accepts, whichever limit the
+// history is over: the oldest minute detail goes first, then the oldest hours
+// and events. The history in memory stays whole.
+func TestStoreSaveStaysWithinLimits(t *testing.T) {
+	const host = "a.example.com"
+	clk := fake.NewClock(t0)
+	dir := t.TempDir()
+	s, l := newStore(t, dir, clk)
+	rng := rand.New(rand.NewPCG(1, 2))
+	text := func(n int) string { // doesn't compress well
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte('0' + rng.IntN(75))
+		}
+		return string(b)
+	}
+	const hours = 24 * 20
+	for i := range hours {
+		at := t0.Add(-time.Duration(hours-i) * time.Hour)
+		for m := range 4 {
+			s.AddProbe(monitor.ProbeSample{Hostname: host, At: at.Add(time.Duration(m) * time.Minute), Up: true, TLS: time.Millisecond})
+		}
+		s.AddGateway(monitor.GatewaySample{At: at, Status: monitor.TunnelUp})
+		s.AddEvent(monitor.Event{At: at, Kind: monitor.EventTunnelUp, Message: text(100)})
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, monitor.SnapshotName)
+	raw := len(readGzip(t, path))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := int(info.Size())
+	if l.String() != "" {
+		t.Errorf("a history within the limits logged %s", l)
+	}
+
+	slots := func(s *monitor.HistoryStore, from, to time.Time, step time.Duration) (n int) {
+		for _, p := range s.Range(monitor.Series{Metric: monitor.MetricAvailability, Hostname: host}, from, to, step) {
+			if p.N > 0 {
+				n++
+			}
+		}
+		return n
+	}
+	minutes := func(s *monitor.HistoryStore) int { return slots(s, t0.Add(-47*time.Hour), t0, time.Minute) }
+	hourly := func(s *monitor.HistoryStore) int {
+		return slots(s, t0.Add(-hours*time.Hour), t0.Add(-49*time.Hour), time.Hour)
+	}
+	events := func(s *monitor.HistoryStore) []monitor.Event { return s.Events(time.Time{}, t0) }
+	allMin, allHour := minutes(s), hourly(s)
+
+	const some, all, none = "some", "all", "none"
+	is := func(n, whole int, want string) bool {
+		return want == some && n > 0 && n < whole || want == all && n == whole || want == none && n == 0
+	}
+	for _, c := range []struct {
+		name                   string
+		json, file             int
+		minutes, hours, events string
+	}{
+		{"at the limit", raw, file + 50, all, all, all},
+		{"a little over", raw - 1000, file, some, all, all},
+		{"half", raw / 2, file, none, some, some},
+		{"compressed half", raw, file / 2, none, some, some},
+		{"next to nothing", 200, file, none, none, none},
+	} {
+		s.SetSaveLimits(c.json, c.file)
+		s.AddGateway(monitor.GatewaySample{At: t0.Add(-hours * time.Hour), Status: monitor.TunnelUp}) // something to save
+		if err := s.Save(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(readGzip(t, path)); n > c.json || int(info.Size()) > c.file {
+			t.Errorf("%s: wrote %d bytes, %d of JSON; the limits are %d and %d", c.name, info.Size(), n, c.file, c.json)
+		}
+		back, _ := newStore(t, dir, clk)
+		if err := back.LoadError(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		m, h, ev := minutes(back), hourly(back), events(back)
+		if !is(m, allMin, c.minutes) || !is(h, allHour, c.hours) || !is(len(ev), hours, c.events) {
+			t.Errorf("%s: kept %d of %d minutes, %d of %d hours, %d of %d events", c.name, m, allMin, h, allHour, len(ev), hours)
+		}
+		if n := len(ev); n > 0 && !ev[n-1].At.Equal(t0.Add(-time.Hour)) {
+			t.Errorf("%s: the newest event went", c.name)
+		}
+		if minutes(s) != allMin || hourly(s) != allHour || len(events(s)) != hours {
+			t.Errorf("%s: the history in memory shrank", c.name)
+		}
+	}
+	if n := strings.Count(l.String(), "without the oldest detail"); n != 1 {
+		t.Errorf("logged %d times:\n%s", n, l)
+	}
+}
+
+// The store takes on no more hostnames than a snapshot may hold, counting
+// those it loaded.
+func TestStoreSaveKeepsHostnamesWithinLimits(t *testing.T) {
+	dir := t.TempDir()
+	clk := fake.NewClock(t0)
+	for _, name := range []string{"a", "b"} {
+		s, _ := newStore(t, dir, clk)
+		if err := s.LoadError(); err != nil {
+			t.Fatal(err)
+		}
+		for i := range monitor.MaxStoreHostnames {
+			s.AddProbe(monitor.ProbeSample{Hostname: fmt.Sprintf("%s%d.example.com", name, i), At: t0, Up: true})
+		}
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, _ := newStore(t, dir, clk); s.LoadError() != nil {
+		t.Error(s.LoadError())
 	}
 }

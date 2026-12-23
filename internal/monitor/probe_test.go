@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"math/big"
@@ -829,4 +830,59 @@ func withoutExact(hints []string) []string {
 		}
 	}
 	return out
+}
+
+// withValidity is cert with its validity replaced by two GeneralizedTimes,
+// written as given. Its signature no longer matches; no test checks it.
+func withValidity(t *testing.T, cert tls.Certificate, notBefore, notAfter string) tls.Certificate {
+	t.Helper()
+	type tbs struct{ Version, Serial, Alg, Issuer, Validity, Subject, Key, Extensions asn1.RawValue }
+	var c struct {
+		TBS tbs
+		Alg asn1.RawValue
+		Sig asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(cert.Certificate[0], &c); err != nil {
+		t.Fatal(err)
+	}
+	var v []byte
+	for _, s := range []string{notBefore, notAfter} {
+		v = append(append(v, asn1.TagGeneralizedTime, byte(len(s))), s...)
+	}
+	c.TBS.Validity = asn1.RawValue{FullBytes: append([]byte{0x30, byte(len(v))}, v...)}
+	der, err := asn1.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: cert.PrivateKey}
+}
+
+// Whatever zone a certificate's times are in, the sample's are in UTC, on the
+// checked path and on the refused one, and an event with them can be saved.
+func TestProbeCertificateTimesAreUTC(t *testing.T) {
+	cert := withValidity(t, probeCert(t, probeHost, pt0.Add(60*day)), "20200101000000+2400", "20400101000000+2400")
+	port := gatewayPort(t, cert, status(200))
+	for _, ca := range []string{config.CAInternal, config.CALetsEncryptStaging, config.CALetsEncrypt} {
+		p, _ := newTestProbe(t, probeSetup{port: port})
+		s := p.Probe(probeCtx(t), edgeConfig(t, ca), monitor.ProbeTarget{Hostname: probeHost})
+		if want := time.Date(2039, 12, 31, 0, 0, 0, 0, time.UTC); s.CertExpiry != want {
+			t.Errorf("%s: expiry %v, want %v (%+v)", ca, s.CertExpiry, want, s.Finding)
+		}
+		if want := time.Date(2019, 12, 31, 0, 0, 0, 0, time.UTC); s.CertIssued != want {
+			t.Errorf("%s: issued %v, want %v", ca, s.CertIssued, want)
+		}
+		store := monitor.NewHistoryStore(monitor.StoreOptions{Dir: t.TempDir(), Clock: fake.NewClock(pt0)})
+		store.AddProbe(s)
+		store.AddEvent(monitor.Event{Kind: monitor.EventCertRenewed, Hostname: probeHost, Expiry: s.CertExpiry})
+		if err := store.Save(); err != nil {
+			t.Errorf("%s: Save: %v", ca, err)
+		}
+	}
+
+	// A year that JSON can't hold is no time.
+	cert = withValidity(t, cert, "20200101000000Z", "99991231235959-2300")
+	p, _ := newTestProbe(t, probeSetup{port: gatewayPort(t, cert, status(200))})
+	if s := p.Probe(probeCtx(t), edgeConfig(t, config.CAInternal), monitor.ProbeTarget{Hostname: probeHost}); !s.CertExpiry.IsZero() || s.CertIssued.IsZero() {
+		t.Errorf("times %v, %v", s.CertExpiry, s.CertIssued)
+	}
 }

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,8 +76,9 @@ func (s *HistoryStore) Run(ctx context.Context) {
 }
 
 // Save writes the snapshot when anything changed since the last save. The
-// file is replaced whole: a crash leaves either the old or the new one.
-// Without a Dir it does nothing.
+// file is replaced whole: a crash leaves either the old or the new one. A
+// history over the limits loading has is saved without its oldest detail; the
+// history in memory keeps it. Without a Dir it does nothing.
 func (s *HistoryStore) Save() error {
 	if s.dir == "" {
 		return nil
@@ -93,9 +96,9 @@ func (s *HistoryStore) Save() error {
 	s.dirty = false
 	s.mu.Unlock()
 	// Marshalled outside s.mu: snap is a copy, so samples go on landing.
-	raw, err := json.Marshal(snap)
+	data, err := s.encodeSnapshot(snap)
 	if err == nil {
-		err = s.writeSnapshot(raw)
+		err = s.writeSnapshot(data)
 	}
 	if err != nil {
 		s.mu.Lock()
@@ -125,6 +128,105 @@ func (s *HistoryStore) snapshotLocked() *snapshot {
 	}
 }
 
+// encodeSnapshot returns snap as gzip JSON within maxJSON and maxFile. While
+// it is over either, the oldest detail goes from snap, enough to end a little
+// under the limit; each further round aims at half as much, so the rounds end.
+func (s *HistoryStore) encodeSnapshot(snap *snapshot) ([]byte, error) {
+	aim := 0.95
+	for trimmed := false; ; trimmed, aim = true, aim/2 {
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			return nil, err
+		}
+		keep := float64(s.maxJSON) / float64(len(raw))
+		if keep >= 1 {
+			data, err := compress(raw)
+			if err != nil {
+				return nil, err
+			}
+			if len(data) <= s.maxFile {
+				if trimmed && !s.trimmed {
+					s.logf("monitor: the history is over what its file may hold: saving it without the oldest detail")
+				}
+				s.trimmed = trimmed
+				return data, nil
+			}
+			keep = float64(s.maxFile) / float64(len(data))
+		}
+		if !snap.dropOldest(int(float64(len(raw)) * (1 - keep*aim))) {
+			return nil, fmt.Errorf("an empty history is over the size limit of %s", SnapshotName)
+		}
+	}
+}
+
+// dropOldest removes about size bytes of JSON from snap: the oldest minute
+// slots first and, when those are gone, the oldest hourly slots and events.
+// It reports whether there was anything to remove.
+func (snap *snapshot) dropOldest(size int) bool {
+	minutes, hours := map[int64]int{}, map[int64]int{}
+	for _, t := range snap.Probes {
+		addSizes(minutes, &t.Min)
+		addSizes(hours, &t.Hour)
+	}
+	addSizes(minutes, &snap.Gateway.Min)
+	addSizes(hours, &snap.Gateway.Hour)
+	addSizes(minutes, &snap.Edge.Min)
+	addSizes(hours, &snap.Edge.Hour)
+
+	minCut, size := cutOldest(minutes, size)
+	hourCut := int64(math.MinInt64)
+	if size > 0 {
+		for _, e := range snap.Events {
+			hours[hourKey(e.At)] += jsonSize(e)
+		}
+		hourCut, _ = cutOldest(hours, size)
+	}
+	for h, t := range snap.Probes {
+		if t.prune(minCut, hourCut); t.empty() {
+			delete(snap.Probes, h)
+		}
+	}
+	snap.Gateway.prune(minCut, hourCut)
+	snap.Edge.prune(minCut, hourCut)
+	n := 0
+	for n < len(snap.Events) && hourKey(snap.Events[n].At) < hourCut {
+		n++
+	}
+	snap.Events = snap.Events[n:]
+	return len(minutes)+len(hours) > 0
+}
+
+// addSizes adds l's JSON size to sizes, spread evenly over its keys.
+func addSizes[T any](sizes map[int64]int, l *slotList[T]) {
+	if len(l.K) == 0 {
+		return
+	}
+	per := jsonSize(l) / len(l.K)
+	for _, k := range l.K {
+		sizes[k] += per
+	}
+}
+
+// jsonSize is v's size in the snapshot's JSON.
+func jsonSize(v any) int {
+	b, _ := json.Marshal(v)
+	return len(b)
+}
+
+// cutOldest returns the first key to keep so that the ones before it add up
+// to size, and how much is missing when all of them don't.
+func cutOldest(sizes map[int64]int, size int) (cut int64, missing int) {
+	cut = math.MinInt64
+	for _, k := range slices.Sorted(maps.Keys(sizes)) {
+		if size <= 0 {
+			break
+		}
+		cut = k + 1
+		size -= sizes[k]
+	}
+	return cut, max(size, 0)
+}
+
 // openMetricsDir opens dir as an os.Root without following a symlink at dir
 // (or its immediate parent when creating dir).
 func openMetricsDir(dir string, create bool) (*os.Root, error) {
@@ -152,24 +254,28 @@ func openMetricsDir(dir string, create bool) (*os.Root, error) {
 	return project.OpenDir(dir)
 }
 
-// writeSnapshot compresses raw and writes it atomically inside the confined
-// metrics directory. The gzip header carries no name or time, so the same
-// history gives the same bytes.
-func (s *HistoryStore) writeSnapshot(raw []byte) error {
+// compress gzips raw. The header carries no name or time, so the same history
+// gives the same bytes.
+func compress(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(raw); err != nil {
+		return nil, fmt.Errorf("compressing %s: %w", SnapshotName, err)
+	}
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("compressing %s: %w", SnapshotName, err)
+	}
+	return buf.Bytes(), nil
+}
+
+// writeSnapshot writes data atomically inside the confined metrics directory.
+func (s *HistoryStore) writeSnapshot(data []byte) error {
 	root, err := openMetricsDir(s.dir, true)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(raw); err != nil {
-		return fmt.Errorf("compressing %s: %w", SnapshotName, err)
-	}
-	if err := zw.Close(); err != nil {
-		return fmt.Errorf("compressing %s: %w", SnapshotName, err)
-	}
-	return project.WriteAtomic(root, SnapshotName, buf.Bytes(), 0o600)
+	return project.WriteAtomic(root, SnapshotName, data, 0o600)
 }
 
 // removeSnapshots deletes the snapshot (Reset). Call with fileMu held.

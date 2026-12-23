@@ -66,6 +66,9 @@ type HistoryStore struct {
 	edge    tier[edgeSlot]
 	events  []Event
 
+	maxJSON, maxFile int  // what Save keeps the snapshot within
+	trimmed          bool // the last snapshot left something out; under fileMu
+
 	latestProbe   map[string]ProbeSample
 	latestGateway *GatewaySample
 	latestEdge    *EdgeSample
@@ -83,6 +86,9 @@ func NewHistoryStore(o StoreOptions) *HistoryStore {
 		dir:   o.Dir,
 		logf:  o.Logf,
 		days:  o.HistoryDays,
+
+		maxJSON: maxSnapshotJSON,
+		maxFile: maxSnapshotFile,
 	}
 	if s.clock == nil {
 		s.clock = SystemClock
@@ -173,6 +179,17 @@ func (s *HistoryStore) tooFuture(now, t time.Time) bool { return t.After(now.Add
 
 func validHostname(h string) bool { return h != "" && len(h) <= maxHostnameLen }
 
+// wireTime is t, read from a certificate or the edge, as the store keeps it:
+// in UTC, and as no time when its year is outside 1-9999. JSON refuses such a
+// year, and any zone 24 hours or more from UTC.
+func wireTime(t time.Time) time.Time {
+	t = t.UTC()
+	if y := t.Year(); y < 1 || y > 9999 {
+		return time.Time{}
+	}
+	return t
+}
+
 // ---------------------------------------------------------------------------
 // Recorder
 
@@ -183,6 +200,7 @@ func validHostname(h string) bool { return h != "" && len(h) <= maxHostnameLen }
 func (s *HistoryStore) AddProbe(smp ProbeSample) {
 	now := s.clock.Now()
 	smp = cloneProbe(smp)
+	smp.CertExpiry, smp.CertIssued = wireTime(smp.CertExpiry), wireTime(smp.CertIssued)
 	s.mu.Lock()
 	s.pruneLocked(now, false)
 	if _, known := s.latestProbe[smp.Hostname]; validHostname(smp.Hostname) && (known || len(s.latestProbe) < maxStoreHostnames) {
@@ -194,8 +212,8 @@ func (s *HistoryStore) AddProbe(smp ProbeSample) {
 			countAvail := s.everUp[smp.Hostname]
 			certUnix := smp.CertExpiry.Unix()
 			hasCert := !smp.CertExpiry.IsZero() && certUnix > 0 && certUnix <= math.MaxUint32
-			if countAvail || smp.Connect > 0 || smp.TLS > 0 || hasCert {
-				tr := s.probes[smp.Hostname]
+			tr := s.probes[smp.Hostname]
+			if (countAvail || smp.Connect > 0 || smp.TLS > 0 || hasCert) && (tr != nil || len(s.probes) < maxStoreHostnames) {
 				if tr == nil {
 					tr = &tier[probeSlot]{}
 					s.probes[smp.Hostname] = tr
@@ -254,6 +272,9 @@ func (s *HistoryStore) AddGateway(g GatewaySample) {
 func (s *HistoryStore) AddEdge(e EdgeSample) {
 	now := s.clock.Now()
 	e = cloneEdge(e)
+	for i := range e.Containers {
+		e.Containers[i].Started = wireTime(e.Containers[i].Started)
+	}
 	s.mu.Lock()
 	s.pruneLocked(now, false)
 	s.latestEdge = &e
@@ -356,6 +377,7 @@ func (s *HistoryStore) AddEvent(e Event) {
 	e.Message = truncateEventText(e.Message, maxEventText)
 	e.By = truncateUTF8(e.By, maxEventKind)
 	e.Operation = truncateUTF8(e.Operation, maxEventKind)
+	e.Expiry = wireTime(e.Expiry)
 	e.Addrs = capEventStrings(e.Addrs)
 	e.Files = capEventStrings(e.Files)
 	s.mu.Lock()

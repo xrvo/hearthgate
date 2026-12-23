@@ -8,7 +8,8 @@
 // release it too.
 //
 // The kick: once when the tunnel comes back up after being down and some
-// published hostname's certificate fails (at most once per autoKickGap), or
+// published hostname's certificate fails (at most once per autoKickGap, a gap
+// that doubles up to autoKickMax while kicks bring no certificate), or
 // "Try again now" on the hostname page (at most once per manualKickGap).
 // Never while a hostname is rate limited by Let's Encrypt and before its
 // "retry after" time: that only earns another refusal.
@@ -18,8 +19,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,7 +42,8 @@ var (
 	// Tests point it at a file of their own.
 	caddyTLSLog atomic.Pointer[project.TLSLog]
 
-	autoKickGap   = 10 * time.Minute
+	autoKickGap   = 10 * time.Minute // after the first automatic kick
+	autoKickMax   = 6 * time.Hour    // the most the gap grows to
 	manualKickGap = time.Minute
 )
 
@@ -154,8 +158,10 @@ func (s *server) holdSampled() {
 
 type kickState struct {
 	mu        sync.Mutex
-	lastAuto  time.Time
-	releasing bool // holdSampled's check runs
+	lastAuto  time.Time     // the last automatic kick
+	autoGap   time.Duration // how long to wait after it; autoKickGap when 0
+	autoFor   string        // the certKey it was for
+	releasing bool          // holdSampled's check runs
 }
 
 func (s *server) kicks() *kickState {
@@ -167,6 +173,46 @@ type errKick struct{ text string }
 
 func (e errKick) Error() string { return e.text }
 
+// certKey is what cfg's certificates depend on: the hostnames, whatever their
+// order, and the certificate settings.
+func certKey(cfg *config.Settings) string {
+	names := publishedNames(cfg)
+	slices.Sort(names)
+	return fmt.Sprintf("%q %q", cfg.TLS, names)
+}
+
+// autoWait returns when the last automatic kick was and how long the next one
+// waits after it. A kick makes Caddy try every hostname, so there is one gap
+// for all. streak says the last kick still counts as failed: Caddy's log
+// shows no certificate obtained since, and neither the hostnames nor the
+// certificate settings have changed.
+func (s *server) autoWait(cfg *config.Settings, logs project.CertLogs) (last time.Time, gap time.Duration, streak bool) {
+	k := s.kicks()
+	k.mu.Lock()
+	last, gap, streak = k.lastAuto, k.autoGap, !k.lastAuto.IsZero() && k.autoFor == certKey(cfg)
+	k.mu.Unlock()
+	for _, h := range publishedNames(cfg) {
+		streak = streak && !logs[h].OKAt.After(last)
+	}
+	if !streak || gap == 0 {
+		gap = autoKickGap
+	}
+	return last, gap, streak
+}
+
+// autoKicked records an automatic kick, and doubles the gap when the one
+// before it brought no certificate.
+func (s *server) autoKicked(cfg *config.Settings) {
+	_, gap, streak := s.autoWait(cfg, certLogs(cfg))
+	if streak {
+		gap = min(2*gap, autoKickMax)
+	}
+	k := s.kicks()
+	k.mu.Lock()
+	k.lastAuto, k.autoGap, k.autoFor = s.now(), gap, certKey(cfg)
+	k.mu.Unlock()
+}
+
 // kickRefusal says why a kick can't happen now, or ""; limited says the
 // reason is Let's Encrypt's rate limit.
 func (s *server) kickRefusal(cfg *config.Settings, auto bool) (why string, limited bool) {
@@ -174,17 +220,14 @@ func (s *server) kickRefusal(cfg *config.Settings, auto bool) (why string, limit
 	if !s.setupDone() {
 		return "The setup isn’t finished: Caddy asks for certificates once the wizard sees the path.", false
 	}
-	if host, until, ok := certLogs(cfg).RateLimited(publishedNames(cfg), now); ok {
+	logs := certLogs(cfg)
+	if host, until, ok := logs.RateLimited(publishedNames(cfg), now); ok {
 		return "Let’s Encrypt is refusing new tries for " + host + " until " + project.ClockText(until, now) +
 			", so Hearthgate won’t ask Caddy to try before then.", true
 	}
 	if auto {
-		k := s.kicks()
-		k.mu.Lock()
-		last := k.lastAuto
-		k.mu.Unlock()
-		if !last.IsZero() && now.Sub(last) < autoKickGap {
-			return "Caddy was asked less than 10 minutes ago.", false
+		if last, gap, _ := s.autoWait(cfg, logs); !last.IsZero() && now.Sub(last) < gap {
+			return "Caddy was asked at " + project.ClockText(last, now) + "; the next automatic try waits until " + project.ClockText(last.Add(gap), now) + ".", false
 		}
 		return "", false
 	}
@@ -211,10 +254,7 @@ func (s *server) kickCaddy(ctx context.Context, cfg *config.Settings, auto bool)
 	written, err = s.ops.project().KickCaddy(ctx, cfg, s.now())
 	if err == nil {
 		if auto && written {
-			k := s.kicks()
-			k.mu.Lock()
-			k.lastAuto = s.now()
-			k.mu.Unlock()
+			s.autoKicked(cfg)
 		}
 		s.log.Printf("certificates: asked Caddy to try again (written: %v)", written)
 	}

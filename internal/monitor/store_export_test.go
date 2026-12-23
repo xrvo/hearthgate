@@ -6,3 +6,9 @@ func (s *HistoryStore) LoadError() error {
 	defer s.mu.RUnlock()
 	return s.loadErr
 }
+
+// SetSaveLimits replaces the snapshot sizes Save stays within.
+func (s *HistoryStore) SetSaveLimits(json, file int) { s.maxJSON, s.maxFile = json, file }
+
+// MaxStoreHostnames is maxStoreHostnames.
+const MaxStoreHostnames = maxStoreHostnames
