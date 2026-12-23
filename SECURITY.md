@@ -19,14 +19,14 @@ You should get a first reply within a week. Please allow time for a fix to be re
 In scope, assuming the attacker fully controls the VPS:
 
 - reaching anything at home other than Caddy's listeners on ports 443 and 80
-- reading or altering the contents of published traffic
-- obtaining TLS private keys, the home WireGuard key, or Hearthgate's settings
+- reading or altering the contents of published HTTPS traffic, other than with a certificate the VPS got for itself (see "Out of scope")
+- obtaining home's TLS private keys, the home WireGuard key, or Hearthgate's settings beyond what the edge's files hold (agents' names, targets and ports)
 - changing which services are published or which agent ports home will connect to
 - getting Hearthgate to do anything at home through what the VPS returns: SSH output, logs, checksums, check results or the answer on port 45899
 
 Also in scope:
 
-- a published app on `hearthgate-dmz`, or a hub on `hearthgate-mgmt`, reaching anything beyond what its network is for: the tunnel, edge agents it wasn't given, or the UI through its `hearthgate-mgmt` address
+- a published app on `hearthgate-dmz`, or a hub on `hearthgate-mgmt`, reaching anything beyond what its network is for: the tunnel, anything on the edge but the configured agents (every hub on `hearthgate-mgmt` reaches all of them), or the UI through its `hearthgate-mgmt` address
 - any value from the settings, the UI's forms or a restored backup escaping its grammar into a rendered file (`wg0.conf`, its rules, `caddy.json`, `nginx.conf`, the edge `compose.yml`) or into a command run over SSH, and in particular any value from the settings reaching `PostUp`
 
 The web UI (port 8484 at home) is in scope too:
@@ -42,9 +42,12 @@ The web UI (port 8484 at home) is in scope too:
 Out of scope, because the design accepts them (see the README's security model):
 
 - whoever controls Hearthgate controlling home WireGuard's firewall, and through it reaching `hearthgate-dmz` and `hearthgate-mgmt`: home WireGuard runs the `PostUp` line Hearthgate writes as root
+- whoever controls the VPS getting a certificate of their own for a published hostname, because its DNS points there, and reading or changing traffic with it. A CAA record tied to home's ACME account prevents this ([README.md](README.md#lock-certificates-to-home))
+- whoever controls the VPS changing plain HTTP on port 80
+- apps on `hearthgate-dmz` reaching each other
 - Hearthgate's SSH key being root on the VPS: a user in the `docker` group is
 - the VPS dropping, delaying or observing the metadata of traffic
-- the VPS forging the client address that home logs
+- the VPS forging the client address that home logs and apps receive in `X-Forwarded-For`
 - the VPS returning false data from agents
 - an attacker who already has the UI's password, a root shell on the home server, the contents of the `hearthgate` volume, or a backup and its passphrase
 - apps reaching the UI's published port through the Docker host (optional `iptables` and `nft` rules for the host are in [README.md](README.md#keep-apps-away-from-the-ui))
@@ -57,12 +60,12 @@ Hearthgate is the one Hearthgate-built container, and the one long-running progr
 - **It runs** as user 65532 with no capabilities, a read-only root filesystem and `no-new-privileges`, from a `FROM scratch` image: one static binary and CA certificates, with no shell and no other program. It runs no outside program, and it has no Docker socket, so it can't start containers or choose their images, capabilities or mounts.
 - **It can write** its own volume (`/data`: settings, keys, password hash, certificate, history) and the two config volumes, `wireguard` (home's `wg0.conf` and rules) and `caddy` (`caddy.json`). Home WireGuard and Caddy mount theirs read-only. Every file is written to a temporary file in the same directory and renamed into place. It also mounts Caddy's `caddy-logs` volume read-only (`caddy-logs:/caddy-logs:ro`) to report why a certificate failed; Hearthgate treats that log text as untrusted (checking that it is a regular file and not a symlink, reading only a size-capped tail, and keeping only cleaned, capped strings for configured hostnames).
 - **It controls home WireGuard's firewall.** Home WireGuard loads `wg0.conf`'s `PostUp` as root with `NET_ADMIN`. `PostUp` is a fixed line, `iptables-restore --noflush` on the rules file, with no value from the settings in it; the rules hold only fixed addresses and ports, with no value from the settings. This is accepted by design: a compromised Hearthgate is a compromised home firewall.
-- **Where the secrets live.** Both WireGuard private keys and the preshared key, the SSH key for the VPS and its pinned host key, the password hash, the setup code's hash and the UI's certificate key are in the `hearthgate` volume. The edge's keys are also in the edge's files. Treat the volume and backups like the keys they hold. The edge's keys appear in the browser only on the manual path, only after the user asks, and only to a signed-in session.
+- **Where the secrets live.** Both WireGuard private keys and the preshared key, the SSH key for the VPS and its pinned host key, the password hash, the setup code's hash and the UI's certificate key are in the `hearthgate` volume. Home's WireGuard private key and the preshared key are also in the `wireguard` volume, in `wg0.conf`, and Caddy's certificate keys and ACME account are in `caddy-data`. The edge's keys are also in the edge's files. Treat these volumes and backups like the keys they hold. The edge's keys appear in the browser only on the manual path, only after the user asks, and only to a signed-in session.
 - **The setup code.** On first start, and after `docker compose exec hearthgate hearthgate reset-password`, the UI prints a one-time code to its log. The volume holds only the code's hash. The first right guess uses it up, and wrong guesses back off like wrong passwords. Whoever enters a valid code first chooses the password, so don't expose the port to a network you don't trust before claiming it.
-- **Sessions.** The cookie is `__Host-` prefixed, `Secure`, `HttpOnly` and `SameSite=Strict`. Sessions end after an hour idle or twelve hours in all, when the password changes and on reset. The server keeps only a hash of each token. Every change needs a CSRF token and a same-origin request. The Content-Security-Policy allows no inline script or style. Wrong passwords back off per address under a global ceiling; on Docker Desktop all clients share one address.
-- **Reaching the VPS.** With SSH on, Hearthgate signs in with its own ed25519 key, never yours. On first contact Hearthgate pins the VPS's host key automatically and shows its fingerprint; any later change to a pinned key stops every SSH connection and asks the user to compare fingerprints before trusting the new key. The user, host, port and edge directory pass their grammars before any connection, the directory is quoted in every command, and file names come only from a fixed list. That key is root on the VPS through Docker.
+- **Sessions.** The cookie is `__Host-` prefixed, `Secure`, `HttpOnly` and `SameSite=Strict`. Sessions end after an hour idle or twelve hours in all, when the password changes and on reset. The server keeps only a hash of each token. Every change made while signed in needs a CSRF token and a same-origin request; signing in and claiming the UI need a same-origin request. Browsers send the cookie to every port on the same host, so give the UI a hostname or address that no other HTTPS service uses. The Content-Security-Policy allows no inline script or style. Wrong passwords back off per address under a global ceiling; on Docker Desktop all clients share one address.
+- **Reaching the VPS.** With SSH on, Hearthgate signs in with its own ed25519 key, never yours. On first contact Hearthgate pins the VPS's host key automatically and shows its fingerprint; any later change to a pinned key stops every SSH connection and asks the user to compare fingerprints before trusting the new key. The pin belongs to the host and port: after a change of either, the next connection is a first contact again. The user, host, port and edge directory pass their grammars before any connection, the directory is quoted in every command, and file names come only from a fixed list. That key is root on the VPS through Docker.
 - **Backups** are sealed with PBKDF2-SHA256 and AES-256-GCM under a passphrase of at least 12 characters. A wrong passphrase, a damaged, cut-short, newer or oversized file each fail before anything is written.
-- **The update check** is off by default. When on, it asks `api.github.com` once a day for the latest release, sends nothing about the install and installs nothing.
+- **The update check** is off by default. When on, it asks `api.github.com` for the latest release once a day and at each start, again after an hour if that fails, sends nothing about the install and installs nothing.
 
 ## Supported versions
 

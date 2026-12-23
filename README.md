@@ -19,7 +19,7 @@ Hearthgate turns that around. The VPS is a dumb pipe that forwards encrypted tra
 
 | If the VPS is compromised… | Typical VPS tunnel | Hearthgate |
 |---|---|---|
-| Can it read your traffic and passwords? | Yes | No, ciphertext only |
+| Can it read your traffic and passwords? | Yes | Not in passing: it relays ciphertext. An attacker could request a certificate of their own; [one DNS record](#lock-certificates-to-home) stops that |
 | Does it hold your TLS keys? | Yes | No |
 | Can it change what's exposed? | Yes | No, the settings live at home |
 | What can it reach at home? | Whatever it's configured to | Two ports: Caddy's 443 and 80 |
@@ -88,6 +88,7 @@ Add the network to the app's container in its own compose file. Its database and
 services:
   immich-server:
     networks: [default, hearthgate-dmz]
+    cap_drop: [NET_RAW]    # keeps this app from posing as another container on the network
 
 networks:
   hearthgate-dmz: { external: true }
@@ -95,11 +96,13 @@ networks:
 
 Then add the hostname on the **Hostnames** page, with the container's name and port (`immich-server:2283`). Changes wait until you apply them: the control in the top bar counts them and opens the **Changes** panel, which lists them with an undo for each and the files they write; **Apply** writes them. Publishing needs no restart and no change on the VPS.
 
-Apps see requests arriving from Caddy, `10.210.1.3`, with the visitor's address in `X-Forwarded-For`. If your app has a "trusted proxies" setting, add that address.
+Apps see requests arriving from Caddy, `10.210.1.3`, with the visitor's address in `X-Forwarded-For`. If your app has a "trusted proxies" setting, add that address. Don't let an app skip its login for "local" addresses: the visitor's address comes from the VPS, and visitors over IPv6 can appear with a private one.
+
+Apps on `hearthgate-dmz` can reach each other directly. Keep an app you don't trust off it, or run it on a separate machine.
 
 ## Monitoring agents
 
-Monitoring hubs at home, such as [Beszel](https://beszel.dev), can reach agents on the VPS through the tunnel: home pulls, and the VPS never pushes. Run the agent on the VPS on the `hearthgate-edge` network, add it on the **Agents** page with a port for hubs between 45800 and 45898, and point the hub, on `hearthgate-mgmt`, at `gateway:<port>`. Agents that dial their hub (Beszel's `HUB_URL`) won't work: that's the direction Hearthgate blocks. See [Monitor the edge](https://hearthgate.io/docs/guides/monitor-the-edge/) for a full example.
+Monitoring hubs at home, such as [Beszel](https://beszel.dev), can reach agents on the VPS through the tunnel: home pulls, and the VPS never pushes. Run the agent on the VPS on the `hearthgate-edge` network, add it on the **Agents** page with a port for hubs between 45800 and 45898, and point the hub, on `hearthgate-mgmt`, at `gateway:<port>`. Every container on `hearthgate-mgmt` can reach every agent, so join only hubs to it. Agents that dial their hub (Beszel's `HUB_URL`) won't work: that's the direction Hearthgate blocks. See [Monitor the edge](https://hearthgate.io/docs/guides/monitor-the-edge/) for a full example.
 
 ## Status and troubleshooting
 
@@ -111,7 +114,7 @@ For a bug report, **Settings → Support bundle** downloads a `.tar.gz` with eve
 
 ## Backup and upgrading
 
-**Settings → Backup** downloads the settings and every key in one file, encrypted with a passphrase. Restore it in the wizard's first step or in Settings; because the keys are the same, the edge keeps working without a reinstall.
+**Settings → Backup** downloads the settings, both tunnel keys, the SSH key and the VPS's pinned host key in one file, encrypted with a passphrase. It leaves out the UI's password and certificate, and Caddy's certificates and ACME account. Restore it in the wizard's first step or in Settings; because the keys are the same, the edge keeps working without a reinstall.
 
 To upgrade, change the tag on the `hearthgate` service's `image:` line in `docker-compose.yml` (or download the release's compose file in its place), then:
 
@@ -120,7 +123,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Running the same two commands at home and in the edge directory on the VPS also brings the pinned WireGuard, Caddy and nginx images' fixes. If a release changes any home or edge file, the control in the top bar shows it, ready to apply. **Settings → Update check**, off by default, asks GitHub once a day whether a newer release is out.
+Running the same two commands at home and in the edge directory on the VPS also brings the pinned WireGuard, Caddy and nginx images' fixes. If a release changes any home or edge file, the control in the top bar shows it, ready to apply. **Settings → Update check**, off by default, asks GitHub once a day, and at each start, whether a newer release is out.
 
 ## Security model
 
@@ -130,18 +133,41 @@ Running the same two commands at home and in the edge directory on the VPS also 
 - See connection metadata: client IPs, timing and volume
 - Forge the client IP that home logs
 - Send traffic to Caddy's ports 443 and 80, the same as anyone on the internet
+- Get a certificate of their own for your hostnames, because DNS points at the VPS, and use it to read and change traffic, unless you [lock certificates to home](#lock-certificates-to-home)
+- Change anything visitors request over plain HTTP, before the redirect to HTTPS
+- See the names, targets and ports of your monitoring agents
 - Feed false data to your monitoring hubs through the agents
 
 **The attacker cannot:**
 
-- Read or modify traffic contents (TLS ends at home)
-- Obtain your TLS keys or your settings
+- Read or modify HTTPS traffic without such a certificate (TLS ends at home)
+- Obtain your TLS keys, or any other settings
 - Reach any other port, container or host on your home network
 - Change what is published or reachable
 
-**Hearthgate is the most trusted thing at home.** It writes the `wg0.conf` that home WireGuard runs as root, and holds both tunnel keys and, with SSH on, the key to the VPS. Guard the UI's password, keep its port on your LAN, and treat the `hearthgate` volume and backups like the keys they hold. Every value from the settings passes a strict grammar before it reaches a rendered file or a command run over SSH.
+**Hearthgate is the most trusted thing at home.** It writes the `wg0.conf` that home WireGuard runs as root, and holds both tunnel keys and, with SSH on, the key to the VPS. Guard the UI's password, keep its port on your LAN, and treat the `hearthgate` and `wireguard` volumes and backups like the keys they hold. Open the UI by a hostname or address that no other HTTPS service uses: a browser sends its session cookie to every port on the same host. Every value from the settings passes a strict grammar before it reaches a rendered file or a command run over SSH.
 
 The full model, covering what each container may do, the firewalls, the web UI and how to verify the image, is at [Security model](https://hearthgate.io/docs/concepts/security-model/). Report security issues privately; see [SECURITY.md](SECURITY.md).
+
+### Lock certificates to home
+
+Recommended. A certificate authority gives a certificate to whoever answers at the address in DNS, and that is the VPS. A CAA record that names home's Let's Encrypt account makes authorities refuse everyone else.
+
+1. Once a hostname has its Let's Encrypt certificate, read the account's address at home:
+
+   ```sh
+   docker compose exec caddy sh -c 'grep -h location /data/caddy/acme/acme-v02*/users/*/*.json'
+   ```
+
+2. Add a CAA record for each published hostname, with that address:
+
+   ```
+   app.example.com.  CAA  0 issue "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/1234567890"
+   ```
+
+   A hostname that is a CNAME can't have one of its own. Put the record on its parent domain, where it applies to every name below that has none, so check that nothing else there needs another authority or account.
+
+**Update the record if the account changes, or renewals fail.** That happens when the `caddy-data` volume is lost or left behind in a move to another machine, and can happen when you change the contact email. The record doesn't revoke certificates already issued. Keep the DNS account itself out of the VPS's reach.
 
 ### Keep apps away from the UI
 
