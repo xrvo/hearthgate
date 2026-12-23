@@ -1,12 +1,40 @@
 {{/* Restore a backup (from the wizard's first step, or from
-Settings → Backup). Data: *restoreView. With settings or keys already
-there, the form asks before replacing them. */}}
+Settings → Backup). Data: *restoreView. With .Confirm set it shows an opened
+backup and what restoring it replaces, and asks. The date, address and
+hostnames are the backup's own. */}}
+{{define "restore-settings"}}VPS <span class="mono">{{.Address}}</span>{{if .Hosts}}; hostnames {{range $i, $h := .Hosts}}{{if $i}}, {{end}}<span class="mono">{{$h}}</span>{{end}}{{if .More}} and {{.More}} more{{end}}{{else}}; no hostnames{{end}}.{{end}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div><p class="eyebrow">Set up</p><h1 class="h1">Restore from a backup</h1>
 <p class="ink2">Bring back the settings and keys from a backup made under Settings → Backup. The home files are written again from them, and the edge, which already has its files, connects again without being reinstalled.</p></div>
 {{- with .Err}}
 <p class="notice bad" role="alert">{{.}}</p>
 {{- end}}
+{{- with .Confirm}}
+<section class="card cardp" aria-labelledby="rs-this">
+<h2 id="rs-this" class="h2">This backup</h2>
+<dl class="kv">
+<dt>Made</dt><dd><strong>{{.Made}}</strong></dd>
+<dt>Settings</dt><dd>{{template "restore-settings" .Backup}}</dd>
+</dl>
+</section>
+<section class="card cardp" aria-labelledby="rs-replaces">
+<h2 id="rs-replaces" class="h2">What it replaces here</h2>
+{{- if not $.Data.Existing}}
+<p class="ink2">There are no settings or tunnel keys here yet.</p>
+{{- end}}
+<dl class="kv">
+{{- range .Rows}}
+<dt>{{.What}}</dt><dd>{{.Text}}{{with .Now}} Here now: {{template "restore-settings" .}}{{end}}</dd>
+{{- end}}
+</dl>
+<p class="ink2 small">Not touched: this UI’s password and certificate, and Caddy’s certificates.</p>
+<p class="notice {{if $.Data.Existing}}warn{{else}}info{{end}}" role="note">Nothing is written until you restore. If this isn’t the backup you meant, for example because it is older, cancel. The opened backup is kept in memory only, for {{$.Data.Keep}} and only while you stay signed in.</p>
+<div class="actions">
+<form method="post" action="/setup/restore/confirm">{{template "csrf" $}}<input type="hidden" name="held" value="{{.ID}}"><input type="hidden" name="current" value="{{.Current}}"><button class="{{if $.Data.Existing}}btnd{{else}}btn{{end}}" type="submit">{{if $.Data.Existing}}Replace and restore{{else}}Restore{{end}}</button></form>
+<form method="post" action="/setup/restore/cancel">{{template "csrf" $}}<button class="btn2" type="submit">Cancel</button></form>
+</div>
+</section>
+{{- else}}
 <section class="card cardp" aria-labelledby="rs-form">
 <h2 id="rs-form" class="h2">The backup</h2>
 <form method="post" action="/setup/restore" enctype="multipart/form-data" class="fld">{{template "csrf" $}}
@@ -14,11 +42,8 @@ there, the form asks before replacing them. */}}
 <input id="rs-file" class="inp" type="file" name="backup" accept=".hgbackup" required>
 <label for="rs-pass">Its passphrase</label>
 <input id="rs-pass" class="inp" type="password" name="passphrase" autocomplete="off" required>
-{{- if .Existing}}
-<p class="notice warn" role="note">This Hearthgate already has settings or tunnel keys. Restoring replaces them, and its SSH key and pinned host key if the backup has them, with the backup’s. Edits not yet applied are dropped.</p>
-<label class="opt"><input type="checkbox" name="replace" value="yes" required> Replace the current settings and keys with the backup’s</label>
-{{- end}}
-<div class="actions"><button class="btn" type="submit">Restore</button> <a class="btn2" href="{{if .Existing}}/settings/backup{{else}}/setup{{end}}">Back</a></div>
+<p class="ink2 small">Nothing is written yet: the next page shows the backup’s date and hostnames and what it replaces here, and asks.</p>
+<div class="actions"><button class="btn" type="submit">Open the backup</button> <a class="btn2" href="{{if .Existing}}/settings/backup{{else}}/setup{{end}}">Back</a></div>
 </form>
 </section>
 <section class="card cardp" aria-labelledby="rs-holds">
@@ -29,4 +54,5 @@ there, the form asks before replacing them. */}}
 {{- end}}
 </dl>
 </section>
+{{- end}}
 </div>{{end}}{{end}}
