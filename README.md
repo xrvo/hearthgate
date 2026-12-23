@@ -114,7 +114,7 @@ For a bug report, **Settings → Support bundle** downloads a `.tar.gz` with eve
 
 ## Backup and upgrading
 
-**Settings → Backup** downloads the settings, both tunnel keys, the SSH key and the VPS's pinned host key in one file, encrypted with a passphrase. It leaves out the UI's password and certificate, and Caddy's certificates and ACME account. Restore it in the wizard's first step or in Settings; because the keys are the same, the edge keeps working without a reinstall. Before it writes anything, it shows the backup's date and hostnames and what it replaces here, and asks: check that it is the backup you meant, not an older one.
+**Settings → Backup** downloads the settings, both tunnel keys, the SSH key and the VPS's pinned host key in one file, encrypted with a passphrase. It leaves out the UI's password and certificate, and Caddy's certificates and ACME account: a new machine gets a new account, so [update the CAA record](#lock-certificates-to-home) if you have one. Restore it in the wizard's first step or in Settings; because the keys are the same, the edge keeps working without a reinstall. Before it writes anything, it shows the backup's date and hostnames and what it replaces here, and asks: check that it is the backup you meant, not an older one.
 
 To upgrade, change the tag on the `hearthgate` service's `image:` line in `docker-compose.yml` (or download the release's compose file in its place), then:
 
@@ -153,21 +153,21 @@ The full model, covering what each container may do, the firewalls, the web UI a
 
 Recommended. A certificate authority gives a certificate to whoever answers at the address in DNS, and that is the VPS. A CAA record that names home's Let's Encrypt account makes authorities refuse everyone else.
 
-1. Once a hostname has its Let's Encrypt certificate, read the account's address at home:
+Each hostname's page in the UI shows the exact record to add under **Who can get its certificate**, and whether DNS has it, lacks it or names another account:
 
-   ```sh
-   docker compose exec caddy sh -c 'grep -h location /data/caddy/acme/acme-v02*/users/*/*.json'
-   ```
+```
+app.example.com.  CAA  0 issue "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/1234567890"
+```
 
-2. Add a CAA record for each published hostname, with that address:
+The UI reads the account's address from Caddy's log at the next certificate or renewal. To have it sooner, or to add the record without the UI, read it at home and paste it on that page:
 
-   ```
-   app.example.com.  CAA  0 issue "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/1234567890"
-   ```
+```sh
+docker compose exec caddy sh -c 'grep -ho "https://[^\"]*/acct/[0-9]*" "$(ls -t /data/caddy/acme/acme-v02*/users/*/*.json | head -1)"'
+```
 
-   A hostname that is a CNAME can't have one of its own. Put the record on its parent domain, where it applies to every name below that has none, so check that nothing else there needs another authority or account.
+A hostname that is a CNAME can't have a record of its own. Put it on the parent domain, where it applies to every name below that has none, so check that nothing else there needs another authority or account.
 
-**Update the record if the account changes, or renewals fail.** That happens when the `caddy-data` volume is lost or left behind in a move to another machine, and can happen when you change the contact email. The record doesn't revoke certificates already issued. Keep the DNS account itself out of the VPS's reach.
+**Update the record if the account changes, or renewals fail.** That happens when the `caddy-data` volume is lost or left behind in a move to another machine, and at the next renewal after you set another contact email. Caddy's log names the new account even when the CAA record refuses it, so the page then shows the new record. The record doesn't revoke certificates already issued. DNS answers aren't authenticated, so take what the page says as a check, not as proof. Keep the DNS account itself out of the VPS's reach.
 
 ### Keep apps away from the UI
 

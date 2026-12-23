@@ -15,6 +15,7 @@ never put back into the page. */}}
 {{- end}}
 </dl>
 <p class="ink2 small">Not the UI’s password, certificate or sessions: they belong to the install. The home files are written again from the settings on restore.</p>
+<p class="ink2 small">Nor Caddy’s certificates and Let’s Encrypt account: a new machine gets a new account. If a CAA record names the old one, change it to the record that the hostname’s page shows after Caddy’s first try.</p>
 </section>
 
 {{- if .Missing}}

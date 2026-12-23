@@ -3,6 +3,10 @@
 #   and query (400 for a Host that is no hostname), and HTTPS still answers;
 # - "Try again now" (POST /hostname/cert/retry) asks Caddy to try again by
 #   marking caddy.json, at most once a minute, and only for a published name;
+# - Caddy runs with its ACME log (acme.log), which visitors' requests don't fill;
+# - "Who can get its certificate" is off for self-signed certificates and, with
+#   Let's Encrypt saved but not applied (so nothing calls it), takes a pasted
+#   account address and shows the CAA record; the change is then undone;
 # - with E2E_LIVE_ACME=1 only (it reaches the internet), switching the
 #   certificate authority is a pending change that Apply
 #   carries out: Caddy drops the certificate it serves, asks the new authority
@@ -38,6 +42,35 @@ else
 	rc=$(ui_post "$host_page" /hostname/cert/retry --data-urlencode hostname=nope.e2e.test)
 	if [ "$rc" = 404 ]; then pass "Try again now for a name that isn't published is 404"; else fail "Try again now for a name that isn't published is 404 ($rc)"; fi
 	if ce2_fetch_ok app.e2e.test 30; then pass "app.e2e.test answers after Caddy reloaded"; else fail "app.e2e.test answers after Caddy reloaded"; fi
+
+	# Caddy's ACME log. A missing file is an empty string.
+	acme_log() { vol_cat "${HOME_PROJECT}_caddy-logs" acme.log 2>/dev/null || true; }
+	if grep -q '"/logs/acme.log"' <<<"$(vol_cat "$HOME_VOL_CADDY" caddy.json)" && grep -q '"logger":"http"' <<<"$(acme_log)"; then pass "Caddy writes its ACME log"; else fail "Caddy writes its ACME log"; fi
+	before=$(acme_log | wc -c)
+	for _ in 1 2 3 4 5; do
+		curl -sk --max-time 5 -o /dev/null --resolve app.e2e.test:443:127.0.0.1 https://app.e2e.test/e2e-acme || true
+		curl -s --max-time 5 -o /dev/null http://127.0.0.1:443/ || true
+	done
+	if [ "$(acme_log | wc -c)" = "$before" ]; then pass "requests and broken handshakes add nothing to the ACME log"; else fail "requests and broken handshakes add nothing to the ACME log"; acme_log | tail -2 | cut -c1-300; fi
+
+	# Who can get its certificate. Let's Encrypt is saved only, never applied.
+	acct=https://acme-v02.api.letsencrypt.org/acme/acct/1234567890
+	if grep -q 'Who can get its certificate' <<<"$(ui_text "$host_page")"; then fail "self-signed certificates show nothing about CAA"; else pass "self-signed certificates show nothing about CAA"; fi
+	kick2=$(vol_cat "$HOME_VOL_CADDY" caddy.json | sha256)
+	rc=$(ui_post /settings/certificates /settings/certificates --data-urlencode ca=letsencrypt --data-urlencode email=)
+	text=$(ui_text "$host_page")
+	if [ "$rc" = 303 ] && grep -q 'Who can get its certificate' <<<"$text" && grep -q 'address isn’t known yet' <<<"$text"; then pass "with Let's Encrypt saved the page asks for the account's address"; else fail "with Let's Encrypt saved the page asks for the account's address ($rc)"; fi
+	rc=$(ui_post "$host_page" /hostname/caa/account --data-urlencode hostname=app.e2e.test --data-urlencode "account=$acct/x")
+	if [ "$rc" = 400 ]; then pass "an address that isn't an account's is refused (400)"; else fail "an address that isn't an account's is refused ($rc)"; fi
+	loc=$(ui_post_loc "$host_page" /hostname/caa/account --data-urlencode hostname=app.e2e.test --data-urlencode "account=$acct")
+	if [ "$loc" = "303 /hostname?name=app.e2e.test&msg=account" ]; then pass "a pasted account address is saved"; else fail "a pasted account address is saved ($loc)"; fi
+	text=$(ui_text "$host_page")
+	# The runner's DNS may not answer for e2e.test: then the page says so.
+	if grep -q "accounturi=$acct" <<<"$text"; then pass "the page shows the CAA record to add"
+	elif grep -qE 'couldn’t be looked up|is taking a while' <<<"$text"; then pass "the page says that the CAA records couldn't be looked up"
+	else fail "the page shows the CAA record to add"; fi
+	rc=$(ui_post /settings/certificates /settings/certificates --data-urlencode ca=internal --data-urlencode email=)
+	if [ "$rc" = 303 ] && [ "$(vol_cat "$HOME_VOL_CADDY" caddy.json | sha256)" = "$kick2" ]; then pass "back to self-signed, and caddy.json was never touched"; else fail "back to self-signed, and caddy.json was never touched ($rc)"; fi
 
 	# A switch of certificate authority.
 	# Any switch to an ACME authority makes Caddy call it at once: no offline variant, so all of it is opt-in.

@@ -110,6 +110,10 @@ type quietStore struct {
 	// setup is done (the wizard's certificate hold ends once the path
 	// is up, whether or not its page is open). It must not block.
 	sampled func()
+	// after, when set, is told of each one once setup is done (SE11: the ACME
+	// account in Caddy's log, and retries stuck at the practice service). It
+	// must not block.
+	after func()
 }
 
 func (q quietStore) AddEvent(e monitor.Event) {
@@ -132,7 +136,11 @@ func (q quietStore) AddGateway(g monitor.GatewaySample) {
 }
 
 func (q quietStore) tell() {
-	if q.sampled != nil && !q.done() {
-		q.sampled()
+	tell := q.sampled
+	if q.done() {
+		tell = q.after
+	}
+	if tell != nil {
+		tell()
 	}
 }

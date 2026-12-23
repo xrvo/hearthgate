@@ -55,8 +55,8 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		EdgeHash:   s.lastEdgeHash,
 	})
 	smp, err = monitor.NewSampler(monitor.SamplerOptions{
-		Store:   quietStore{HistoryStore: store, done: s.setupDone, on: s.onMonitorEvent, sampled: s.holdSampled}, // no events before setup is done, nor while the certificate hold waits
-		Config:  s.monitorConfig,                                                                                  // nothing sampled before there is a project to watch
+		Store:   quietStore{HistoryStore: store, done: s.setupDone, on: s.onMonitorEvent, sampled: s.holdSampled, after: s.certSampled}, // no events before setup is done, nor while the certificate hold waits
+		Config:  s.monitorConfig,                                                                                                        // nothing sampled before there is a project to watch
 		Probe:   probe,
 		Gateway: gateway,
 		Edge:    edge,

@@ -4,6 +4,32 @@
   },
   "logging": {
     "logs": {
+      "acme": {
+        "writer": {
+          "output": "file",
+          "filename": "/logs/acme.log",
+          "mode": "0644",
+          "roll_size_mb": 1,
+          "roll_keep": 3,
+          "roll_compression": "none"
+        },
+        "encoder": {
+          "format": "json"
+        },
+        "level": "INFO",
+        "include": [
+          "http",
+          "tls.issuance.acme"
+        ],
+        "exclude": [
+          "http.log",
+          "http.stdlib",
+          "http.auto_https",
+          "http.acme_client",
+          "http.handlers",
+          "tls.issuance.acme.acme_client"
+        ]
+      },
       "tls": {
         "writer": {
           "output": "file",
@@ -18,7 +44,8 @@
         },
         "level": "INFO",
         "include": [
-          "tls.obtain"
+          "tls.obtain",
+          "tls.renew"
         ]
       }
     }

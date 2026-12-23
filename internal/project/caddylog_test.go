@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -438,5 +439,49 @@ func TestParseCaddyTLSLogRetryAtResetAndMonotonic(t *testing.T) {
 	wantRetry := unixF(1797162930.5).Add(60 * time.Second)
 	if !c.RetryAt.Equal(wantRetry) {
 		t.Errorf("older will-retry overwrote newer RetryAt: got %v, want %v", c.RetryAt, wantRetry)
+	}
+}
+
+// Renewals log to tls.renew, and a retry at the practice service is told
+// apart from a refusal at the real one.
+func TestParseCaddyTLSLogRenewAndPractice(t *testing.T) {
+	const host = "a.hgspike.test"
+	refused := func(logger string, ts int) string {
+		return fmt.Sprintf(`{"level":"error","ts":%d,"logger":"%s","msg":"could not get certificate from issuer","identifier":"%s","issuer":"acme-v02.api.letsencrypt.org-directory","error":"HTTP 403 urn:ietf:params:acme:error:caa - CAA record for %s prevents issuance"}`, ts, logger, host, host) + "\n"
+	}
+	retry := func(ts int, ca string) string {
+		return fmt.Sprintf(`{"level":"error","ts":%d,"logger":"tls.obtain","msg":"will retry","error":"[%s] Obtain: x (ca=%s)","attempt":2,"retrying_in":120}`, ts, host, ca) + "\n"
+	}
+	parse := func(data string) CertLog { return ParseCaddyTLSLog([]byte(data), []string{host})[host] }
+
+	c := parse(refused("tls.renew", 1797162907))
+	if !c.Failing() || c.ErrType != "caa" || c.StuckAtPractice(config.CALetsEncrypt) {
+		t.Errorf("renewal = %+v", c)
+	}
+	text, _, _ := CertCause(c, host, config.CALetsEncrypt, c.ErrAt)
+	if text != "A CAA record in a.hgspike.test's DNS doesn't allow Let's Encrypt to issue its certificate." {
+		t.Errorf("cause = %q", text)
+	}
+	c = parse(refused("tls.renew", 1797162907) + `{"ts":1797162999,"logger":"tls.renew","msg":"certificate renewed successfully","identifier":"` + host + `"}`)
+	if c.Failing() || c.OKAt.IsZero() {
+		t.Errorf("renewed = %+v", c)
+	}
+
+	c = parse(refused("tls.obtain", 1797162907) + retry(1797162907, "https://acme-v02.api.letsencrypt.org/directory"))
+	if c.StuckAtPractice(config.CALetsEncrypt) || c.RetryAt.IsZero() {
+		t.Errorf("at the real one = %+v", c)
+	}
+	stuck := refused("tls.obtain", 1797162907) + retry(1797162907, render.LetsEncryptStagingDir)
+	c = parse(stuck)
+	if !c.StuckAtPractice(config.CALetsEncrypt) || c.StuckAtPractice(config.CALetsEncryptStaging) {
+		t.Errorf("at the practice service = %+v", c)
+	}
+	text, raw, _ := CertCause(c, host, config.CALetsEncrypt, c.ErrAt)
+	if !strings.Contains(text, "refuses Let's Encrypt's practice service") || !strings.HasPrefix(raw, "Let's Encrypt (practice)'s answer") {
+		t.Errorf("cause = %q, %q", text, raw)
+	}
+	// The next refusal at the real one is no longer stuck.
+	if c = parse(stuck + refused("tls.obtain", 1797163100)); c.StuckAtPractice(config.CALetsEncrypt) {
+		t.Errorf("after a new refusal = %+v", c)
 	}
 }

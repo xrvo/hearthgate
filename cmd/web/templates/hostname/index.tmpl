@@ -3,7 +3,7 @@ view (host-status, host-body). The forms are outside the regions, so a push
 never replaces a form being used. "Stop publishing it" posts to
 POST /hostnames/remove with the config hash;
 the probe method posts to /hostname/method, "Try again now" to
-/hostname/cert/retry. */}}
+/hostname/cert/retry, the pasted account address to /hostname/caa/account. */}}
 {{define "head"}}{{if not (and .Ops .Ops.Refresh)}}<noscript><meta http-equiv="refresh" content="60"></noscript>{{end}}{{end}}
 
 {{define "content"}}{{with .Data}}<div class="pagecol dash hostpage">
@@ -63,6 +63,37 @@ the probe method posts to /hostname/method, "Try again now" to
 {{- end}}
 </div>
 </section>
+{{- with .CAA}}{{if .Show}}
+<section class="card cardp" aria-labelledby="caa-t">
+<h2 id="caa-t" class="h2">Who can get its certificate</h2>
+{{- if .Warn}}
+<div class="note warn" role="status"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/></svg><div>{{.Text}}</div></div>
+{{- else}}
+<p class="ink2">{{.Text}}</p>
+{{- end}}
+{{- if .Found}}
+<p class="small muted">DNS shows{{with .At}} on <span class="mono">{{.}}</span>{{end}}:</p>
+<ul class="hints small ink2">{{range .Found}}<li><code>{{.}}</code></li>{{end}}</ul>
+{{- end}}
+{{- if .Record}}
+<p>{{.Put}}</p>
+<pre class="term wrap">{{.Record}}</pre>
+{{- template "more" .Form}}
+{{- end}}
+{{- with .Account}}
+<p class="ink2 small">{{.}}</p>
+{{- end}}
+{{- if .Paste}}
+<pre class="term wrap">{{.Command}}</pre>
+<form method="post" action="/hostname/caa/account" class="fld">
+{{template "csrf" $.Data}}<input type="hidden" name="hostname" value="{{$.Data.Name}}">
+<label for="caa-account">Account address</label>
+<input id="caa-account" class="inp mono" type="text" name="account" spellcheck="false" autocomplete="off" maxlength="120" required placeholder="https://acme-v02.api.letsencrypt.org/acme/acct/1234567890">
+<div class="actions"><button class="btn2" type="submit">Save the address</button></div>
+</form>
+{{- end}}
+</section>
+{{- end}}{{end}}
 {{- end}}
 </div>{{end}}{{end}}
 

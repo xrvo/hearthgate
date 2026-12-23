@@ -26,6 +26,9 @@ submit button in step with the form. */}}
 <label for="email">Contact email (optional)</label>
 <input id="email" class="inp mono" type="text" name="email" spellcheck="false" autocomplete="off" value="{{.Email}}" data-current-email="{{.CurrentEmail}}">
 <p class="ink2 small">Rarely needed: Let’s Encrypt stopped sending expiry emails in 2025, and Caddy renews by itself.</p>
+{{- if .AccountKnown}}
+<p class="ink2 small">A new contact email makes a new Let’s Encrypt account at the next renewal. If a CAA record names the old account, that renewal fails until you change the record: each hostname’s page shows the new one then.</p>
+{{- end}}
 {{- template "configedit-errors" (.Errs.For "tls.email")}}
 </div>
 </div>

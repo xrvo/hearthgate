@@ -3,15 +3,18 @@
 // caddy.json sends Caddy's tls loggers to render.CaddyTLSLogFile, a file in
 // the caddy-logs volume that Hearthgate mounts read only at CaddyTLSLogPath.
 // Hearthgate reads its tail only, and treats it as untrusted: a line longer
-// than caddyLogLineMax is skipped, only tls.obtain lines for a configured
-// hostname count, and the text kept is cleaned and capped like a peer's TLS
+// than caddyLogLineMax is skipped, only tls.obtain and tls.renew lines for a
+// configured hostname count, and the text kept is cleaned and capped like a peer's TLS
 // text (cleanTLSText). The lines it reads:
 //
 //   - "could not get certificate from issuer": identifier, error =
 //     "HTTP <status> urn:ietf:params:acme:error:<type> - <detail>";
-//   - "will retry": the name is error's "[name]" prefix; retrying_in (s);
+//   - "will retry": the name is error's "[name]" prefix; retrying_in (s); the
+//     authority tried is error's "(ca=…)" (a renewal due while Caddy runs has
+//     no such line);
 //   - a rateLimited problem says "retry after <time> UTC" in its detail;
-//   - "certificate obtained successfully": identifier.
+//   - "certificate obtained successfully", "certificate renewed
+//     successfully": identifier.
 //
 // Lines whose error is "context canceled" (Caddy reloading) are ignored.
 
@@ -35,6 +38,7 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 // CaddyTLSLogPath is Caddy's TLS log as Hearthgate's container sees it.
@@ -56,11 +60,15 @@ type CertLog struct {
 	ErrStatus int
 	ErrType   string
 	ErrDetail string
+	// Practice says the last failure was at Let's Encrypt's practice service.
+	// Once a try at the real one has failed, Caddy sends every retry there
+	// first, whatever tls.ca says.
+	Practice bool
 	// RetryAt is when Caddy said it will try again.
 	RetryAt time.Time
 	// LimitedUntil is the "retry after" of a rateLimited problem.
 	LimitedUntil time.Time
-	// OKAt is the last certificate obtained.
+	// OKAt is the last certificate obtained or renewed.
 	OKAt time.Time
 }
 
@@ -75,6 +83,13 @@ func (c CertLog) RateLimited(now time.Time) bool {
 
 // CertLogs is CertLog by hostname.
 type CertLogs map[string]CertLog
+
+// StuckAtPractice reports whether Caddy's last try, for the authority ca,
+// was refused over CAA by the practice service instead: a record that names
+// home's real account refuses the practice one, so no retry gets past it.
+func (c CertLog) StuckAtPractice(ca string) bool {
+	return ca == config.CALetsEncrypt && c.Failing() && c.ErrType == "caa" && c.Practice
+}
 
 // RateLimited returns the first hostname in hosts (in order) whose
 // certificate is rate limited at now, and until when.
@@ -133,7 +148,7 @@ func ParseCaddyTLSLog(data []byte, hosts []string) CertLogs {
 
 func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 	var l tlsLogLine
-	if len(line) > caddyLogLineMax || json.Unmarshal(line, &l) != nil || l.Logger != "tls.obtain" {
+	if len(line) > caddyLogLineMax || json.Unmarshal(line, &l) != nil || (l.Logger != "tls.obtain" && l.Logger != "tls.renew") {
 		return
 	}
 	at, ok := logTime(l.TS)
@@ -141,7 +156,7 @@ func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 		return
 	}
 	switch l.Msg {
-	case "certificate obtained successfully":
+	case "certificate obtained successfully", "certificate renewed successfully":
 		if !want[l.Identifier] {
 			return
 		}
@@ -173,6 +188,7 @@ func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 			c.setError(at, caError.ReplaceAllString(l.Error, ""))
 		}
 		if !at.Before(c.ErrAt) {
+			c.Practice = strings.HasSuffix(l.Error, "(ca="+render.LetsEncryptStagingDir+")")
 			if in := l.RetryingIn; in != nil && *in >= 0 && *in <= 30*24*3600 {
 				c.RetryAt = at.Add(time.Duration(*in * float64(time.Second)))
 			}
@@ -184,7 +200,7 @@ func parseTLSLine(line []byte, want map[string]bool, out CertLogs) {
 // setError keeps a failure: the ACME problem in text when there is one,
 // else the cleaned text.
 func (c *CertLog) setError(at time.Time, text string) {
-	c.ErrAt, c.ErrStatus, c.ErrType, c.RetryAt, c.LimitedUntil = at, 0, "", time.Time{}, time.Time{}
+	c.ErrAt, c.ErrStatus, c.ErrType, c.RetryAt, c.LimitedUntil, c.Practice = at, 0, "", time.Time{}, time.Time{}, false
 	c.ErrDetail = cleanTLSText(text, maxACMEDetailRune)
 	m := acmeErrorRe.FindStringSubmatch(text)
 	if m == nil {
@@ -322,6 +338,8 @@ func CertCause(c CertLog, host, ca string, now time.Time) (text, raw string, ok 
 		text = fmt.Sprintf("%s couldn't find %s in DNS.", who, host)
 	case c.ErrType == "tls":
 		text = fmt.Sprintf("%s couldn't make a secure connection to %s through the edge.", who, host)
+	case c.StuckAtPractice(ca):
+		text = fmt.Sprintf("A CAA record in %s's DNS refuses Let's Encrypt's practice service, where Caddy retries after a failed try.", host)
 	case c.ErrType == "caa":
 		text = fmt.Sprintf("A CAA record in %s's DNS doesn't allow %s to issue its certificate.", host, who)
 	case c.ErrType == "rateLimited":
@@ -331,6 +349,9 @@ func CertCause(c CertLog, host, ca string, now time.Time) (text, raw string, ok 
 	}
 	if !limited && c.RetryAt.After(now) {
 		text += " Caddy will try again at " + ClockText(c.RetryAt, now) + "."
+	}
+	if c.Practice {
+		who = "Let's Encrypt (practice)"
 	}
 	raw = "Caddy's log, " + ClockText(c.ErrAt, now) + ": " + c.ErrDetail
 	if c.ErrType != "" {
