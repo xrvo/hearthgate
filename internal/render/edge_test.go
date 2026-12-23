@@ -172,7 +172,7 @@ func TestEdgeWireGuardConf(t *testing.T) {
 		}
 	}
 	// checkEdgePostUp enforces the exact PostUp line and refuses any
-	// extra wg-quick hooks, matching checkHomePostUp.
+	// extra wg-quick hooks, matching checkHomeHook.
 	if err := checkEdgePostUp(renderEdgeFiles(t, in, "")[EdgeWireGuardConf].Content); err != nil {
 		t.Errorf("checkEdgePostUp on rendered edge wg0.conf: %v", err)
 	}

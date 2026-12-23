@@ -130,7 +130,7 @@ func renderEdgeTunnel(in Input) (Files, error) {
 }
 
 // checkEdgePostUp is a last guard on the rendered edge wg0.conf matching
-// checkHomePostUp.
+// checkHomeHook.
 func checkEdgePostUp(conf []byte) error {
 	return checkWireGuardPostUp("render edge tunnel", EdgePostUp, conf)
 }

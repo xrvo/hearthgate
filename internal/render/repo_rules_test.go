@@ -180,30 +180,25 @@ func TestReadmeEarlyRelease(t *testing.T) {
 	}
 }
 
-// uiHostRules are README's optional host rules that keep apps on dmz and mgmt
-// away from the UI's published port, one shell command per line, built from
-// the networks and port Hearthgate uses. iptables inserts one rule per source:
-// DOCKER-USER catches what Docker forwards; INPUT catches what Docker before
-// 28 hands to docker-proxy instead. tests/e2e/dind.sh runs README's
-// lines on both of Docker's firewall backends.
-var uiHostRules = []string{
-	"iptables -I DOCKER-USER -s " + config.DMZSubnet + "," + config.MgmtSubnet +
-		" -p tcp -m conntrack --ctorigdstport " + strconv.Itoa(config.UIPort) + " --ctdir ORIGINAL -j DROP",
-	"iptables -I INPUT -s " + config.DMZSubnet + "," + config.MgmtSubnet + " -p tcp --dport " + strconv.Itoa(config.UIPort) + " -j DROP",
+// uiHostNftRules are README's optional host rules that keep every container
+// away from the UI's published port, one shell command per line: a table of
+// Hearthgate's own, before Docker's DNAT and docker-proxy see the connection,
+// that drops what doesn't come in from the LAN interface or the host itself.
+// tests/e2e/dind.sh runs README's lines on both of Docker's firewall backends.
+var uiHostNftRules = []string{
+	"nft add table inet hearthgate",
+	"nft add chain inet hearthgate ui '{ type filter hook prerouting priority mangle; policy accept; }'",
+	"nft add rule inet hearthgate ui iifname != '{ \"lo\", \"eth0\" }' fib daddr type local tcp dport " + strconv.Itoa(config.UIPort) + " drop",
 }
 
-// uiHostNftRules are the same for Docker's nftables backend, which has no
-// DOCKER-USER chain: a table of Hearthgate's own on the forward hook, whose
-// drop holds whatever Docker's tables accept.
-var uiHostNftRules = []string{
-	"nft add table ip hearthgate",
-	"nft add chain ip hearthgate forward '{ type filter hook forward priority filter; policy accept; }'",
-	"nft add rule ip hearthgate forward ip saddr '{ " + config.DMZSubnet + ", " + config.MgmtSubnet + " }'" +
-		" meta l4proto tcp ct original proto-dst " + strconv.Itoa(config.UIPort) + " ct direction original drop",
-}
+// uiHostRule is the same for hosts without nft, after "iptables " and
+// "ip6tables ". The comment names the rule, and lets every iptables version
+// tried delete it with -D (Alpine's 1.8.10 doesn't without one).
+var uiHostRule = "-t mangle -I PREROUTING ! -i eth0 -p tcp --dport " + strconv.Itoa(config.UIPort) +
+	" -m addrtype --dst-type LOCAL ! --src-type LOCAL -m comment --comment hearthgate-ui -j DROP"
 
 // TestReadmeMatchesUI: README's commands are the ones the UI renders, and its
-// host rules are exactly uiHostRules and uiHostNftRules.
+// host rules are exactly uiHostNftRules and uiHostRule.
 func TestReadmeMatchesUI(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
 	// The start-up hint in cmd/web/main.go (package main, so read its source).
@@ -219,10 +214,12 @@ func TestReadmeMatchesUI(t *testing.T) {
 			t.Errorf("README.md's %s differs from the UI's %q", what, s)
 		}
 	}
-	// README's lines starting "iptables " and "nft " (in its code blocks,
+	// README's lines starting "iptables ", "ip6tables " and "nft " (in its code blocks,
 	// which tests/e2e/dind.sh runs) are the rules, in order, with nothing
 	// extra.
-	for prefix, rules := range map[string][]string{"iptables ": uiHostRules, "nft ": uiHostNftRules} {
+	for prefix, rules := range map[string][]string{
+		"nft ": uiHostNftRules, "iptables ": {"iptables " + uiHostRule}, "ip6tables ": {"ip6tables " + uiHostRule},
+	} {
 		var got []string
 		for _, l := range strings.Split(readme, "\n") {
 			if strings.HasPrefix(l, prefix) {
