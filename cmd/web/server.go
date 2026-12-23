@@ -128,6 +128,7 @@ type serverParts struct {
 	edge   *edgeState
 	follow *followState
 	kicks  *kickState
+	caa    *caaState
 	config *configEditor
 	agents *agentEdge
 	marks  *edgeMarkControl

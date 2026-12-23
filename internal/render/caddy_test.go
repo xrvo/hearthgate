@@ -9,6 +9,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -338,9 +339,20 @@ func TestCaddyHoldKickAndTLSLog(t *testing.T) {
 	}
 	_, v = render(Input{CaddyTLSLog: true})
 	lg, _ := json.Marshal(v["logging"])
-	want := `{"logs":{"tls":{"encoder":{"format":"json"},"include":["tls.obtain"],"level":"INFO","writer":{"filename":"/logs/tls.log","mode":"0644","output":"file","roll_compression":"none","roll_keep":3,"roll_size_mb":1}}}}`
+	writer := func(name string) string {
+		return `"level":"INFO","writer":{"filename":"/logs/` + name + `","mode":"0644","output":"file","roll_compression":"none","roll_keep":3,"roll_size_mb":1}`
+	}
+	want := `{"logs":{"acme":{"encoder":{"format":"json"},"exclude":["http.log","http.stdlib","http.auto_https","http.acme_client","http.handlers","tls.issuance.acme.acme_client"],"include":["http","tls.issuance.acme"],` + writer("acme.log") +
+		`},"tls":{"encoder":{"format":"json"},"include":["tls.obtain","tls.renew"],` + writer("tls.log") + `}}}`
 	if string(lg) != want {
 		t.Errorf("logging = %s\nwant %s", lg, want)
+	}
+	// Caddy refuses a log with both lists when an include has no exclude under it.
+	acme := tlsLogging().Logs["acme"]
+	for _, inc := range acme.Include {
+		if !slices.ContainsFunc(acme.Exclude, func(ex string) bool { return strings.HasPrefix(ex, inc+".") }) {
+			t.Errorf("no exclude under %q", inc)
+		}
 	}
 	for _, in := range []Input{{CaddyHold: true, CaddyTLSLog: true}, {CaddyKick: "hg-kick-5", CaddyTLSLog: true}} {
 		_, x := render(in)

@@ -133,6 +133,9 @@ type certsData struct {
 	Limits      string
 	Errs        fieldErrors
 	Refusal     string
+	// AccountKnown is home having a Let's Encrypt account that a CAA record
+	// may name (SE11): another contact email replaces it.
+	AccountKnown bool
 }
 
 func (s *server) settingsCertsPage(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +167,7 @@ func (s *server) renderCerts(w http.ResponseWriter, r *http.Request, status int,
 	// Without app.js the warning shows until another option than Let's
 	// Encrypt was chosen; there is nothing to warn of while it is in use.
 	d.WarnHidden = d.Current.Value == config.CALetsEncrypt || (picked != config.CALetsEncrypt && picked != d.Current.Value)
+	d.AccountKnown = d.Current.Value == config.CALetsEncrypt && s.acmeAccount().Known()
 	d.EmailHidden = !isLetsEncrypt(picked) && !errs.Has("tls.email")
 	s.render(w, r, status, "settings/certificates", page{Title: "Certificates", Nav: "settings", Data: d})
 }

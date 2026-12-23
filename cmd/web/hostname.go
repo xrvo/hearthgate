@@ -1,7 +1,7 @@
 // The hostname page: GET /hostname?name=<hostname> shows how a visitor
 // reaches that hostname right now, hop by hop, then its availability and
 // round trip over the range (?range=24h|7d|30d), its certificate, how it is
-// probed, and "Stop publishing it".
+// probed, who may get its certificate (caa.go), and "Stop publishing it".
 //
 // Stopping posts to POST /hostnames/remove, which saves the change to
 // hearthgate.yml for Review and Apply. The probe method is a monitoring
@@ -65,6 +65,7 @@ type hostData struct {
 	Method hostMethod
 	Remove hostRemove
 	Retry  hostRetry // "Try again now" for a failing certificate
+	CAA    hostCAA   // who may get its certificate, by DNS
 	Msg    string
 }
 
@@ -122,6 +123,7 @@ type hostRemove struct {
 var hostMessages = map[string]string{
 	"method":        "The way this hostname is checked was changed.",
 	"retry":         "Caddy is asking for the certificate again; the answer usually comes within seconds.",
+	"account":       "Saved. The record below uses it until Caddy’s log says which account it uses.",
 	"retry-pending": "Saved for later: caddy.json has changes waiting for Apply, and Caddy asks again when Apply writes them.",
 }
 
@@ -142,6 +144,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	d.Method = hostMethod{HandshakeOnly: slices.Contains(s.monitorSettings().HandshakeOnly, name), Can: s.control != nil}
 	d.Remove = s.hostRemove()
 	d.Retry = s.hostRetry(cfg, name)
+	d.CAA = s.hostCAA(r.Context(), cfg, name)
 	s.render(w, r, http.StatusOK, hostPage, page{
 		Title: name, Nav: "hostnames", Data: d,
 		Live: s.liveOn(hostViewName, map[string]string{"name": name, "range": rg.Key}),

@@ -41,13 +41,16 @@ var (
 	caddyKickRe = regexp.MustCompile(`^` + CaddyKickPrefix + `[0-9]{1,12}$`)
 )
 
-// Caddy's TLS log, the one file Caddy writes that Hearthgate reads. The
+// Caddy's TLS and ACME logs, the files Caddy writes that Hearthgate reads. The
 // caddy-logs volume is mounted read-write at CaddyLogDir in Caddy and
-// read-only in Hearthgate (project.CaddyTLSLogPath); Caddy rolls it at 1 MB,
+// read-only in Hearthgate (project.CaddyTLSLogPath); Caddy rolls each at 1 MB,
 // keeping 3.
 const (
 	CaddyLogDir     = "/logs"
 	CaddyTLSLogFile = CaddyLogDir + "/tls.log"
+	// CaddyACMELogFile says which ACME account Caddy uses
+	// (project.CaddyACMELogPath).
+	CaddyACMELogFile = CaddyLogDir + "/acme.log"
 	// CaddyKickPrefix starts Input.CaddyKick: "hg-kick-<unix seconds>".
 	CaddyKickPrefix = "hg-kick-"
 )
@@ -60,8 +63,9 @@ type caddyConfig struct {
 	Apps    caddyApps     `json:"apps"`
 }
 
-// caddyLogging is a constant: Caddy's tls.obtain logger as JSON lines to
-// CaddyTLSLogFile, beside the default log on stderr.
+// caddyLogging is a constant: Caddy's certificate loggers as JSON lines to
+// CaddyTLSLogFile and its ACME account to CaddyACMELogFile, beside the
+// default log on stderr.
 type caddyLogging struct {
 	Logs map[string]caddyLog `json:"logs"`
 }
@@ -71,6 +75,7 @@ type caddyLog struct {
 	Encoder caddyLogEncoder `json:"encoder"`
 	Level   string          `json:"level"`
 	Include []string        `json:"include"`
+	Exclude []string        `json:"exclude,omitempty"`
 }
 
 type caddyLogWriter struct {
@@ -89,13 +94,26 @@ type caddyLogEncoder struct {
 // tlsLogging is the logging block caddy.json holds when Caddy has the
 // caddy-logs volume (Input.CaddyTLSLog).
 func tlsLogging() *caddyLogging {
-	return &caddyLogging{Logs: map[string]caddyLog{"tls": {
-		Writer: caddyLogWriter{Output: "file", Filename: CaddyTLSLogFile, Mode: "0644",
-			RollSizeMB: 1, RollKeep: 3, RollCompression: "none"},
-		Encoder: caddyLogEncoder{Format: "json"},
-		Level:   "INFO",
-		Include: []string{"tls.obtain"},
-	}}}
+	file := func(name string, include, exclude []string) caddyLog {
+		return caddyLog{
+			Writer: caddyLogWriter{Output: "file", Filename: name, Mode: "0644",
+				RollSizeMB: 1, RollKeep: 3, RollCompression: "none"},
+			Encoder: caddyLogEncoder{Format: "json"},
+			Level:   "INFO",
+			Include: include,
+			Exclude: exclude,
+		}
+	}
+	return &caddyLogging{Logs: map[string]caddyLog{
+		"tls": file(CaddyTLSLogFile, []string{"tls.obtain", "tls.renew"}, nil),
+		// Caddy names the ACME account in its http logger. Every http logger a
+		// visitor can write to is left out, so requests can't roll the file. In
+		// a file of its own, whatever else comes can't push tls.log's lines out.
+		// Caddy refuses an include here that no exclude belongs to.
+		"acme": file(CaddyACMELogFile, []string{"http", "tls.issuance.acme"}, []string{
+			"http.log", "http.stdlib", "http.auto_https", "http.acme_client", "http.handlers", "tls.issuance.acme.acme_client",
+		}),
+	}}
 }
 
 type caddyAdmin struct {
@@ -243,7 +261,7 @@ func checkCaddyInput(s *config.Settings) error {
 //     accept connections from home WireGuard's dmz address only (the one
 //     that forwards the tunnel); anyone else is refused, header or not;
 //   - no admin endpoint and no access log; with Input.CaddyTLSLog the tls
-//     loggers go to CaddyTLSLogFile as well.
+//     and ACME loggers go to files as well.
 func caddyFromSettings(s *config.Settings) caddyConfig {
 	proxy := caddyWrapper{
 		Wrapper:        "proxy_protocol",

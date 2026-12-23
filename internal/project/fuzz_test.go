@@ -219,6 +219,65 @@ func FuzzParseCaddyTLSLog(f *testing.F) {
 	})
 }
 
+// DNS answers are unauthenticated: parsing one must not panic, loop or keep
+// more than its caps.
+func FuzzParseCAAAnswer(f *testing.F) {
+	caa := append([]byte("\x00\x05issue"), CAAValue(testAccount)...)
+	f.Add(caaMsg(1, caaRR([]byte{0xc0, 12}, dnsTypeCAA, caa)...))
+	f.Add(caaMsg(2, append(caaRR([]byte{0xc0, 12}, dnsTypeCNAME, []byte{0xc0, 16}), caaRR([]byte{0xc0, 16}, dnsTypeCAA, caa)...)...))
+	f.Add(caaMsg(1, caaRR([]byte{1, 'a', 0xc0, 33}, dnsTypeCAA, caa)...))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		recs, end, _, err := parseCAAAnswer(data, 7, "app.example.com")
+		if err != nil {
+			if len(recs) > 0 {
+				t.Fatal("records with an error")
+			}
+			return
+		}
+		if len(recs) > caaMaxRecords || len(end) > 253 {
+			t.Fatalf("%d records at %q", len(recs), end)
+		}
+		JudgeCAA(recs, testAccount)
+		for _, line := range CAAText(recs) {
+			if strings.ContainsAny(line, "\x00\x1b\n\r\t") {
+				t.Fatalf("control characters: %q", line)
+			}
+		}
+	})
+}
+
+// Caddy's ACME log is untrusted: whatever it holds, only an address in Let's
+// Encrypt's own form comes out, and it survives being saved and read.
+func FuzzParseCaddyACMELog(f *testing.F) {
+	f.Add([]byte(acmeLine(1797162907.5, testAccount, "mailto:a@example.com")))
+	f.Add([]byte(acmeLine(1797162907, "https://acme-staging-v02.api.letsencrypt.org/acme/acct/5", "")))
+	f.Add([]byte(`{"logger":"http","msg":"using ACME account","ts":1e300,"account_id":"` + testAccount + `","account_contact":[1]}` + "\nnot json"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		a := ParseCaddyACMELog(data)
+		if a == (ACMEAccount{}) {
+			return
+		}
+		if !ValidACMEAccount(a.URI) || a.Source != ACMEFromLog || (a.Contact != "" && !validContact(a.Contact)) {
+			t.Fatalf("kept %+v", a)
+		}
+		if a.valid() != a {
+			t.Fatalf("%+v wouldn't survive a save", a)
+		}
+	})
+}
+
+// The saved account is read as strictly as the log.
+func FuzzParseACMEAccounts(f *testing.F) {
+	f.Add([]byte(`{"letsencrypt":{"uri":"` + testAccount + `","contact":"a@example.com","seen":"2026-12-23T00:00:00Z","source":"log","previous":"` + testAccount + `1"}}`))
+	f.Add([]byte(`{"letsencrypt":{"uri":"x"}}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		a, err := parseACMEAccounts(data)
+		if a.Known() && (err != nil || !ValidACMEAccount(a.URI) || (a.Previous != "" && !ValidACMEAccount(a.Previous))) {
+			t.Fatalf("kept %+v, %v", a, err)
+		}
+	})
+}
+
 // The edge's directory listing comes back over SSH from a machine that may
 // be someone else's: parseEdgeDir must not panic and keeps at most
 // edgeListMax non-empty names.
