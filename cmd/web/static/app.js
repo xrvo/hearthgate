@@ -14,10 +14,16 @@ const toHTML = (() => {
   return (s) => s;
 })();
 
-// swap is the only HTML sink: parses server-rendered HTML via hg-swap.
+// controlKey finds a control again after a swap.
+const controlKey = (c) => [c.tagName, c.id, c.name, c.getAttribute("href"), c.form && c.form.getAttribute("action"), c.textContent.trim()].join("|");
+
+// swap is the only HTML sink: parses server-rendered HTML via hg-swap. New
+// ages alone are no change (tick keeps them), so buttons and scroll stay put.
 function swap(el, html) {
-  if (el._hgHtml === html) return false;
-  el._hgHtml = html;
+  const key = html.replace(/(data-since="[^"]*"[^>]*>)[^<]*/g, "$1");
+  if (el._hgHtml === key) return false;
+  el._hgHtml = key;
+  const at = document.activeElement, focused = at && at !== el && el.contains(at) ? controlKey(at) : "";
   const open = new Set();
   el.querySelectorAll("details[open] > summary").forEach((s) => open.add(s.textContent.trim()));
   const t = document.createElement("template");
@@ -30,6 +36,8 @@ function swap(el, html) {
   const ct = el.querySelector("[data-toast-id]"), nt = t.content.querySelector("[data-toast-id]");
   if (ct && nt && ct.getAttribute("data-toast-id") === nt.getAttribute("data-toast-id") && ct.className === nt.className) return false;
   el.replaceChildren(t.content);
+  const again = focused && [...el.querySelectorAll("a, button, input, summary")].find((c) => controlKey(c) === focused);
+  if (again) again.focus({ preventScroll: true });
   return true;
 }
 
@@ -81,10 +89,7 @@ function scrollEnd(root) {
 scrollEnd(document);
 followGo(document);
 
-function retry() {
-  timer = setTimeout(startStream, delay);
-  delay = Math.min(delay * 2, 60000);
-}
+function retry() { timer = setTimeout(startStream, delay); delay = Math.min(delay * 2, 60000); }
 
 // Reopen a CLOSED stream after probing auth (401/redirect -> /login).
 function startStream() {
@@ -99,18 +104,13 @@ function startStream() {
     fetch("/static/app.js", { method: "HEAD", credentials: "same-origin", redirect: "manual" })
       .then((r) => {
         if (cur !== es) return;
-        if (r.status === 401 || r.type === "opaqueredirect") location.assign("/login");
-        else retry();
+        if (r.status === 401 || r.type === "opaqueredirect") location.assign("/login"); else retry();
       })
       .catch(() => { if (cur === es) retry(); });
   };
 }
 
-function stopStream() {
-  clearTimeout(timer);
-  if (es) es.close();
-  es = null;
-}
+function stopStream() { clearTimeout(timer); if (es) es.close(); es = null; }
 
 if (main && window.EventSource) {
   startStream();

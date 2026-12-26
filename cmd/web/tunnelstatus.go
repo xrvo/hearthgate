@@ -38,6 +38,7 @@ type tunnelMsg struct {
 	Post     string   // a button posting here (an SSH operation), or ""
 	Button   string   // its label
 	Update   bool     // the button sends update=1
+	TakeOver string   // the button sends takeover: the other Hearthgate's ID
 	Link     string   // a link instead of a button, or ""
 	LinkText string
 }
@@ -57,7 +58,8 @@ type tunnelInput struct {
 	Edge     *monitor.EdgeSample // the latest edge poll when SSH is on and it is fresh, else nil
 	WGPort   int
 	Change   *monitor.AddressChange
-	Updating bool // an SSH Apply is updating the edge; suppress TunnelOldFiles warning
+	Other    string // the other Hearthgate that has the edge, or ""
+	Updating bool   // an SSH Apply is updating the edge; suppress TunnelOldFiles warning
 }
 
 // tunnelMessages is the step 4 table, row by row, plus the changed address.
@@ -65,6 +67,13 @@ func tunnelMessages(in tunnelInput) []tunnelMsg {
 	var out []tunnelMsg
 	if in.Change != nil {
 		out = append(out, addressMessage(*in.Change, in.SSH))
+	}
+	if in.Other != "" && !in.Updating {
+		// This is why the tunnel is down, so nothing else is said of it.
+		return append(out, tunnelMsg{Kind: "bad", Title: "Another Hearthgate has the edge.",
+			Text: "It installed its own files and keys on the VPS, so this one’s tunnel can’t connect.",
+			More: "An edge works with one Hearthgate at a time. Taking over sends the VPS this Hearthgate’s files in place of the other’s, whose hostnames then go offline until it takes the edge back. Other files on the VPS stay as they are.",
+			Post: "/edge/push", Button: "Take over the edge", Update: true, TakeOver: in.Other})
 	}
 	if !in.Have {
 		return out
@@ -194,6 +203,7 @@ func (s *server) tunnelView(csrf string) *tunnelView {
 	if e, ok := rd.LatestEdge(); in.SSH && ok && now.Sub(e.At) <= tunnelEdgeFresh {
 		in.Edge = &e
 	}
+	in.Other = s.otherHasEdge()
 	if s.addrwatch != nil {
 		if c, ok := s.addrwatch.Change(); ok {
 			in.Change = &c

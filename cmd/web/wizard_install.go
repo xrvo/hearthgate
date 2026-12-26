@@ -603,7 +603,7 @@ func (s *server) setupSSHDeploy(w http.ResponseWriter, r *http.Request) {
 		es.setTest(nil)
 	}
 	s.wizard().ensureWatch()
-	s.startEdgeOpTo(w, r, s.installSpec(false, r.PostFormValue("confirm") == "replace", "/setup/ssh/deploy"), wizardSubRedirect(subInstall))
+	s.startEdgeOpTo(w, r, s.installSpec(false, installAnswer(r), "/setup/ssh/deploy"), wizardSubRedirect(subInstall))
 }
 
 // setupWatch is "Keep watching": the watch starts over, on Go live.
@@ -628,6 +628,7 @@ type wizInstallState struct {
 	Text              string
 	More              string // the detail behind Text
 	Replace           string // where "Replace them and install" posts, when the install asks
+	TakeOver          string // the other Hearthgate the files are from, or ""
 }
 
 // installState reads the current operation when it is the edge install, and
@@ -638,7 +639,7 @@ func (wz *wizard) installState(o *opsState) wizInstallState {
 	cur := o.cur
 	var st wizInstallState
 	if cur != nil && cur.Kind == installKind {
-		st = wizInstallState{Seen: true, Running: cur.Ended.IsZero(), OK: cur.OK, Text: cur.Result.Text, More: cur.Result.More, Replace: cur.Result.Replace}
+		st = wizInstallState{Seen: true, Running: cur.Ended.IsZero(), OK: cur.OK, Text: cur.Result.Text, More: cur.Result.More, Replace: cur.Result.Replace, TakeOver: cur.Result.TakeOver}
 	}
 	o.mu.Unlock()
 	if st.Seen {

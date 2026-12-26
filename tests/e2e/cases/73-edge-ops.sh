@@ -3,7 +3,8 @@
 #   - Edge page over SSH: read a container's logs, Restart (both edge
 #     containers restart, the web path answers again), Stop the edge (only
 #     from its confirmation; the web path goes) and Start the edge (it comes
-#     back), follow the logs and stop following.
+#     back), another Hearthgate's ID and files on the VPS and Take over the
+#     edge, follow the logs and stop following.
 #   - SSH access: the VPS gets a new host key, so SSH actions fail; the user
 #     turns SSH access off (SSH actions are refused while off), sets it up
 #     again, tests, sees the new key, trusts it (known_hosts holds the new
@@ -123,6 +124,21 @@ else
 	out=$(op_run /edge /edge/up)
 	if [ "$out" = "303 ok" ] && [ "$(edge_running)" = "nginx wireguard " ]; then pass "Start the edge starts both containers on the VPS"; else fail "Start the edge starts both containers on the VPS ($out, running: $(edge_running))"; fi
 	if wait_handshake 60 && ce2_fetch_ok app.e2e.test 90; then pass "after Start the edge the tunnel is up and app.e2e.test answers again"; else fail "after Start the edge app.e2e.test answers again"; fi
+
+	echo "-- Another Hearthgate takes the edge, and this one takes it back"
+	own=$(vps_sh "cat hearthgate/.hearthgate-owner" 2>/dev/null | tr -d '\r\n')
+	other=SHA256:AAAAg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8
+	vps_sh "cd hearthgate && echo $other > .hearthgate-owner && echo '# the other one' >> nginx/nginx.conf" >/dev/null 2>&1 || true
+	op_run /edge /edge/status >/dev/null
+	if ui_wait 60 /edge 'Another Hearthgate has the edge'; then pass "the Edge page says that another Hearthgate has the edge"; else fail "the Edge page says that another Hearthgate has the edge"; fi
+	shown=$(page /edge)
+	if ! grep -q 'Update the edge to match' <<<"$shown"; then pass "it doesn't offer Update the edge to match, which would stop"; else fail "it doesn't offer Update the edge to match"; fi
+	out=$(op_run /edge /edge/push --data-urlencode update=1)
+	if [ "$out" = "303 fail" ] && [ "$(vps_sh "cat hearthgate/.hearthgate-owner" 2>/dev/null | tr -d '\r\n')" = "$other" ]; then pass "an update that doesn't name the other Hearthgate changes nothing"; else fail "an update that doesn't name the other Hearthgate changes nothing ($out)"; fi
+	out=$(op_run /edge /edge/push --data-urlencode update=1 --data-urlencode "takeover=$(ui_field /edge takeover)")
+	if [ "$out" = "303 ok" ] && [ -n "$own" ] && [ "$(vps_sh "cat hearthgate/.hearthgate-owner" 2>/dev/null | tr -d '\r\n')" = "$own" ] && ! nginx_conf | grep -q 'the other one'; then pass "Take over the edge puts this Hearthgate's files and ID back"; else fail "Take over the edge puts this Hearthgate's files and ID back ($out)"; fi
+	if ui_wait 60 /edge 'the edge has the configuration generated at home' && ! grep -qE 'Another Hearthgate has the edge|The edge differs from' <<<"$(ui_get /edge)"; then pass "the page follows by itself: no notice, and the status agrees"; else fail "the page follows by itself"; fi
+	if ce2_fetch_ok app.e2e.test 90; then pass "after the takeover app.e2e.test answers"; else fail "after the takeover app.e2e.test answers"; fi
 
 	rc=$(ui_post /edge /edge/follow --data-urlencode service=nginx)
 	if [ "$rc" = 303 ] && ui_wait 60 /edge 'Following the nginx container' && ui_wait 60 /edge 'class="term follow"'; then pass "Follow nginx: the Edge page follows the nginx container's log"; else fail "Follow nginx: the Edge page follows the nginx container's log ($rc)"; fi

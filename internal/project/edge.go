@@ -89,6 +89,9 @@ type EdgeState struct {
 	// Load is /proc/loadavg's 1, 5 and 15 minute averages, when HasLoad.
 	HasLoad bool
 	Load    [3]float64
+	// Owner is EdgeOwnerFile's ID when it passes ValidEdgeOwnerID: which
+	// Hearthgate installed the edge last. "" when there is none.
+	Owner string
 	// MemTotal and MemAvailable are /proc/meminfo's, in bytes, when HasMem.
 	HasMem                 bool
 	MemTotal, MemAvailable uint64
@@ -133,11 +136,13 @@ func edgeStateScript(dir string, paths []string, extra string) (string, error) {
 test -f compose.yml || { echo ::absent; exit 0; }
 echo ::files
 sha256sum %s 2>/dev/null
+echo ::owner
+if [ -f %s ] && [ ! -L %s ]; then head -c 80 %s | tr -cd 'A-Za-z0-9+/:'; echo; fi
 echo ::running
 docker compose ps --services --status running || exit $?
 echo ::tunnel
 docker compose exec -T wireguard sh -c "wg show wg0 latest-handshakes; echo now; date +%%s" 2>/dev/null
-%sexit 0`, qdir, strings.Join(append([]string{"/dev/null"}, paths...), " "), extra), nil
+%sexit 0`, qdir, strings.Join(append([]string{"/dev/null"}, paths...), " "), EdgeOwnerFile, EdgeOwnerFile, EdgeOwnerFile, extra), nil
 }
 
 // reEdgePath is what a bundle path may be on the shell line that checksums
@@ -189,6 +194,10 @@ func ParseEdgeState(out string) *EdgeState {
 		case "::files":
 			if f := strings.Fields(line); len(f) == 2 && isHex(f[0]) {
 				st.Files[strings.TrimPrefix(f[1], "*")] = f[0]
+			}
+		case "::owner":
+			if st.Owner == "" && ValidEdgeOwnerID(line) {
+				st.Owner = line
 			}
 		case "::running":
 			s := strings.TrimSpace(line)

@@ -37,6 +37,15 @@ type EdgeOwner struct {
 	// Replace installs into a directory that holds files Hearthgate didn't
 	// put there: the user said so after being shown them.
 	Replace bool
+	// TakeOver is the ID of the other Hearthgate the user was told has the
+	// edge, and chose to take it over from: an EdgeOwnerFile naming it
+	// needs no question. Any other one still asks.
+	TakeOver string
+}
+
+// mayInstall reports whether an install into d goes ahead without asking.
+func (o EdgeOwner) mayInstall(d *EdgeDir) bool {
+	return o.Replace || d.Ours(o.ID) || (o.TakeOver != "" && d.HasOwner && d.Owner == o.TakeOver)
 }
 
 // reEdgeOwnerID is the grammar of EdgeOwner.ID: an SSH key's SHA256
@@ -182,9 +191,14 @@ type EdgeDirTaken struct {
 	Names []string
 	// More is how many entries there are besides Names.
 	More int
+	// Owner is the ID of the other Hearthgate whose edge this is, or "".
+	Owner string
 }
 
 func (e *EdgeDirTaken) Error() string {
+	if e.Owner != "" {
+		return "another Hearthgate installed the edge in " + edgeDirText(e.Dir) + " on the VPS, so nothing was changed there"
+	}
 	list := strings.Join(e.Names, ", ")
 	if e.More > 0 {
 		list += fmt.Sprintf(" (and %d more)", e.More)
@@ -215,7 +229,11 @@ func (d *EdgeDir) taken(dir string) *EdgeDirTaken {
 	for i, n := range names {
 		names[i] = cutName(remote.Clean(n))
 	}
-	return &EdgeDirTaken{Dir: dir, Names: names, More: d.Total - len(names)}
+	t := &EdgeDirTaken{Dir: dir, Names: names, More: d.Total - len(names)}
+	if ValidEdgeOwnerID(d.Owner) {
+		t.Owner = d.Owner
+	}
+	return t
 }
 
 // cutName cuts a name to edgeNameMaxRune runes, ending it with "…" when it

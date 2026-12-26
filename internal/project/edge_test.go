@@ -60,6 +60,16 @@ func TestEdgeStateScript(t *testing.T) {
 	}
 }
 
+// The owner is kept only when it is an ID.
+func TestEdgeStateOwner(t *testing.T) {
+	const id = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"
+	for line, want := range map[string]string{id: id, "": "", "SHA256:short": "", id + "<b>": ""} {
+		if st := ParseEdgeState("::files\n::owner\n" + line + "\n::running\nnginx\n"); st.Owner != want || !st.Running["nginx"] {
+			t.Errorf("%q: %q", line, st.Owner)
+		}
+	}
+}
+
 // No value reaches the poll's shell line unchecked. A hostile edge.ssh.dir
 // or bundle path makes no script, and the fake edge runs nothing.
 func TestEdgeStateScriptRefusesHostile(t *testing.T) {

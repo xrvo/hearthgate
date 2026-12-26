@@ -275,6 +275,9 @@ func (s *server) certFailing(logs project.CertLogs, host string) bool {
 // onMonitorEvent is the sampler's events once setup is done: the tunnel
 // back up after being down kicks Caddy when a certificate fails.
 func (s *server) onMonitorEvent(e monitor.Event) {
+	if e.Kind == monitor.EventTunnelDown && s.monitorSettings().EdgePollInterval > 0 {
+		s.kickEdgePoll() // the edge knows why: stopped, or another Hearthgate's
+	}
 	if e.Kind != monitor.EventTunnelUp {
 		return
 	}

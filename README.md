@@ -80,6 +80,8 @@ cd ~/hearthgate && docker compose up -d --remove-orphans
 
 The archive holds the edge's private key: delete it once unpacked. Hearthgate then never connects to the VPS; after a change that touches the edge, it lists the files to copy and the commands to run. See [Install the edge by hand](https://hearthgate.io/docs/guides/manual-edge/).
 
+One edge works with one Hearthgate at a time, because each has its own keys. If you point a second one (a test install, say) at the same VPS with SSH access, its Edge page and Dashboard say that another Hearthgate has the edge and offer **Take over the edge**. The other one's hostnames are offline until it takes the edge back the same way.
+
 ## Publishing an app
 
 Add the network to the app's container in its own compose file. Its database and other containers stay private.

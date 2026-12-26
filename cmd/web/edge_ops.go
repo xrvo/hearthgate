@@ -109,6 +109,11 @@ type edgeState struct {
 	test   *sshTest
 	status *edgeStatus
 	logs   *edgeLogs
+	// sentAt is when the edge last took this Hearthgate's files, and other
+	// the other Hearthgate an install found there at otherAt (edge_owner.go).
+	sentAt  time.Time
+	other   string
+	otherAt time.Time
 }
 
 // edgeStatus is the edge's last answer to "Ask the edge" or the checks.
@@ -302,16 +307,19 @@ func (s *server) edgeDownPost(w http.ResponseWriter, r *http.Request) {
 // "Update the edge to match": the edge drifted from what Hearthgate wrote,
 // or runs older images.
 func (s *server) pushSpec(update bool) opSpec {
-	return s.installSpec(update, false, "/edge/push")
+	return s.installSpec(update, project.EdgeOwner{}, "/edge/push")
 }
 
-// installSpec is pushSpec, with replace set once the user said to install
-// over files in the edge directory that Hearthgate didn't put there. When
-// it stops to ask, its result offers that, posting to from.
-func (s *server) installSpec(update, replace bool, from string) opSpec {
+// installSpec is pushSpec with the user's answer (its Replace and TakeOver)
+// to an edge directory holding files Hearthgate didn't put there. When it
+// stops to ask, its result offers that, posting to from.
+func (s *server) installSpec(update bool, answer project.EdgeOwner, from string) opSpec {
 	title, done, kind := "Installing the edge files", "The edge has the current files", "edge-push"
 	if update {
 		title, done, kind = "Updating the edge", "The edge matches home", "edge-update"
+	}
+	if answer.TakeOver != "" {
+		title, done = "Taking over the edge", "The edge is this Hearthgate’s now"
 	}
 	return s.sshSpec(opSpec{Kind: kind, Title: title, Done: done,
 		Steps: []opStep{{Key: stepPush, Title: "Update the edge"}, {Key: stepWaitTunnel, Title: "Wait for home to connect"}}},
@@ -320,7 +328,7 @@ func (s *server) installSpec(update, replace bool, from string) opSpec {
 			if err != nil {
 				return opResult{}, err
 			}
-			return s.installEdge(ctx, cfg, c, bundle, replace, from, p)
+			return s.installEdge(ctx, cfg, c, bundle, answer, from, p)
 		})
 }
 
@@ -333,11 +341,11 @@ const (
 // installEdge sends bundle (paths relative to the edge directory), records
 // what the edge has, and waits for the tunnel when it restarted. An edge
 // directory holding files Hearthgate didn't put there stops it, unless
-// replace, with a result that asks, posting to from.
-func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, replace bool, from string, p project.Progress) (opResult, error) {
-	res, err := s.sendEdgeFiles(ctx, cfg, c, bundle, replace, stepPush, p)
+// answer covers them, with a result that asks, posting to from.
+func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, answer project.EdgeOwner, from string, p project.Progress) (opResult, error) {
+	res, err := s.sendEdgeFiles(ctx, cfg, c, bundle, answer, stepPush, p)
 	if taken := (*project.EdgeDirTaken)(nil); errors.As(err, &taken) {
-		return opResult{Replace: from}, err
+		return opResult{Replace: from, TakeOver: taken.Owner}, err
 	}
 	if err != nil {
 		return opResult{Link: "/edge"}, err
@@ -358,14 +366,14 @@ func (s *server) installEdge(ctx context.Context, cfg *config.Settings, c *remot
 // marks the files the edge has now, sent or already there, in
 // edge-copied.json. Its error says whether the edge took the files; it is a
 // *project.EdgeDirTaken when the edge directory holds files Hearthgate
-// didn't put there and replace is false. The edge directory is marked with
+// didn't put there and answer doesn't cover them. The edge directory is marked with
 // Hearthgate's deploy key fingerprint, which tells its own installs apart.
-func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, replace bool, step string, p project.Progress) (*project.EdgeSend, error) {
-	k, err := s.readDeployKey()
+func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Settings, c *remote.Client, bundle render.Files, answer project.EdgeOwner, step string, p project.Progress) (*project.EdgeSend, error) {
+	id, err := s.edgeOwnerID()
 	if err != nil {
-		return nil, fmt.Errorf("Hearthgate's SSH key can't be read: %w", err)
+		return nil, err
 	}
-	owner := project.EdgeOwner{ID: strings.TrimPrefix(k.Fingerprint, "ED25519 "), Replace: replace}
+	owner := project.EdgeOwner{ID: id, Replace: answer.Replace, TakeOver: answer.TakeOver}
 	res, err := s.edge().steps.send(ctx, c, cfg, bundle, owner, step, p)
 	if res != nil {
 		if has := res.Has(); len(has) > 0 {
@@ -374,7 +382,22 @@ func (s *server) sendEdgeFiles(ctx context.Context, cfg *config.Settings, c *rem
 			}
 		}
 	}
+	if taken := (*project.EdgeDirTaken)(nil); errors.As(err, &taken) && taken.Owner != "" {
+		s.edge().foundOther(taken.Owner, s.now())
+	} else if err == nil {
+		s.edge().tookEdge(s.now())
+	}
 	return res, err
+}
+
+// edgeOwnerID is this Hearthgate's ID on the edge: its deploy key's
+// fingerprint.
+func (s *server) edgeOwnerID() (string, error) {
+	k, err := s.readDeployKey()
+	if err != nil {
+		return "", fmt.Errorf("Hearthgate's SSH key can't be read: %w", err)
+	}
+	return strings.TrimPrefix(k.Fingerprint, "ED25519 "), nil
 }
 
 // waitEdgeTunnel waits for home to connect to the edge after a send that
@@ -406,7 +429,7 @@ func sendEdgeOverSSH(ctx context.Context, o *opsState, pd *pending, p project.Pr
 		return false, errSSHOff // since the changes were reviewed
 	}
 	c := s.client(pd.cfg)
-	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), false, stepEdge, p)
+	res, err := s.sendEdgeFiles(ctx, pd.cfg, c, pd.plan.Files.WithPrefix(render.EdgePrefix), project.EdgeOwner{TakeOver: pd.takeOver}, stepEdge, p)
 	if err != nil {
 		edgeModified := res != nil && res.Copied && !(res.Restored && len(res.Sent) == 1 && res.Sent[0] == "nginx/nginx.conf")
 		return edgeModified, err
@@ -434,18 +457,23 @@ func rollbackEdgeOverSSH(ctx context.Context, o *opsState, cfg *config.Settings,
 	ctx, done := o.untilSSHOff(ctx)
 	defer done()
 	c := s.client(cfg)
-	_, err := s.sendEdgeFiles(ctx, cfg, c, prev, false, stepEdge, p)
+	_, err := s.sendEdgeFiles(ctx, cfg, c, prev, project.EdgeOwner{}, stepEdge, p)
 	if errors.Is(context.Cause(ctx), errSSHOff) {
 		return errSSHOff
 	}
 	return err
 }
 
-// edgePushPost installs the edge files; confirm=replace is the answer to
-// the question an install asks when the edge directory holds files
-// Hearthgate didn't put there. The install looks at the directory again.
+// edgePushPost installs the edge files; confirm=replace, or takeover naming
+// the other Hearthgate, is the answer to the question an install asks when
+// the edge directory holds files Hearthgate didn't put there. The install
+// looks at the directory again.
 func (s *server) edgePushPost(w http.ResponseWriter, r *http.Request) {
-	s.startEdgeOp(w, r, s.installSpec(r.PostFormValue("update") == "1", r.PostFormValue("confirm") == "replace", "/edge/push"))
+	s.startEdgeOp(w, r, s.installSpec(r.PostFormValue("update") == "1", installAnswer(r), "/edge/push"))
+}
+
+func installAnswer(r *http.Request) project.EdgeOwner {
+	return project.EdgeOwner{Replace: r.PostFormValue("confirm") == "replace", TakeOver: takeOverForm(r)}
 }
 
 // ---------------------------------------------------------------------------
@@ -490,7 +518,8 @@ func (s *server) inspectEdge(ctx context.Context, cfg *config.Settings, c *remot
 		fs = []project.Finding{{Hop: project.HopEdge, Status: project.StatusFail, Message: "could not ask the edge", Detail: err.Error()}}
 		st = nil
 	} else {
-		fs = edgeStateFindings(cfg, st, bundle, berr == nil)
+		age, herr := st.HandshakeAge()
+		fs = edgeStateFindings(cfg, st, age, herr, bundle, berr == nil, s.othersEdge(st.Owner))
 		if berr == nil && st.Installed && len(project.Differing(bundle, st.Files)) == 0 {
 			s.markEdgeCopied(bundle, bundle.Paths(), markedByPoll)
 		}
@@ -509,10 +538,18 @@ func (s *server) inspectEdge(ctx context.Context, cfg *config.Settings, c *remot
 	return st
 }
 
-// edgeStateFindings is the report of the edge, with
-// the page's actions as hints. compare is false when the edge files at home
-// can't be read.
-func edgeStateFindings(cfg *config.Settings, st *project.EdgeState, bundle render.Files, compare bool) []project.Finding {
+// othersEdge reports whether owner, an ID the edge gave, is another
+// Hearthgate's.
+func (s *server) othersEdge(owner string) bool {
+	id, err := s.edgeOwnerID()
+	return err == nil && owner != "" && owner != id
+}
+
+// edgeStateFindings is the report of the edge, with the page's actions as
+// hints. age and herr are its last handshake's age, or why there is none.
+// compare is false when the edge files at home can't be read; other says
+// another Hearthgate installed the edge last.
+func edgeStateFindings(cfg *config.Settings, st *project.EdgeState, age time.Duration, herr error, bundle render.Files, compare, other bool) []project.Finding {
 	var out []project.Finding
 	add := func(hop project.Hop, status project.Status, msg string, hints ...string) {
 		out = append(out, project.Finding{Hop: hop, Status: status, Message: msg, Hints: hints})
@@ -534,9 +571,14 @@ func edgeStateFindings(cfg *config.Settings, st *project.EdgeState, bundle rende
 	if lastStopped >= 0 {
 		out[lastStopped].Hints = []string{"start the edge: Start the edge, under Remote control", "if it stops again, read its logs there to see why"}
 	}
-	switch differ := project.Differing(bundle, st.Files); {
+	differ := project.Differing(bundle, st.Files)
+	other = other && compare && len(differ) > 0
+	switch {
 	case !compare:
 		add(project.HopNone, project.StatusSkip, "cannot compare the edge with home until the edge files are generated")
+	case other:
+		add(project.HopNone, project.StatusFail, "another Hearthgate installed the edge, with files and keys of its own",
+			"take it over: Take over the edge, at the top of the Edge page")
 	case len(differ) > 0:
 		add(project.HopNone, project.StatusFail,
 			fmt.Sprintf("the edge differs from what Hearthgate wrote: %s there (%s)", filesDiffer(len(differ)), strings.Join(differ, ", ")),
@@ -544,11 +586,13 @@ func edgeStateFindings(cfg *config.Settings, st *project.EdgeState, bundle rende
 	default:
 		add(project.HopNone, project.StatusOK, "the edge has the configuration generated at home")
 	}
-	switch age, err := st.HandshakeAge(); {
+	switch {
+	case other:
+		add(project.HopTunnel, project.StatusSkip, "tunnel: not checked, since the edge has the other Hearthgate's keys")
 	case !st.Running["wireguard"]:
 		add(project.HopTunnel, project.StatusSkip, "tunnel: not checked while the wireguard container is stopped")
-	case err != nil:
-		add(project.HopTunnel, project.StatusFail, "tunnel: "+err.Error(), project.TunnelHints(cfg)...)
+	case herr != nil:
+		add(project.HopTunnel, project.StatusFail, "tunnel: "+herr.Error(), project.TunnelHints(cfg)...)
 	case age > project.MaxHandshakeAge:
 		add(project.HopTunnel, project.StatusFail, fmt.Sprintf("tunnel: last handshake was %s ago; home is not connected", age.Round(time.Second)), project.TunnelHints(cfg)...)
 	default:
@@ -681,6 +725,7 @@ type remoteView struct {
 	Access      sshAccessView
 	Status      *edgeStatusView
 	Stale       []string // edge files changed while SSH was off
+	Other       bool     // another Hearthgate has the edge: the tunnel notice says so
 	Drift       []string // edge files changed on the VPS since Hearthgate wrote them
 	Outdated    []imageRow
 	ConfirmStop bool
@@ -690,16 +735,18 @@ type remoteView struct {
 }
 
 type edgeStatusView struct {
-	Ago   string
+	Age   monAge
+	Old   bool // from before Hearthgate last sent files: the edge is asked again
 	Lines []findingView
 }
 
 type findingView struct{ Status, Word, Message, Detail string }
 
 type edgeLogsView struct {
-	Service, Ago string
-	Lines        []string
-	Dropped      int
+	Service string
+	Age     monAge
+	Lines   []string
+	Dropped int
 }
 
 type imageRow struct{ Service, Edge, Home string }
@@ -707,19 +754,22 @@ type imageRow struct{ Service, Edge, Home string }
 func (s *server) remoteView(cfg *config.Settings, q url.Values, bundle render.Files) *remoteView {
 	v := &remoteView{Access: s.sshAccessView(cfg), ConfirmStop: q.Get("confirm") == "stop"}
 	if bundle != nil {
-		v.Stale = s.edgeStale(bundle)
-		v.Drift = s.edgeDrift(bundle)
+		if v.Other = s.otherHearthgate(bundle) != ""; !v.Other {
+			v.Stale = s.edgeStale(bundle)
+			v.Drift = s.edgeDrift(bundle)
+		}
 	}
+	status := s.edgeAnswer(cfg, bundle)
 	es := s.edge()
 	es.mu.Lock()
-	status, logs := es.status, es.logs
+	logs, sentAt := es.logs, es.sentAt
 	if logs != nil {
-		v.Logs = &edgeLogsView{Service: logs.Service, Ago: ago(s.now().Sub(logs.At)),
+		v.Logs = &edgeLogsView{Service: logs.Service, Age: s.monAge(logs.At, 0),
 			Lines: append([]string(nil), logs.Lines...), Dropped: logs.Dropped}
 	}
 	es.mu.Unlock()
 	if status != nil {
-		sv := &edgeStatusView{Ago: ago(s.now().Sub(status.At))}
+		sv := &edgeStatusView{Age: s.monAge(status.At, edgePollCadence(s.monitorSettings())), Old: status.At.Before(sentAt)}
 		for _, f := range status.Findings {
 			sv.Lines = append(sv.Lines, findingView{Status: string(f.Status), Word: statusWord(f.Status),
 				Message: edgeText(f.Message), Detail: edgeText(strings.ReplaceAll(f.Detail, "\n", " "))})
@@ -733,21 +783,46 @@ func (s *server) remoteView(cfg *config.Settings, q url.Values, bundle render.Fi
 			v.Running, v.Stopped = all, !all
 		}
 	}
-	v.Outdated = s.outdatedImages()
+	if !v.Other {
+		v.Outdated = s.outdatedImages()
+	}
 	return v
+}
+
+// edgeAnswer is the edge's latest answer: the last time the user asked, or
+// the edge poll when that is newer.
+func (s *server) edgeAnswer(cfg *config.Settings, bundle render.Files) *edgeStatus {
+	es := s.edge()
+	es.mu.Lock()
+	asked := es.status
+	es.mu.Unlock()
+	e, _, ok := s.latestEdge()
+	if !ok || (asked != nil && !e.At.After(asked.At)) {
+		return asked
+	}
+	st := &project.EdgeState{Installed: e.Installed, Files: e.Files, Running: map[string]bool{}}
+	for _, c := range e.Containers {
+		st.Running[c.Service] = c.Running
+	}
+	var herr error
+	if !e.HasHandshake {
+		herr = errors.New("home isn't connected")
+	}
+	return &edgeStatus{At: e.At, Running: st.Running,
+		Findings: edgeStateFindings(cfg, st, e.HandshakeAge, herr, bundle, bundle != nil, s.othersEdge(e.Owner))}
 }
 
 // edgeDrift lists the files of bundle (what Hearthgate last wrote,
 // edge-applied.json) that the edge had, as marked in edge-copied.json, but
 // whose checksum in an edge poll taken since differs: they were changed on
-// the VPS. A file not marked yet is waiting to be sent (edgeStale), not
+// the VPS. A poll from before the last send says nothing. A file not marked yet is waiting to be sent (edgeStale), not
 // drift; a poll from before the mark says nothing about it.
 func (s *server) edgeDrift(bundle render.Files) []string {
 	if s.store == nil {
 		return nil
 	}
-	sample, ok := s.store.LatestEdge()
-	if !ok || !sample.Installed {
+	sample, current, ok := s.latestEdge()
+	if !ok || !current || !sample.Installed {
 		return nil
 	}
 	edgeCopiedMu.Lock()
@@ -786,8 +861,8 @@ func (s *server) outdatedImages() []imageRow {
 	if s.store == nil {
 		return nil
 	}
-	sample, ok := s.store.LatestEdge()
-	if !ok {
+	sample, current, ok := s.latestEdge()
+	if !ok || !current {
 		return nil
 	}
 	images, err := project.EdgeImages()

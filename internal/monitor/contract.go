@@ -253,6 +253,10 @@ type EdgeSample struct {
 	// SHA-256, lower-case hex. A missing file has no entry.
 	Files map[string]string
 
+	// Owner is the ID of the Hearthgate that installed the edge last
+	// (project.EdgeOwnerFile), "" when the edge doesn't say.
+	Owner string
+
 	Containers []EdgeContainer // the edge's services, sorted by Service
 
 	// The edge's own view of the tunnel, as GatewaySample's fields.

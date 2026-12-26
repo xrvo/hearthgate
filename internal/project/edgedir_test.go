@@ -280,6 +280,33 @@ func TestSendEdgeAsksBeforeAForeignDir(t *testing.T) {
 		t.Fatalf("replace: %+v %v, calls %q", res, err, f.calls)
 	}
 
+	// Another Hearthgate's edge: the question names it, and only taking over
+	// from that very one goes ahead.
+	const other = "SHA256:AAAAg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"
+	id := other
+	theirs := listing([]string{"compose.yml", "nginx", "wireguard", ".hearthgate-owner"}, 4, &id)
+	for name, c := range map[string]struct {
+		takeOver string
+		ok       bool
+	}{"not asked": {"", false}, "asked of a third one": {testOwner.ID, false}, "asked of it": {other, true}} {
+		f = &fakeSender{dir: theirs, query: "::absent\n"}
+		res, err = SendEdge(context.Background(), f, cfg, files, EdgeOwner{ID: testOwner.ID, TakeOver: c.takeOver}, "push", nil)
+		if c.ok {
+			if err != nil || !res.Copied {
+				t.Errorf("%s: %+v, %v", name, res, err)
+			}
+			continue
+		}
+		if taken = nil; !errors.As(err, &taken) || taken.Owner != other || len(f.calls) != 0 || !strings.Contains(err.Error(), "another Hearthgate installed the edge in ~/hearthgate") {
+			t.Errorf("%s: %v, calls %q", name, err, f.calls)
+		}
+	}
+	// TakeOver covers no files that nobody signed.
+	f = &fakeSender{dir: foreign}
+	if _, err = SendEdge(context.Background(), f, cfg, files, EdgeOwner{ID: testOwner.ID, TakeOver: other}, "push", nil); !errors.As(err, &taken) || taken.Owner != "" || len(f.calls) != 0 {
+		t.Errorf("unsigned files: %v", err)
+	}
+
 	// An edge installed before the owner file, already up to date: no
 	// question, and the owner file alone is written.
 	f = &fakeSender{dir: listing([]string{"compose.yml", "nginx", "wireguard"}, 3, nil), query: queryAnswer(files, nil)}

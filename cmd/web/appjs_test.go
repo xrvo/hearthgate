@@ -172,8 +172,9 @@ func TestAppJSFollowsDataGo(t *testing.T) {
 func TestAppJSSC5(t *testing.T) {
 	code := stripJSComments(appJSSource(t))
 	for _, want := range []string{
-		`if (el._hgHtml === html) return false`,
-		`el._hgHtml = html`,
+		`if (el._hgHtml === key) return false`,
+		`el._hgHtml = key`,
+		`again.focus({ preventScroll: true })`,
 		`"details[open] > summary"`,
 		`"details > summary"`,
 		`s.parentElement.open = true`,

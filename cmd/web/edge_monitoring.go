@@ -40,6 +40,7 @@ import (
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/render"
 	"github.com/xrvo/hearthgate/internal/web/chart"
 )
 
@@ -51,7 +52,40 @@ func init() {
 	views.Register(edgeLiveView())
 }
 
+// livePart is a region the page draws from its own data: template part, with
+// what data picks of it.
+func livePart(id, part string, data func(edgeView) any) view.Region[*server] {
+	return view.Region[*server]{ID: id, On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicPending | view.TopicProgress,
+		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+			cfg, err := readConfig(s.dir)
+			if err != nil {
+				return "", nil
+			}
+			d := data(s.edgeData(cfg, url.Values{}, in.CSRF)) // no file is open, so no key is in it
+			if d == nil {
+				return "", nil
+			}
+			return s.fragment("edge/index", part, d)
+		}}
+}
+
 func edgeLiveView() view.View[*server] {
+	whole := func(v edgeView) any { return v }
+	parts := []view.Region[*server]{
+		livePart("edge-needs", "edge-needs", whole),
+		livePart("edge-notices", "edge-notices", whole),
+		livePart("edge-state", "edge-state", whole),
+		livePart("edge-logs", "edge-logs", whole),
+		livePart("edge-files", "edge-files", whole),
+	}
+	for i := range edgeFiles {
+		parts = append(parts, livePart(fmt.Sprintf("edge-file-%d", i), "edge-file", func(v edgeView) any {
+			if i >= len(v.Files) {
+				return nil
+			}
+			return v.Files[i]
+		}))
+	}
 	region := func(id string, on view.Topic, part string, data func(m *edgeMon) any) view.Region[*server] {
 		return view.Region[*server]{ID: id, On: on,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
@@ -66,7 +100,7 @@ func edgeLiveView() view.View[*server] {
 				return s.partial(part, d)
 			}}
 	}
-	return view.View[*server]{Name: edgeLiveName, Regions: []view.Region[*server]{
+	return view.View[*server]{Name: edgeLiveName, Regions: append(parts, []view.Region[*server]{
 		{ID: "edge-tunnel", On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.partial("tunnel-status", s.tunnelView(in.CSRF))
@@ -92,7 +126,7 @@ func edgeLiveView() view.View[*server] {
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.edgeSSHResult(in)
 			}},
-	}, Params: []string{"setup", "user", "host", "port"}}
+	}...), Params: []string{"setup", "user", "host", "port"}}
 }
 
 // edgeSSHResult renders the edge-ssh region: the SSH setup as the page
@@ -170,12 +204,11 @@ func shortSpan(d time.Duration) string {
 
 func (s *server) edgeMon(cfg *config.Settings, csrf string) *edgeMon {
 	m := &edgeMon{}
-	var stale []string
-	filesOK := false
-	if bundle, err := s.readEdgeFiles(); err == nil {
-		stale, filesOK = s.edgeStale(bundle), true
+	bundle, err := s.readEdgeFiles()
+	if err != nil {
+		bundle = nil
 	}
-	m.Home = s.monHome(cfg, stale, filesOK)
+	m.Home = s.monHome(cfg, bundle)
 	if cfg.Edge.SSH != nil {
 		m.VPS = s.monVPS(cfg)
 		m.Follow = s.follow().view(s, csrf)
@@ -183,7 +216,8 @@ func (s *server) edgeMon(cfg *config.Settings, csrf string) *edgeMon {
 	return m
 }
 
-func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *monHome {
+// monHome is the four tiles; bundle is nil without edge files.
+func (s *server) monHome(cfg *config.Settings, bundle render.Files) *monHome {
 	now := s.now()
 	st := s.monitorSettings()
 	rd := s.reader()
@@ -319,9 +353,18 @@ func (s *server) monHome(cfg *config.Settings, stale []string, filesOK bool) *mo
 	if cfg.Edge.SSH != nil {
 		ef.Src = "Compared over SSH with every poll"
 	}
+	var stale, drift []string
+	other := false
+	if bundle != nil {
+		stale, drift, other = s.edgeStale(bundle), s.edgeDrift(bundle), s.otherHearthgate(bundle) != ""
+	}
 	switch {
-	case !filesOK:
+	case bundle == nil:
 		ef.Value, ef.Sub = "Not generated", "Finish the setup or apply the pending changes"
+	case other:
+		ef.Value, ef.Dot, ef.Sub = "Not from here", "d-bad", "another Hearthgate installed its own"
+	case len(drift) > 0:
+		ef.Value, ef.Dot, ef.Sub = filesDiffer(len(drift)), "d-warn", "changed on the VPS since Hearthgate installed them"
 	case len(stale) > 0:
 		ef.Value, ef.Dot = plural(len(stale), "file")+" changed", "d-warn"
 		ef.Sub = "waiting to be copied to the VPS"

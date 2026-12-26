@@ -107,6 +107,9 @@ type pending struct {
 	// run what they need, before home is waited for: it keeps them as applied
 	// and writes home's half of the tunnel. nil does nothing.
 	edgeTook func() error
+	// takeOver is the other Hearthgate the user, told of it, takes the edge
+	// over from (project.EdgeOwner.TakeOver), or "".
+	takeOver string
 }
 
 // home and edge split the changes by side.
@@ -365,6 +368,7 @@ type reviewData struct {
 	EdgeNext []string
 	EdgeDir  string
 	Tunnel   bool
+	TakeOver string // the other Hearthgate Apply takes the edge over from, or ""
 	SSH      bool
 	Busy     bool // an operation runs: Apply waits
 	Moved    bool // Apply refused: the changes moved since the page was shown
@@ -437,6 +441,15 @@ func edgeSummaryText(edge project.Changes, ssh bool) string {
 	return "Apply sends " + plural(len(edge), "file") + " over SSH and " + what + "."
 }
 
+// takeOver is the other Hearthgate that has the edge, when applying pd sends
+// the edge files over SSH.
+func (o *opsState) takeOver(pd *pending) string {
+	if pd.cfg.Edge.SSH == nil || len(pd.edge()) == 0 {
+		return ""
+	}
+	return o.s.otherHasEdge()
+}
+
 func (o *opsState) buildReviewData(pd *pending, csrf, back string, moved bool) reviewData {
 	d := reviewData{
 		CSRF:    csrf,
@@ -451,6 +464,7 @@ func (o *opsState) buildReviewData(pd *pending, csrf, back string, moved bool) r
 	home, edge := pd.home(), pd.edge()
 	d.HomeSummary = homeSummaryText(home)
 	d.EdgeSummary = edgeSummaryText(edge, d.SSH)
+	d.TakeOver = o.takeOver(pd)
 	d.EdgeNext = commands(edge)
 	d.Tunnel = needs(home, render.ActionHomeWireGuard) || needs(edge, render.ActionEdgeRestartWireGuard) ||
 		needs(edge, render.ActionEdgeUp)
@@ -534,6 +548,7 @@ func (s *server) applyChanges(w http.ResponseWriter, r *http.Request) {
 		s.message(w, r, http.StatusOK, "Nothing to apply", "The home and edge files already match hearthgate.yml.")
 		return
 	}
+	pd.takeOver = takeOverForm(r)
 	if _, err := s.ops.start(s.ops.applySpec(pd)); err != nil {
 		s.message(w, r, http.StatusConflict, "Another operation is running",
 			"Only one operation runs at a time. Wait for the one in the top bar to finish, then apply again.")

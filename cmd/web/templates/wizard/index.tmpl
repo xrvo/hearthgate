@@ -291,7 +291,7 @@ the button is pressed. A live region (setup-run). Data: wizPage. */}}
 {{- else if .Seen}}
 <div class="note bad" role="alert"><div><strong>The edge isn’t installed.</strong> {{with .Text}}{{.}}{{else}}The output says why.{{end}}{{template "more" .More}}</div></div>
 {{- if .Replace}}
-<form class="actions" method="post" action="/setup/ssh/deploy">{{template "csrf" $}}<input type="hidden" name="confirm" value="replace"><button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Replace them and install</button><span class="hint">Hearthgate writes its own files over any of the same name and leaves the others as they are.</span></form>
+<form class="actions" method="post" action="/setup/ssh/deploy">{{template "csrf" $}}{{if .TakeOver}}<input type="hidden" name="takeover" value="{{.TakeOver}}"><button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Take over the edge</button><span class="hint">An edge works with one Hearthgate at a time: the other one’s hostnames go offline.</span>{{else}}<input type="hidden" name="confirm" value="replace"><button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Replace them and install</button><span class="hint">Hearthgate writes its own files over any of the same name and leaves the others as they are.</span>{{end}}</form>
 {{- else}}
 <form class="actions" method="post" action="/setup/ssh/deploy">{{template "csrf" $}}<button class="btn" type="submit"{{if $.Install.Busy}} disabled{{end}}>Install again</button></form>
 {{- end}}

@@ -148,6 +148,9 @@ type opResult struct {
 	// install stopped because the edge directory holds files Hearthgate
 	// didn't put there; "" otherwise.
 	Replace string
+	// TakeOver, with Replace, is the ID of the other Hearthgate those files
+	// are from: the form takes the edge over from it.
+	TakeOver string
 	// Failed ends the operation as failed even though Run returned no
 	// error, with FailTitle as its heading (checks that failed).
 	Failed    bool
@@ -974,6 +977,7 @@ type toastView struct {
 	ID      string
 	Title   string
 	Summary string
+	Asks    bool // the panel has a question to answer
 	CSRF    string
 	Back    string
 }
@@ -1014,6 +1018,7 @@ func (o *opsState) toast(csrf, back string) toastView {
 		ID:      run.ID,
 		Title:   opOutcomeTitle(run),
 		Summary: summary,
+		Asks:    run.Result.Replace != "",
 		CSRF:    csrf,
 		Back:    back,
 	}
@@ -1039,6 +1044,7 @@ type panelView struct {
 	Pending        *reviewData
 	Copy           *copyData
 	RetryHash      string // non-empty in fail mode when a rolled-back Apply can be retried
+	TakeOver       string // with RetryHash: the other Hearthgate that has the edge
 	NothingPending bool   // true in fail mode when Apply applied everything and only checks failed
 	Recent         []recentItem
 }
@@ -1088,7 +1094,7 @@ func (o *opsState) panel(csrf, back string, moved, standalone bool, tab string) 
 		}
 		if op.Kind == "apply" && !op.Result.Failed {
 			if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
-				v.RetryHash = pd.hash
+				v.RetryHash, v.TakeOver = pd.hash, o.takeOver(pd)
 			}
 		}
 		return v

@@ -114,6 +114,7 @@ func sampleOf(at time.Time, st *project.EdgeState, paths []string) EdgeSample {
 	if !st.Installed {
 		return s
 	}
+	s.Owner = st.Owner
 	s.Files = map[string]string{}
 	for _, path := range paths {
 		if sum, ok := st.Files[path]; ok && len(sum) == sha256.Size*2 {

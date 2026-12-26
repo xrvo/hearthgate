@@ -455,16 +455,29 @@ func (v edgeView) HasStale() bool { return len(v.Stale) > 0 }
 
 func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	v := edgeView{CSRF: mustSession(r).csrf, Busy: s.ops.running()}
-	if m, ok := edgeMessages[q.Get("msg")]; ok {
-		v.Note = &edgeNote{m.Class, m.Text}
-	}
+	csrf := mustSession(r).csrf
 	cfg, err := readConfig(s.dir)
 	if err != nil {
-		v.Err = edgeConfigError(err)
+		v := edgeView{CSRF: csrf, Busy: s.ops.running(), Err: edgeConfigError(err)}
+		if m, ok := edgeMessages[q.Get("msg")]; ok {
+			v.Note = &edgeNote{m.Class, m.Text}
+		}
 		s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v})
 		return
 	}
+	v := s.edgeData(cfg, q, csrf)
+	if m, ok := edgeMessages[q.Get("msg")]; ok {
+		v.Note = &edgeNote{m.Class, m.Text}
+	}
+	// Monitoring slots and live view.
+	v.Mon = s.edgeMon(cfg, v.CSRF)
+	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, edgeLiveParams(q))})
+}
+
+// edgeData is the page's data but for the monitoring, for the query q. Only
+// a q that asks for a file has its content, and its keys only with keys=1.
+func (s *server) edgeData(cfg *config.Settings, q url.Values, csrf string) edgeView {
+	v := edgeView{CSRF: csrf, Busy: s.ops.running()}
 	v.Address, v.SSH, v.SSHOn = cfg.Edge.Address, cfg.SSHTarget(), cfg.Edge.SSH != nil
 	for _, p := range cfg.Publish {
 		v.Hosts = append(v.Hosts, p.Hostname)
@@ -498,9 +511,7 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v.Setup = s.setupView(cfg, q)
 	}
-	// Monitoring slots and live view.
-	v.Mon = s.edgeMon(cfg, v.CSRF)
-	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, edgeLiveParams(q))})
+	return v
 }
 
 func contains(list []string, s string) bool {

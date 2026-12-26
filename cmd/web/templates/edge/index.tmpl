@@ -22,9 +22,7 @@ a live region. */}}
 <div class="card cardp"><p>{{.Err}}</p></div>
 {{- else}}
 <div id="edge-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>
-{{- if and .HasStale (not .SSHOn)}}
-<p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed: copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS, under Edge files below.</p>
-{{- end}}
+<div id="edge-needs" class="wresult" data-live>{{template "edge-needs" .}}</div>
 
 {{/* "What Hearthgate sees from home" tiles go here, above Remote control.
 They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
@@ -33,59 +31,12 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{- if .SSHOn}}{{with .Remote}}
 <section class="card cardp remote" aria-labelledby="rc-t">
 <div class="sechead"><h2 id="rc-t" class="h2">Remote control</h2></div>
-{{- if .Stale}}
-<div class="note warn">
-<p><strong>The edge may not have the current files.</strong> {{if eq (len .Stale) 1}}One changed{{else}}They changed{{end}} while SSH was off: {{range $i, $f := .Stale}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
-<form method="post" action="/edge/push">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Install the edge files</button></form>
-</div>
-{{- end}}
-{{- if .Drift}}{{/* Drift from what Hearthgate wrote (edge-applied.json) */}}
-<div class="note warn">
-<p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
-<form method="post" action="/edge/push">{{template "csrf" $.Data}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Update the edge to match</button></form>
-</div>
-{{- end}}
-{{- if .Outdated}}
-<div class="note info wcol">
-<strong>The edge runs older images than home</strong>
-<p>Updating restarts the edge, so the published hostnames go offline for a few seconds.</p>
-<table class="tbl"><thead><tr><th scope="col">Container</th><th scope="col">On the edge</th><th scope="col">Home names</th></tr></thead><tbody>
-{{- range .Outdated}}
-<tr><td><strong>{{.Service}}</strong></td><td class="mono">{{.Edge}}</td><td class="mono">{{.Home}}</td></tr>
-{{- end}}
-</tbody></table>
-<form method="post" action="/edge/push">{{template "csrf" $.Data}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Update the edge to match</button></form>
-</div>
-{{- end}}
+<div id="edge-notices" class="wresult" data-live>{{template "edge-notices" $.Data}}</div>
 
 {{/* Container rows and VPS meters (defined by partials/edge-monitoring.tmpl). */}}
 {{block "edge-remote-monitoring" $.Data}}{{end}}
 
-<div class="edge-status">
-<h3 class="h3">Status</h3>
-{{- with .Status}}
-<p class="small muted">The edge’s answer {{.Ago}}.</p>
-<ul class="findings">
-{{- range .Lines}}
-<li class="finding f-{{.Status}}"><span class="fword">{{.Word}}</span> {{.Message}}{{with .Detail}} <span class="small muted">{{.}}</span>{{end}}</li>
-{{- end}}
-</ul>
-{{- else}}
-<p class="small muted">Not asked yet since Hearthgate started.</p>
-{{- end}}
-<form method="post" action="/edge/status">{{template "csrf" $.Data}}<button class="btnq" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Ask the edge</button></form>
-</div>
-
-<div class="actions">
-{{- if not .Stopped}}
-<form method="post" action="/edge/restart">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Restart</button></form>
-<a class="btn2" href="/edge?confirm=stop">Stop the edge</a>
-{{- end}}
-{{- if not .Running}}
-<form method="post" action="/edge/up">{{template "csrf" $.Data}}<button class="btn" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Start the edge</button></form>
-{{- end}}
-<form method="post" action="/edge/check">{{template "csrf" $.Data}}<button class="btn2" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Run all checks</button></form>
-</div>
+<div id="edge-state" class="pagecol" data-live>{{template "edge-state" $.Data}}</div>
 {{- if .ConfirmStop}}
 <div class="note bad wcol" role="alert">
 <strong>Stop the edge on {{$.Data.SSH}}?</strong>
@@ -94,19 +45,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 </div>
 {{- end}}
 
-<div class="edge-logs">
-<div class="sechead"><h3 class="h3">Logs</h3>
-<form method="post" action="/edge/logs" class="seg">{{template "csrf" $.Data}}<button type="submit" name="service" value="wireguard"{{if $.Data.Busy}} disabled{{end}} data-busy>wireguard</button><button type="submit" name="service" value="nginx"{{if $.Data.Busy}} disabled{{end}} data-busy>nginx</button></form>
-</div>
-{{- with .Logs}}
-<p class="small muted">The last {{len .Lines}} lines of the {{.Service}} container, read {{.Ago}}{{if .Dropped}}; {{.Dropped}} older lines dropped{{end}}.</p>
-<pre class="term">{{range .Lines}}{{.}}
-{{end}}</pre>
-{{- else}}
-<p class="small muted">Pick a container to read the last lines of its log.</p>
-{{- end}}
-<p class="hint">Output from the VPS is shown as plain text: colours stripped, long lines cut, never turned into links or actions.</p>
-</div>
+<div id="edge-logs" class="edge-logs" data-live>{{template "edge-logs" $.Data}}</div>
 
 <div class="edge-access">
 <h3 class="h3">SSH access</h3>
@@ -156,7 +95,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{- end}}
 
 <section class="card cardp" aria-labelledby="ef-t">
-<div class="sechead"><h2 id="ef-t" class="h2">Edge files</h2>{{if not .FilesErr}}<span class="pill {{if .HasStale}}p-warn{{else}}p-ok{{end}}">{{if .HasStale}}The edge needs updating{{else}}Up to date{{end}}</span>{{end}}</div>
+<div class="sechead"><h2 id="ef-t" class="h2">Edge files</h2><span id="edge-files" data-live>{{template "edge-files" .}}</span></div>
 {{- if .SSHOn}}
 <p class="hint">Hearthgate installs these over SSH.</p>
 {{- else}}
@@ -169,11 +108,11 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 {{- if .SSHOn}}<details class="more"{{if $open}} open{{end}}><summary>Copy them by hand instead</summary>{{end}}
 <p class="hint">The first time, make the directories:</p>
 <pre class="term">{{.Commands.Mkdir}}</pre>
-{{- range .Files}}
+{{- range $i, $f := .Files}}
 <div class="file">
 <div class="fileh">
 <span><span class="mono small">{{.VPSPath}}</span> <span class="small muted">{{.What}}</span></span>
-<span class="pill {{if .Changed}}p-warn{{else}}p-ok{{end}}">{{if .Changed}}Changed: copy it{{else}}On the edge{{end}}</span>
+<span id="edge-file-{{$i}}" data-live>{{template "edge-file" .}}</span>
 {{- if .Secret}}<span class="pill p-bad">Holds the edge’s keys</span>{{end}}
 {{- if .Open}}<a class="btnq" href="/edge">Hide</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}">View</a>{{end}}
 </div>
@@ -249,3 +188,86 @@ runs and ends. Data: edgeView with Setup. */}}
 {{- if not .Ready}}<span class="hint">Test the connection first.</span>{{end}}
 </div>
 {{- end}}{{end}}
+
+{{/* The parts of the page that follow what happens: live regions of the
+"edge" view, rendered from the page's own data (edgeView, as livePart
+builds it for /live: no file is open there, so no key is in it). */}}
+{{define "edge-needs"}}{{- if and .HasStale (not .SSHOn)}}
+<p class="note warn" role="status"><strong>The edge needs updating.</strong> {{len .Stale}} edge {{if eq (len .Stale) 1}}file{{else}}files{{end}} changed: copy {{if eq (len .Stale) 1}}it{{else}}them{{end}} to the VPS, under Edge files below.</p>
+{{- end}}{{end}}
+
+{{define "edge-notices"}}{{with .Remote}}
+{{- if .Stale}}
+<div class="note warn">
+<p><strong>The edge may not have the current files.</strong> {{if eq (len .Stale) 1}}One changed{{else}}They changed{{end}} while SSH was off: {{range $i, $f := .Stale}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
+<form method="post" action="/edge/push">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Install the edge files</button></form>
+</div>
+{{- end}}
+{{- if .Drift}}{{/* Drift from what Hearthgate wrote (edge-applied.json) */}}
+<div class="note warn">
+<p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
+<form method="post" action="/edge/push">{{template "csrf" $}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Update the edge to match</button></form>
+</div>
+{{- end}}
+{{- if .Outdated}}
+<div class="note info wcol">
+<strong>The edge runs older images than home</strong>
+<p>Updating restarts the edge, so the published hostnames go offline for a few seconds.</p>
+<table class="tbl"><thead><tr><th scope="col">Container</th><th scope="col">On the edge</th><th scope="col">Home names</th></tr></thead><tbody>
+{{- range .Outdated}}
+<tr><td><strong>{{.Service}}</strong></td><td class="mono">{{.Edge}}</td><td class="mono">{{.Home}}</td></tr>
+{{- end}}
+</tbody></table>
+<form method="post" action="/edge/push">{{template "csrf" $}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Update the edge to match</button></form>
+</div>
+{{- end}}
+{{- end}}{{end}}
+
+{{define "edge-state"}}{{with .Remote}}<div class="edge-status">
+<h3 class="h3">Status</h3>
+{{- with .Status}}
+{{- if .Old}}
+<p class="small muted">Hearthgate has sent the edge its files since it last answered, and is asking it again …</p>
+{{- else}}
+<p class="small muted">The edge’s answer <span data-since="{{.Age.Since}}">{{.Age.Text}}</span>.</p>
+<ul class="findings">
+{{- range .Lines}}
+<li class="finding f-{{.Status}}"><span class="fword">{{.Word}}</span> {{.Message}}{{with .Detail}} <span class="small muted">{{.}}</span>{{end}}</li>
+{{- end}}
+</ul>
+{{- end}}
+{{- else}}
+<p class="small muted">Not asked yet since Hearthgate started.</p>
+{{- end}}
+<form method="post" action="/edge/status">{{template "csrf" $}}<button class="btnq" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Ask the edge</button></form>
+</div>
+
+<div class="actions">
+{{- if not .Stopped}}
+<form method="post" action="/edge/restart">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Restart</button></form>
+<a class="btn2" href="/edge?confirm=stop">Stop the edge</a>
+{{- end}}
+{{- if not .Running}}
+<form method="post" action="/edge/up">{{template "csrf" $}}<button class="btn" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Start the edge</button></form>
+{{- end}}
+<form method="post" action="/edge/check">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Run all checks</button></form>
+</div>
+{{- end}}{{end}}
+
+{{define "edge-logs"}}{{with .Remote}}<div class="sechead"><h3 class="h3">Logs</h3>
+<form method="post" action="/edge/logs" class="seg">{{template "csrf" $}}<button type="submit" name="service" value="wireguard"{{if $.Busy}} disabled{{end}} data-busy>wireguard</button><button type="submit" name="service" value="nginx"{{if $.Busy}} disabled{{end}} data-busy>nginx</button></form>
+</div>
+{{- with .Logs}}
+<p class="small muted">The last {{len .Lines}} lines of the {{.Service}} container, read <span data-since="{{.Age.Since}}">{{.Age.Text}}</span>{{if .Dropped}}; {{.Dropped}} older lines dropped{{end}}.</p>
+<pre class="term">{{range .Lines}}{{.}}
+{{end}}</pre>
+{{- else}}
+<p class="small muted">Pick a container to read the last lines of its log.</p>
+{{- end}}
+<p class="hint">Output from the VPS is shown as plain text: colours stripped, long lines cut, never turned into links or actions.</p>
+{{- end}}{{end}}
+
+{{define "edge-files"}}{{if not .FilesErr}}<span class="pill {{if .HasStale}}p-warn{{else}}p-ok{{end}}">{{if .HasStale}}The edge needs updating{{else}}Up to date{{end}}</span>{{end}}{{end}}
+
+{{/* Data: edgeFileView. */}}
+{{define "edge-file"}}<span class="pill {{if .Changed}}p-warn{{else}}p-ok{{end}}">{{if .Changed}}Changed: copy it{{else}}On the edge{{end}}</span>{{end}}

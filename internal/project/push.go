@@ -196,7 +196,8 @@ const edgeNginxKept = ".nginx.conf.old"
 //
 // Before anything else it lists the edge directory (ListEdgeDir): one that
 // holds files Hearthgate didn't put there (EdgeDir.Ours) stops the send with
-// *EdgeDirTaken unless owner.Replace is set. Replacing writes Hearthgate's
+// *EdgeDirTaken unless owner.Replace is set, or owner.TakeOver names the
+// Hearthgate that installed them. Replacing writes Hearthgate's
 // files over those of the same name and leaves the others. Every send writes
 // owner.ID in EdgeOwnerFile; when no file differs, that file alone is
 // written if it doesn't hold owner.ID.
@@ -227,10 +228,14 @@ func SendEdge(ctx context.Context, c EdgeSender, cfg *config.Settings, edge rend
 	if err != nil {
 		return res, fmt.Errorf("the edge didn't take its new files: %w", err)
 	}
-	if !ld.Ours(owner.ID) {
-		if !owner.Replace {
-			return res, ld.taken(dir)
-		}
+	if !owner.mayInstall(ld) {
+		return res, ld.taken(dir)
+	}
+	switch {
+	case ld.Ours(owner.ID):
+	case ValidEdgeOwnerID(ld.Owner):
+		log("Another Hearthgate installed this edge: taking it over, as you asked.")
+	default:
 		log("It holds files Hearthgate didn't put there: installing over them, as you asked. Files with other names stay as they are.")
 	}
 	log(fmt.Sprintf("Comparing the edge files with %s:%s ...", cfg.SSHTarget(), dir))
