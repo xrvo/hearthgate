@@ -10,7 +10,35 @@ after edgeText has cleaned and cut it. */}}
 {{define "edge-monitoring"}}{{with .Mon}}<section class="pagecol" aria-labelledby="see-t">
 <div class="sechead"><h2 id="see-t" class="h2">What Hearthgate sees from home</h2><span class="small muted">These need no SSH</span></div>
 <div id="edge-home" data-live>{{template "edge-home" .Home}}</div>
-</section>{{end}}{{end}}
+</section>{{end}}
+{{- with .History}}
+<section class="pagecol" id="history" aria-labelledby="hi-t">
+<div class="sechead ranges"><h2 id="hi-t" class="h2">History</h2><div class="seg" role="group" aria-label="Time range">
+{{- range .Ranges}}<a href="/edge?range={{.Key}}#history"{{if .On}} aria-current="page"{{end}}>{{.Short}}</a>{{end -}}
+</div></div>
+<div id="edge-history" class="card cardp" data-live>{{template "edge-history" .Body}}</div>
+</section>
+{{- end}}{{end}}
+
+{{define "edge-history"}}<div class="hist">
+<span class="lbl">The tunnel, connected · {{.Range.Label}}</span>
+<span class="gline"><strong class="tv">{{.Up}}</strong><span class="small ink2">{{.UpSub}}</span></span>
+{{.Strip}}
+</div>
+{{- if .SSH}}
+<div class="histgrid">
+{{- range .Charts}}
+<div class="hist">
+<span class="lbl">{{.Label}}</span>
+<span class="gline"><strong class="tv">{{.Value}}</strong><span class="small ink2">{{.Sub}}</span></span>
+{{.Chart}}
+</div>
+{{- end}}
+</div>
+<p class="hint">Data to and from visitors is what the tunnel carried, with a little overhead: Hearthgate’s checks and your monitoring agents go through it too.{{with .VPS}} {{.}} That is closest to what a provider counts: visitors’ data passes through the VPS twice, in and out.{{end}} <a href="/settings/monitoring#mon-traffic">Set a monthly allowance</a></p>
+{{- else}}
+<p class="hint">With SSH access, this also shows the data sent and received, and the VPS’s memory and disk over time.</p>
+{{- end}}{{end}}
 
 {{/* No "·" here: .age::before in app.css puts it in. */}}
 {{define "edge-age"}}{{if .Has}} <span class="age{{if .Stale}} stale{{end}}" data-since="{{.Since}}" data-stale-after="{{.StaleAfter}}">{{.Text}}</span>{{end}}{{end}}

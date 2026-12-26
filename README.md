@@ -110,6 +110,8 @@ Monitoring hubs at home, such as [Beszel](https://beszel.dev), can reach agents 
 
 The **Dashboard** shows, measured from home, whether a visitor can reach each hostname and, if not, which hop is broken: the tunnel, the edge's files, each agent, or the hostname itself. When something fails it says what to do. See [Troubleshooting](https://hearthgate.io/docs/guides/troubleshooting/) for each message.
 
+It also keeps a history of outages and, with SSH access, of the data that goes through the tunnel. The **Edge** page adds the tunnel's uptime and the VPS's memory and disk. If your provider includes a monthly amount of traffic, enter it under **Settings → Monitoring** to see how much is used. These are totals that the VPS counts: Hearthgate doesn't log who visits or what they open, and a taken-over VPS could report wrong numbers.
+
 Home's WireGuard applies every new `wg0.conf` by itself within a few seconds: after the wizard, a restore, Apply, or a change of the VPS's address. Its log shows each change it applies (`docker compose logs wireguard`).
 
 For a bug report, **Settings → Support bundle** downloads a `.tar.gz` with every secret redacted. It still holds your hostnames, the VPS's address and recent activity: read it before you share it.

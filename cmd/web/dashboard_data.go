@@ -243,6 +243,11 @@ func availStatus(v float64) chart.Status {
 
 // strip is the uptime strip of availability points, rg.K points a cell.
 func strip(title string, rg rangeSpec, avail []monitor.Point, size chart.Size) template.HTML {
+	return stripOf(title, rg, avail, size, "reachable")
+}
+
+// stripOf is strip with word for what the share is of.
+func stripOf(title string, rg rangeSpec, avail []monitor.Point, size chart.Size, word string) template.HTML {
 	var slots []chart.Slot
 	for i := 0; i < len(avail); i += rg.K {
 		end := min(i+rg.K, len(avail))
@@ -253,7 +258,7 @@ func strip(title string, rg rangeSpec, avail []monitor.Point, size chart.Size) t
 			slots = append(slots, chart.Slot{From: at, Status: chart.StatusNone, Label: when + ": no data"})
 			continue
 		}
-		slots = append(slots, chart.Slot{From: at, Status: availStatus(v), Label: when + ": " + chart.Format(v, chart.UnitRatio) + " reachable"})
+		slots = append(slots, chart.Slot{From: at, Status: availStatus(v), Label: when + ": " + chart.Format(v, chart.UnitRatio) + " " + word})
 	}
 	return chart.UptimeStrip(title, slots, size)
 }

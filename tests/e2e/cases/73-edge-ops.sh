@@ -15,6 +15,8 @@
 #     whoami on both hearthgate-dmz and hearthgate-edge, removed at the end),
 #     then both are removed, then added back, each time applied: the edge's
 #     nginx.conf and what answers through the edge follow.
+#   - What the edge counts: data fetched through it shows on the Edge page and
+#     in the monthly allowance.
 #   - Settings: monitoring saved and restored, the history reset, other
 #     sessions signed out, the update check turned on and off, and the
 #     support bundle downloaded and searched for the install's secrets.
@@ -290,6 +292,31 @@ else
 	if [ "$rc" = 303 ] && [ "$(checked probe "$mon") $(checked edge "$mon") $(checked history "$mon")" = "$p0 $e0 $h0" ]; then pass "and are saved back as they were"; else fail "monitoring settings are saved back as they were ($rc)"; fi
 	rc=$(ui_post /settings/monitoring /settings/monitoring/save --data-urlencode probe=7m --data-urlencode "edge=$e0" --data-urlencode "history=$h0")
 	if [ "$rc" = 422 ]; then pass "a choice the page doesn't offer is refused"; else fail "a choice the page doesn't offer is refused ($rc)"; fi
+
+	# What the edge counted: 5 MB fetched through it show up in the Edge
+	# page's data to visitors, once, and in what the VPS sent.
+	# counted <page> <before> <after>: the bytes of the first "1.2 MB" between
+	# the two texts; 0 without one.
+	counted() {
+		ui_text "$1" | tr -d '\n' | sed -n "s/.*$2 *\([0-9.,]* [kMGT]*B\)$3.*/\1/p" | tr -d , |
+			awk 'BEGIN {u["B"]=1; u["kB"]=1e3; u["MB"]=1e6; u["GB"]=1e9; u["TB"]=1e12} {printf "%d", $1*u[$2]; n=1} END {if (!n) print 0}'
+	}
+	data_out() { counted /edge 'Data to visitors' ' *in 24 hours'; }
+	vps_sent() { counted /edge 'The VPS as a whole sent' ' and'; }
+	ui_post /settings/monitoring /settings/monitoring/save --data-urlencode "probe=$p0" --data-urlencode edge=1m --data-urlencode "history=$h0" >/dev/null
+	rc=$(ui_post /settings/monitoring /settings/monitoring/allowance --data-urlencode amount=1 --data-urlencode unit=GB --data-urlencode counts=sent --data-urlencode day=1)
+	for _ in $(seq 1 30); do [ "$(data_out)" -gt 0 ] && break; sleep 2; done
+	d0=$(data_out) v0=$(vps_sent)
+	got=$(curl -sk --max-time 60 --resolve "app.e2e.test:443:127.0.0.1" "https://app.e2e.test/data?size=5&unit=MB" 2>/dev/null | wc -c)
+	d1=$d0
+	for _ in $(seq 1 30); do d1=$(data_out); [ $((d1 - d0)) -ge 4900000 ] && break; sleep 2; done
+	sleep 15 # two more polls: nothing is counted twice
+	d1=$(data_out) v1=$(vps_sent)
+	if [ "$got" -ge 5000000 ] && [ "$d0" -gt 0 ] && [ $((d1 - d0)) -ge 4900000 ] && [ $((d1 - d0)) -le 7500000 ]; then pass "$got bytes fetched through the edge add $((d1 - d0)) to its data to visitors"; else fail "data fetched through the edge is counted once (got $got; $d0 -> $d1)"; fi
+	if [ "$v0" -gt 0 ] && [ $((v1 - v0)) -ge 4900000 ]; then pass "and $((v1 - v0)) to what the VPS sent"; else fail "the VPS's own total grows with it ($v0 -> $v1)"; fi
+	if [ "$rc" = 303 ] && grep -q 'monthly allowance.*of 1 GB sent since' <<<"$(ui_text / | tr -d '\n')"; then pass "the Dashboard shows how much of the monthly allowance is used"; else fail "the Dashboard shows how much of the monthly allowance is used ($rc)"; fi
+	ui_post /settings/monitoring /settings/monitoring/allowance --data-urlencode amount= --data-urlencode unit=GB --data-urlencode counts=sent --data-urlencode day=1 >/dev/null
+	ui_post /settings/monitoring /settings/monitoring/save --data-urlencode "probe=$p0" --data-urlencode "edge=$e0" --data-urlencode "history=$h0" >/dev/null
 
 	acts=$(ui_text /activity)
 	loc=$(ui_post_loc /settings/monitoring/reset /settings/monitoring/reset | cut -d' ' -f2)

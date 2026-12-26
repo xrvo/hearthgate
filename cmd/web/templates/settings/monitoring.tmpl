@@ -39,6 +39,28 @@
 <section class="card cardp"><p>Monitoring isn't running, so there is nothing to change here.</p></section>
 {{- end}}
 
+{{- if .Running}}{{with .Traffic}}
+<section class="card cardp" aria-labelledby="mon-traffic">
+<h2 id="mon-traffic" class="h2">The VPS’s monthly traffic allowance</h2>
+<p class="ink2">Most providers include a certain amount of data a month. Enter yours, and the Dashboard shows how much of it is used, from the VPS’s own count.{{if not .SSH}} Hearthgate reads that count over SSH, which isn’t set up: <a href="/edge">see the Edge page</a>.{{end}}</p>
+<form method="post" action="/settings/monitoring/allowance" class="fld">{{template "csrf" $}}
+<label for="ta">Included a month</label>
+<div class="inline"><input id="ta" class="inp num" type="text" inputmode="decimal" name="amount" value="{{.Amount}}" autocomplete="off" aria-describedby="ta-h">
+<select class="inp num" name="unit" aria-label="Unit">{{range .Units}}<option value="{{.Value}}"{{if .Checked}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+<p id="ta-h" class="hint">Leave it empty for none.</p>
+<fieldset class="opts optrow"><legend>What counts toward it</legend>
+{{- range .Counts}}
+<label class="opt"><input type="radio" name="counts" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
+{{- end}}
+</fieldset>
+<label for="td">Day of the month it starts over</label>
+<input id="td" class="inp num" type="number" min="1" max="28" name="day" value="{{.Day}}" aria-describedby="td-h">
+<p id="td-h" class="hint">1 to 28, at midnight UTC.</p>
+<div class="actions"><button class="btn" type="submit">Save</button></div>
+</form>
+</section>
+{{- end}}{{end}}
+
 {{- if .Running}}
 <section class="card cardp" aria-labelledby="mon-reset">
 <h2 id="mon-reset" class="h2">Reset history</h2>

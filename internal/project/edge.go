@@ -99,6 +99,20 @@ type EdgeState struct {
 	// HasDisk.
 	HasDisk                  bool
 	DiskTotal, DiskAvailable uint64
+	// Uptime is how long the VPS has been up, from /proc/uptime, when
+	// HasUptime.
+	HasUptime bool
+	Uptime    time.Duration
+	// TunnelRx and TunnelTx are the bytes wg0 on the edge received from home
+	// and sent to it since the wireguard container started, when
+	// HasTunnelBytes. What it received from home goes to visitors.
+	HasTunnelBytes     bool
+	TunnelRx, TunnelTx uint64
+	// NetRx and NetTx are the bytes the VPS's own network interface, the one
+	// of its default IPv4 route, received and sent since it booted, when
+	// HasNet.
+	HasNet       bool
+	NetRx, NetTx uint64
 }
 
 // HandshakeAge is how long ago home last completed a handshake with the

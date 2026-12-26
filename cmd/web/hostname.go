@@ -48,7 +48,7 @@ func hostnameView() view.View[*server] {
 			cfg, _ := s.dashConfig()
 			return s.hostStatus(name, cfg)
 		}),
-		region("host-body", dashStore, "host-body", func(s *server, name string, rg rangeSpec) any {
+		region("host-body", dashStore|monitor.ChangeEvents, "host-body", func(s *server, name string, rg rangeSpec) any {
 			cfg, _ := s.dashConfig()
 			return s.hostBody(name, rg, cfg)
 		}),
@@ -400,7 +400,23 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 			cert.Sub = "left, and not renewed: `docker compose logs caddy`"
 		}
 	}
-	d.Tiles = []hostTile{rt, cert}
+	out := hostTile{Label: "Outages", Value: "–", Sub: "no probes in this range yet"}
+	if d.Avail != "–" {
+		all := clip(hostOutages(r, r.Events(now.Add(-historyWindow), now.Add(time.Minute)), name, now), w.from, now)
+		longest, sum := spans(all)
+		out.Value, out.Sub = strconv.Itoa(len(all)), "none in the last "+rg.Label
+		switch {
+		case len(all) == 1:
+			out.Sub = "for " + shortSpan(longest)
+		case len(all) > 1:
+			out.Sub = "the longest " + shortSpan(longest) + " · " + shortSpan(sum) + " in all"
+		}
+		if len(all) > 0 && all[len(all)-1].Open {
+			out.Warn = true
+			out.Sub += " · going on now"
+		}
+	}
+	d.Tiles = []hostTile{rt, out, cert}
 
 	// A chart's text scales with it, so a phone gets one drawn for its width.
 	line := func(size chart.Size) template.HTML {

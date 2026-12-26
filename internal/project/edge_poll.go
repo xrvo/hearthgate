@@ -37,6 +37,11 @@ const (
 	// maxKiB is 2^50 KiB, an exbibyte: room for any disk or memory, and far
 	// from overflowing a uint64 once multiplied by 1024.
 	maxKiB = 1 << 50
+	// maxCounter is 2^60 bytes, an exbibyte: room for any traffic counter, and
+	// far from overflowing a uint64 once some are added.
+	maxCounter = 1 << 60
+	// maxUptime is a hundred years, in seconds.
+	maxUptime = 100 * 365 * 24 * 3600
 )
 
 // pollSections are the shell lines EdgePollScript adds to EdgeStateScript.
@@ -51,6 +56,14 @@ echo ::meminfo
 grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null
 echo ::df
 df -Pk . 2>/dev/null
+echo ::uptime
+cat /proc/uptime 2>/dev/null
+echo ::transfer
+docker compose exec -T wireguard wg show wg0 transfer 2>/dev/null
+echo ::route
+cat /proc/net/route 2>/dev/null
+echo ::netdev
+cat /proc/net/dev 2>/dev/null
 `
 
 // EdgePollScript is EdgeStateScript with the edge poll's sections: one
@@ -62,8 +75,9 @@ func EdgePollScript(dir string, paths []string) (string, error) {
 }
 
 // PollEdge is QueryEdge with EdgePollScript: in one connection, what is
-// installed and running, each container's state, and the VPS's load, memory
-// and disk.
+// installed and running, each container's state, the VPS's load, memory and
+// disk, and the bytes that went through the tunnel and the VPS's network
+// interface.
 func PollEdge(ctx context.Context, c CheckRemote, cfg *config.Settings, paths []string) (*EdgeState, error) {
 	if cfg.Edge.SSH == nil {
 		return nil, errEdgeNoSSH
@@ -86,6 +100,9 @@ type pollParser struct {
 	memTotal, memAvail int64   // KiB
 	memSeen            [2]bool // MemTotal, MemAvailable read
 	dfUnit             bool    // the df header said 1024-blocks
+
+	iface  string // the interface of the default route with the lowest metric; "" before one was seen
+	metric uint64
 }
 
 func (p *pollParser) line(st *EdgeState, section, line string) {
@@ -127,6 +144,39 @@ func (p *pollParser) line(st *EdgeState, section, line string) {
 			avail, ok2 := parseKiB(f[3])
 			if ok1 && ok2 && avail <= total {
 				st.HasDisk, st.DiskTotal, st.DiskAvailable = true, uint64(total)*1024, uint64(avail)*1024
+			}
+		}
+	case "::uptime": // "350735.47 234388.90"
+		if f := strings.Fields(line); len(f) == 2 && !st.HasUptime {
+			whole, _, _ := strings.Cut(f[0], ".")
+			if v, ok := parseCount(whole, maxUptime); ok {
+				st.HasUptime, st.Uptime = true, time.Duration(v)*time.Second
+			}
+		}
+	case "::transfer": // "<peer's public key>\t<received>\t<sent>"; the edge has one peer, home
+		if f := strings.Fields(line); len(f) == 3 && !st.HasTunnelBytes {
+			rx, ok1 := parseCount(f[1], maxCounter)
+			tx, ok2 := parseCount(f[2], maxCounter)
+			if ok1 && ok2 {
+				st.HasTunnelBytes, st.TunnelRx, st.TunnelTx = true, rx, tx
+			}
+		}
+	case "::route": // Iface Destination Gateway Flags RefCnt Use Metric Mask …
+		if f := strings.Fields(line); len(f) >= 8 && f[1] == "00000000" && f[7] == "00000000" {
+			if m, ok := parseCount(f[6], math.MaxUint32); ok && (p.iface == "" || m < p.metric) {
+				p.iface, p.metric = f[0], m
+			}
+		}
+	case "::netdev": // "eth0: <received bytes> … (8 columns) <sent bytes> …"
+		name, rest, ok := strings.Cut(line, ":")
+		if !ok || st.HasNet || p.iface == "" || strings.TrimSpace(name) != p.iface {
+			return
+		}
+		if f := strings.Fields(rest); len(f) >= 16 {
+			rx, ok1 := parseCount(f[0], maxCounter)
+			tx, ok2 := parseCount(f[8], maxCounter)
+			if ok1 && ok2 {
+				st.HasNet, st.NetRx, st.NetTx = true, rx, tx
 			}
 		}
 	}
@@ -187,11 +237,17 @@ func parseLoad(line string) ([3]float64, bool) {
 
 // parseKiB reads a size in KiB: decimal digits only, at most maxKiB.
 func parseKiB(s string) (int64, bool) {
+	v, ok := parseCount(s, maxKiB)
+	return int64(v), ok
+}
+
+// parseCount reads a count: decimal digits only, at most limit.
+func parseCount(s string, limit uint64) (uint64, bool) {
 	if s == "" || len(s) > 19 || strings.Trim(s, "0123456789") != "" {
 		return 0, false
 	}
-	v, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || v > maxKiB {
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || v > limit {
 		return 0, false
 	}
 	return v, true

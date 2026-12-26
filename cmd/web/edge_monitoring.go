@@ -4,9 +4,9 @@
 // public probe, the gateway's status and the edge files' marks. With SSH the
 // Remote control panel gains the edge poll's containers (state, uptime,
 // restarts, image against home), the VPS's load, memory and disk, and logs
-// with Follow.
+// with Follow. History, between the two, is in traffic.go.
 //
-// Everything is a region of the "edge" live view: edge-home, edge-vps and
+// Everything is a region of the "edge" live view: edge-home, edge-history, edge-vps and
 // edge-follow (and edge-ssh, the SSH setup's test result), rendered from templates/partials/edge-monitoring.tmpl (shared
 // by every page, because a page file can't fill another page's slots).
 // Ages carry data-since and data-stale-after from the monitoring settings
@@ -101,6 +101,14 @@ func edgeLiveView() view.View[*server] {
 			}}
 	}
 	return view.View[*server]{Name: edgeLiveName, Regions: append(parts, []view.Region[*server]{
+		{ID: "edge-history", On: monitor.ChangeProbe | monitor.ChangeEdge | monitor.ChangeEvents,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				cfg, err := readConfig(s.dir)
+				if err != nil {
+					return "", nil
+				}
+				return s.partial("edge-history", s.edgeHistoryBody(cfg, parseRange(in.Params["range"])))
+			}},
 		{ID: "edge-tunnel", On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.partial("tunnel-status", s.tunnelView(in.CSRF))
@@ -126,7 +134,7 @@ func edgeLiveView() view.View[*server] {
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.edgeSSHResult(in)
 			}},
-	}...), Params: []string{"setup", "user", "host", "port"}}
+	}...), Params: []string{"setup", "user", "host", "port", "range"}}
 }
 
 // edgeSSHResult renders the edge-ssh region: the SSH setup as the page

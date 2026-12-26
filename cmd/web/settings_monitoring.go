@@ -3,6 +3,7 @@
 //
 //	GET  /settings/monitoring          the page
 //	POST /settings/monitoring/save     probe, edge, history: the UI's own settings, applied at once
+//	POST /settings/monitoring/allowance the VPS's monthly allowance
 //	GET  /settings/monitoring/reset    asks for confirmation
 //	POST /settings/monitoring/reset    confirm=yes: empties the history
 //
@@ -15,6 +16,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -23,13 +25,15 @@ import (
 func init() {
 	addRoute("GET", "/settings/monitoring", (*server).monitoringPage)
 	addRoute("POST", "/settings/monitoring/save", (*server).monitoringSave)
+	addRoute("POST", "/settings/monitoring/allowance", (*server).monitoringTraffic)
 	addRoute("GET", "/settings/monitoring/reset", (*server).monitoringResetAsk)
 	addRoute("POST", "/settings/monitoring/reset", (*server).monitoringReset)
 }
 
 var monitoringMessages = map[string]string{
-	"saved": "Saved. Hearthgate uses the new settings from its next sample.",
-	"reset": "The history was emptied. It fills in again from the next sample.",
+	"saved":   "Saved. Hearthgate uses the new settings from its next sample.",
+	"traffic": "Saved. The Dashboard shows how much of the allowance is used.",
+	"reset":   "The history was emptied. It fills in again from the next sample.",
 }
 
 // monitoringChoice is one radio button.
@@ -53,12 +57,36 @@ var (
 	}{{"30", "30 days", 30}, {"90", "90 days", 90}}
 )
 
+// monitoringTraffic is the monthly allowance's form.
+type monitoringTraffic struct {
+	SSH    bool // the counters are read over SSH
+	Amount string
+	Units  []monitoringChoice
+	Counts []monitoringChoice
+	Day    int
+}
+
+func trafficForm(set monitor.Settings) monitoringTraffic {
+	f := monitoringTraffic{Day: max(set.TrafficDay, 1)}
+	num, unit := formatAllowance(set.TrafficAllowance)
+	f.Amount = num
+	for _, u := range trafficUnits {
+		f.Units = append(f.Units, monitoringChoice{u.Name, u.Name, u.Name == unit})
+	}
+	f.Counts = []monitoringChoice{
+		{"sent", "What the VPS sends", !set.TrafficBoth},
+		{"both", "What it sends and receives", set.TrafficBoth},
+	}
+	return f
+}
+
 type monitoringData struct {
 	Running bool // the sampler is wired
 	Ignored bool // a saved settings file was refused at start
 	Probe   []monitoringChoice
 	Edge    []monitoringChoice
 	History []monitoringChoice
+	Traffic monitoringTraffic
 	Msg     string
 	Refusal string
 }
@@ -84,6 +112,9 @@ func (s *server) renderMonitoring(w http.ResponseWriter, r *http.Request, status
 		if e, ok := s.control.(interface{ SettingsError() error }); ok && e.SettingsError() != nil {
 			d.Ignored = true
 		}
+		d.Traffic = trafficForm(set)
+		cfg, err := readConfig(s.dir)
+		d.Traffic.SSH = err == nil && cfg.Edge.SSH != nil
 	}
 	s.render(w, r, status, "settings/monitoring", page{Title: "Monitoring settings", Nav: "settings", Data: d})
 }
@@ -136,6 +167,42 @@ func (s *server) monitoringSave(w http.ResponseWriter, r *http.Request) {
 		s.log.Printf("monitoring settings: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "The settings weren't saved", "Hearthgate couldn't write them to its data folder.")
 	}
+}
+
+// monitoringTraffic saves the monthly allowance; an empty amount removes it.
+func (s *server) monitoringTraffic(w http.ResponseWriter, r *http.Request) {
+	if s.control == nil {
+		s.message(w, r, http.StatusServiceUnavailable, "Monitoring isn't running", "There is nothing to change.")
+		return
+	}
+	refuse := func(why string) {
+		s.renderMonitoring(w, r, http.StatusUnprocessableEntity, &monitoringData{Refusal: why + " Nothing was changed."})
+	}
+	bytes, ok := parseAllowance(r.PostFormValue("amount"), r.PostFormValue("unit"))
+	if !ok {
+		refuse("The allowance is a number such as 20 or 1.5, or empty for none.")
+		return
+	}
+	day, err := strconv.Atoi(r.PostFormValue("day"))
+	if err != nil || day < 1 || day > 28 {
+		refuse("The count starts over on a day from 1 to 28.")
+		return
+	}
+	counts := r.PostFormValue("counts")
+	if counts != "sent" && counts != "both" {
+		refuse("One of those choices isn't available.")
+		return
+	}
+	err = s.control.Update(func(set *monitor.Settings) error {
+		set.TrafficAllowance, set.TrafficBoth, set.TrafficDay = bytes, counts == "both", day
+		return nil
+	})
+	if err != nil {
+		s.log.Printf("monitoring settings: %v", err)
+		s.message(w, r, http.StatusInternalServerError, "The settings weren't saved", "Hearthgate couldn't write them to its data folder.")
+		return
+	}
+	http.Redirect(w, r, "/settings/monitoring?msg=traffic", http.StatusSeeOther)
 }
 
 type monitoringResetData struct{ Running bool }

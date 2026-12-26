@@ -65,7 +65,7 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <li>Show whether the edge containers are running, and their images</li>
 <li>Start, stop and restart the edge</li>
 <li>Show the edge’s logs, and follow them live</li>
-<li>Show the VPS’s load, memory and disk</li>
+<li>Show the VPS’s load, memory and disk, and how much data goes through it</li>
 <li>Probe the home firewall from the edge side</li>
 </ul>
 <form method="post" action="/edge/ssh/setup" class="actions">{{template "csrf" $.Data}}<button class="btn" type="submit">Set up SSH access</button><span class="hint">You need a user on the VPS that can run docker. Hearthgate makes its own key for it.</span></form>

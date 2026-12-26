@@ -1,5 +1,6 @@
 // The Dashboard: GET / shows the status sentence, the map, availability with
-// its strip, the round-trip tile, the hostname table and recent activity. One
+// its strip, the tiles (round trip and, with SSH, the data that went through),
+// the hostname table and recent activity. One
 // range control (24 h / 7 d / 30 d, ?range=) scopes everything below it.
 //
 // The page is live: the status, the map and the body are regions of the
@@ -115,6 +116,7 @@ type dashBodyData struct {
 
 type dashHero struct {
 	Value, Sub string
+	Outages    string // "2 outages, …"; "" without data
 	Strip      template.HTML
 }
 
@@ -280,8 +282,16 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 		d.Hero.Value = "–"
 	}
 	d.Hero.Sub = plural(len(hosts), "hostname") + ", probed from home through the edge"
-	// The tile: round trip.
-	// Tiles.
+	evs := r.Events(now.Add(-historyWindow), now.Add(time.Minute))
+	if d.Hero.Value != "–" {
+		var outs []outage
+		for _, h := range hosts {
+			outs = append(outs, hostOutages(r, evs, h, now)...)
+		}
+		d.Hero.Outages = capital(outageText(clip(merge(outs), w.from, now)))
+	}
+
+	// The tiles: round trip, and what went through the VPS.
 	step := rg.Step
 	rt := dashTile{Label: "Round trip through the edge", Value: "–", Sub: "no probes in this range yet",
 		Spark: spark("Round trip", chart.UnitSeconds, step, rttAll)}
@@ -297,7 +307,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 			rt.Sub += " · 95% under " + ms(maxOf(p))
 		}
 	}
-	d.Tiles = []dashTile{rt}
+	d.Tiles = append([]dashTile{rt}, s.trafficTiles(w, cfg, now)...)
 
 	// The hostname table.
 	for i, h := range hosts {
@@ -338,7 +348,6 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 	}
 
 	// Recent activity.
-	evs := r.Events(now.AddDate(0, 0, -90), now.Add(time.Minute))
 	sort.SliceStable(evs, func(i, j int) bool { return evs[i].At.After(evs[j].At) })
 	for _, e := range evs {
 		if len(d.Events) == 6 {

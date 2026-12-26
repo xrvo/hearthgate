@@ -49,6 +49,8 @@ type snapshot struct {
 	Probes  map[string]*tier[probeSlot] `json:"probes,omitempty"`
 	Gateway tier[gatewaySlot]           `json:"gateway"`
 	Edge    tier[edgeSlot]              `json:"edge"`
+	Traffic tier[trafficSlot]           `json:"traffic,omitzero"`
+	Counts  trafficCounts               `json:"counts,omitzero"`
 	Events  []Event                     `json:"events,omitempty"`
 }
 
@@ -124,6 +126,8 @@ func (s *HistoryStore) snapshotLocked() *snapshot {
 		Probes:  probes,
 		Gateway: s.gateway.clone(),
 		Edge:    s.edge.clone(),
+		Traffic: s.traffic.clone(),
+		Counts:  s.counts,
 		Events:  slices.Clone(s.events),
 	}
 }
@@ -172,6 +176,8 @@ func (snap *snapshot) dropOldest(size int) bool {
 	addSizes(hours, &snap.Gateway.Hour)
 	addSizes(minutes, &snap.Edge.Min)
 	addSizes(hours, &snap.Edge.Hour)
+	addSizes(minutes, &snap.Traffic.Min)
+	addSizes(hours, &snap.Traffic.Hour)
 
 	minCut, size := cutOldest(minutes, size)
 	hourCut := int64(math.MinInt64)
@@ -188,6 +194,7 @@ func (snap *snapshot) dropOldest(size int) bool {
 	}
 	snap.Gateway.prune(minCut, hourCut)
 	snap.Edge.prune(minCut, hourCut)
+	snap.Traffic.prune(minCut, hourCut)
 	n := 0
 	for n < len(snap.Events) && hourKey(snap.Events[n].At) < hourCut {
 		n++
@@ -407,6 +414,9 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 	if !validTier(&snap.Edge, edgeSlot.ok) {
 		return errors.New("edge series is invalid")
 	}
+	if !validTier(&snap.Traffic, trafficSlot.ok) || !snap.Counts.ok() {
+		return errors.New("traffic series is invalid")
+	}
 	if err := validEvents(snap.Events); err != nil {
 		return err
 	}
@@ -416,6 +426,7 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 		s.probes = snap.Probes
 	}
 	s.gateway, s.edge = snap.Gateway, snap.Edge
+	s.traffic, s.counts = snap.Traffic, snap.Counts
 	s.events = snap.Events
 	s.dropFutureLocked(now)
 	s.pruneLocked(now, true)
@@ -432,6 +443,8 @@ func (s *HistoryStore) deriveEverUpLocked() {
 			s.everUp[h] = true
 		}
 	}
+	up := func(sl gatewaySlot) bool { return sl.Up > 0 }
+	s.tunUp = slices.ContainsFunc(s.gateway.Min.V, up) || slices.ContainsFunc(s.gateway.Hour.V, up)
 }
 
 func tierHasUp(t *tier[probeSlot]) bool {
@@ -464,6 +477,8 @@ func (s *HistoryStore) dropFutureLocked(now time.Time) {
 	s.gateway.Hour.dropFrom(hk)
 	s.edge.Min.dropFrom(mk)
 	s.edge.Hour.dropFrom(hk)
+	s.traffic.Min.dropFrom(mk)
+	s.traffic.Hour.dropFrom(hk)
 	s.events = s.events[:firstEventAtOrAfter(s.events, limit.Add(time.Nanosecond))]
 	if len(s.events) == 0 {
 		s.events = nil

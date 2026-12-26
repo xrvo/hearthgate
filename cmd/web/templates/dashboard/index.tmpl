@@ -51,6 +51,9 @@ every minute. */}}
 <span class="lbl">Reachable through the edge · {{.Range.Label}}</span>
 <span class="herov">{{.Hero.Value}}</span>
 <span class="small ink2">{{.Hero.Sub}}</span>
+{{- with .Hero.Outages}}
+<span class="small ink2">{{.}}</span>
+{{- end}}
 {{.Hero.Strip}}
 </div>
 {{- range .Tiles}}

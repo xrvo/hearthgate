@@ -6,6 +6,7 @@ package monitor
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"sort"
@@ -90,7 +91,9 @@ func (p *EdgePoller) Poll(ctx context.Context, cfg *config.Settings, paths []str
 	if err != nil {
 		return EdgeSample{}, fmt.Errorf("edge poll: %w", err)
 	}
-	return sampleOf(at, st, paths), nil
+	smp := sampleOf(at, st, paths)
+	smp.Source = pollSource(c)
+	return smp, nil
 }
 
 // Close ends the shared connection. It waits for the OpLock, or returns
@@ -105,6 +108,12 @@ func (p *EdgePoller) Close(ctx context.Context) error {
 		p.last = nil
 	}
 	return nil
+}
+
+// pollSource is EdgeSample.Source for c's target.
+func pollSource(c *remote.Client) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%d", c.Target, c.Port))
+	return hex.EncodeToString(sum[:8])
 }
 
 // sampleOf turns a parsed answer into a sample, keeping only the requested
@@ -139,5 +148,10 @@ func sampleOf(at time.Time, st *project.EdgeState, paths []string) EdgeSample {
 	if st.HasDisk {
 		s.DiskTotal, s.DiskAvailable = st.DiskTotal, st.DiskAvailable
 	}
+	if st.HasUptime {
+		s.Uptime = st.Uptime
+	}
+	s.HasTunnelBytes, s.TunnelRx, s.TunnelTx = st.HasTunnelBytes, st.TunnelRx, st.TunnelTx
+	s.HasNet, s.NetRx, s.NetTx = st.HasNet, st.NetRx, st.NetTx
 	return s
 }

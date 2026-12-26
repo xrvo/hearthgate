@@ -30,6 +30,21 @@ MemAvailable:    1500000 kB
 ::df
 Filesystem     1024-blocks    Used Available Capacity Mounted on
 /dev/vda1         40000000 10000000  30000000      25% /
+::uptime
+350735.47 234388.90
+::transfer
+KEY=	1234567890	98765
+::route
+Iface	Destination	Gateway 	Flags	RefCnt	Use	Metric	Mask		MTU	Window	IRTT
+docker0	00000000	010011AC	0003	0	0	500	00000000	0	0	0
+ens3	00000000	0101A8C0	0003	0	0	100	00000000	0	0	0
+ens3	0001A8C0	00000000	0001	0	0	100	00FFFFFF	0	0	0
+::netdev
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 111 1 0 0 0 0 0 0 111 1 0 0 0 0 0 0
+docker0: 222 1 0 0 0 0 0 0 333 1 0 0 0 0 0 0
+  ens3:5000000001 9 0 0 0 0 0 0 6000000002 8 0 0 0 0 0 0
 `
 
 func TestParseEdgePoll(t *testing.T) {
@@ -55,6 +70,34 @@ func TestParseEdgePoll(t *testing.T) {
 	}
 	if age, err := st.HandshakeAge(); err != nil || age != 42*time.Second {
 		t.Errorf("handshake = %v %v", age, err)
+	}
+	if !st.HasUptime || st.Uptime != 350735*time.Second {
+		t.Errorf("uptime = %v %v", st.HasUptime, st.Uptime)
+	}
+	if !st.HasTunnelBytes || st.TunnelRx != 1234567890 || st.TunnelTx != 98765 {
+		t.Errorf("tunnel = %v %d %d", st.HasTunnelBytes, st.TunnelRx, st.TunnelTx)
+	}
+	// The default route's interface, not Docker's or the loopback.
+	if !st.HasNet || st.NetRx != 5000000001 || st.NetTx != 6000000002 {
+		t.Errorf("interface = %v %d %d", st.HasNet, st.NetRx, st.NetTx)
+	}
+}
+
+// Counters that aren't plain, sensible numbers are no reading.
+func TestParseEdgePollCounters(t *testing.T) {
+	const route = "::route\neth0 00000000 0101A8C0 0003 0 0 0 00000000 0 0 0\n"
+	for _, out := range []string{
+		"::uptime\n-5 1\n", "::uptime\nNaN 1\n", "::uptime\n99999999999999999 1\n", "::uptime\n12\n",
+		"::transfer\nKEY= -1 5\n", "::transfer\nKEY= 1\n", "::transfer\nKEY= 2305843009213693952 1\n", "::transfer\nKEY= 1e3 1\n",
+		"::netdev\neth0: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\n",                                            // no default route
+		route + "::netdev\neth1: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\n",                                    // another interface
+		route + "::netdev\neth0: 1 0 0 0 0 0 0 0 2\n",                                                  // cut short
+		route + "::netdev\neth0: 1 0 0 0 0 0 0 0 <script> 0 0 0 0 0 0 0\n",                             // not a number
+		"::route\neth0 0001A8C0 0 1 0 0 0 00FFFFFF\n::netdev\neth0: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\n", // not the default
+	} {
+		if st := ParseEdgeState(out); st.HasUptime || st.HasTunnelBytes || st.HasNet {
+			t.Errorf("%q was read as %+v", out, st)
+		}
 	}
 }
 

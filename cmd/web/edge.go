@@ -430,7 +430,8 @@ type edgeView struct {
 	Commands edgeCommands
 
 	// Monitoring slots (edge_monitoring.go).
-	Mon *edgeMon
+	Mon     *edgeMon
+	History *edgeHistory // traffic.go
 }
 
 type edgeFileView struct {
@@ -471,6 +472,8 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Monitoring slots and live view.
 	v.Mon = s.edgeMon(cfg, v.CSRF)
+	rg := parseRange(q.Get("range"))
+	v.History = &edgeHistory{Ranges: rangeLinks(rg), Body: s.edgeHistoryBody(cfg, rg)}
 	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, edgeLiveParams(q))})
 }
 
@@ -624,10 +627,11 @@ func (s *server) edgeCopiedPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // edgeLiveParams are the Edge page's query values its live view needs: the
-// SSH setup's, so the edge-ssh region shows what the page shows.
+// SSH setup's, so the edge-ssh region shows what the page shows, and the
+// History section's range.
 func edgeLiveParams(q url.Values) map[string]string {
 	out := map[string]string{}
-	for _, k := range []string{"setup", "user", "host", "port"} {
+	for _, k := range []string{"setup", "user", "host", "port", "range"} {
 		if q.Has(k) {
 			out[k] = q.Get(k)
 		}

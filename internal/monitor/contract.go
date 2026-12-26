@@ -269,6 +269,19 @@ type EdgeSample struct {
 	MemAvailable         uint64  // bytes, /proc/meminfo MemAvailable
 	DiskTotal            uint64  // bytes, `df -P` of edge.ssh.dir
 	DiskAvailable        uint64  // bytes, `df -P` of edge.ssh.dir
+
+	// Counters, for the traffic series: the store keeps the differences
+	// between polls (see traffic.go).
+
+	// Source tells one polled VPS from another: a hash of the SSH target,
+	// so no address reaches the store.
+	Source string
+	Uptime time.Duration // how long the VPS has been up; 0 when unknown
+
+	HasTunnelBytes     bool
+	TunnelRx, TunnelTx uint64 // bytes the edge got from home and sent to it, since its wireguard container started
+	HasNet             bool
+	NetRx, NetTx       uint64 // bytes the VPS's own network interface received and sent, since it booted
 }
 
 // EdgeContainer is one of the edge stack's containers.
@@ -309,6 +322,14 @@ const (
 	MetricEdgeLoad     Metric = "edge_load"      // mean Load1
 	MetricEdgeMemUsed  Metric = "edge_mem_used"  // ratio 0–1: 1 - MemAvailable/MemTotal, the largest in the step
 	MetricEdgeDiskUsed Metric = "edge_disk_used" // ratio 0–1: 1 - DiskAvailable/DiskTotal, the largest in the step
+
+	// Traffic, from the SSH poll's counters: the bytes that went by in the
+	// step. Series.Hostname must be "". Kept for at least TrafficDays.
+
+	MetricDataOut     Metric = "data_out"     // through the tunnel from home, for visitors
+	MetricDataIn      Metric = "data_in"      // through the tunnel to home, from visitors
+	MetricVPSSent     Metric = "vps_sent"     // by the VPS's own network interface, everything included
+	MetricVPSReceived Metric = "vps_received" // by the VPS's own network interface
 )
 
 // Series names one stored series.
@@ -571,7 +592,18 @@ type Settings struct {
 	// HandshakeOnly lists hostnames probed with a TLS handshake only, no
 	// HTTP request, sorted. Hostnames no longer published are ignored.
 	HandshakeOnly []string
+
+	// TrafficAllowance is what the VPS's provider includes a month, in bytes;
+	// 0 when the user hasn't said. TrafficBoth counts what the VPS receives
+	// too, not only what it sends. TrafficDay is the day of the month the
+	// count starts over, 1 to 28; 0 is the 1st.
+	TrafficAllowance uint64
+	TrafficBoth      bool
+	TrafficDay       int
 }
+
+// MaxTrafficAllowance is the most TrafficAllowance can be: 10^18 bytes.
+const MaxTrafficAllowance = 1e18
 
 // DefaultSettings returns the settings used until the user changes them.
 func DefaultSettings() Settings {
@@ -596,6 +628,12 @@ func (s Settings) Validate() error {
 	}
 	if s.HistoryDays != 30 && s.HistoryDays != 90 {
 		return fmt.Errorf("history of %d days: choose 30 or 90", s.HistoryDays)
+	}
+	if s.TrafficAllowance > MaxTrafficAllowance {
+		return fmt.Errorf("a traffic allowance of %d bytes: at most %d", s.TrafficAllowance, uint64(MaxTrafficAllowance))
+	}
+	if s.TrafficDay < 0 || s.TrafficDay > 28 {
+		return fmt.Errorf("traffic counted from day %d: choose 1 to 28", s.TrafficDay)
 	}
 	return nil
 }

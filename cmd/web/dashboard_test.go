@@ -176,12 +176,12 @@ func TestDashboardScenarios(t *testing.T) {
 	}
 }
 
-// Traffic stats were removed: no request tiles,
-// column, chart or table, and nothing says they are off.
-func TestDashboardHasNoTraffic(t *testing.T) {
+// Requests aren't counted: no request tiles, column, chart or table, and
+// nothing says they are off.
+func TestDashboardHasNoRequests(t *testing.T) {
 	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	body := d.page("/")
-	for _, gone := range []string{"Requests", "requests", "Traffic statistics", "stats off", "Data to visitors", "5xx", `data-chart="line"`, "Show as a table"} {
+	for _, gone := range []string{"Requests", "requests", "Traffic statistics", "stats off", "5xx", `data-chart="line"`, "Show as a table"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("the dashboard still shows %q", gone)
 		}

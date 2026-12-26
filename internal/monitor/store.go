@@ -63,7 +63,10 @@ type HistoryStore struct {
 	probes  map[string]*tier[probeSlot]
 	everUp  map[string]bool // hostnames that have had at least one Up probe
 	gateway tier[gatewaySlot]
+	tunUp   bool // the tunnel has been up at least once
 	edge    tier[edgeSlot]
+	traffic tier[trafficSlot]
+	counts  trafficCounts // the last poll's counters
 	events  []Event
 
 	maxJSON, maxFile int  // what Save keeps the snapshot within
@@ -121,8 +124,9 @@ func (s *HistoryStore) SetHistoryDays(days int) {
 func (s *HistoryStore) reset() {
 	s.probes = map[string]*tier[probeSlot]{}
 	s.everUp = map[string]bool{}
-	s.gateway = tier[gatewaySlot]{}
+	s.gateway, s.tunUp = tier[gatewaySlot]{}, false
 	s.edge = tier[edgeSlot]{}
+	s.traffic, s.counts = tier[trafficSlot]{}, trafficCounts{}
 	s.events = nil
 	s.latestProbe = map[string]ProbeSample{}
 	s.latestGateway, s.latestEdge = nil, nil
@@ -153,6 +157,7 @@ func (s *HistoryStore) pruneLocked(now time.Time, force bool) {
 	}
 	s.gateway.prune(minCut, hourCut)
 	s.edge.prune(minCut, hourCut)
+	s.traffic.prune(minCut, s.trafficCut(now))
 	evCut := now.Add(-time.Duration(s.days) * 24 * time.Hour)
 	if n := firstEventAtOrAfter(s.events, evCut); n > 0 {
 		s.events = slices.Clone(s.events[n:])
@@ -248,7 +253,8 @@ func (s *HistoryStore) AddProbe(smp ProbeSample) {
 }
 
 // AddGateway keeps g as the latest and adds it to the tunnel series: a
-// round whose tunnel isn't up (GatewaySample.TunnelUp) counts against it.
+// round whose tunnel isn't up (GatewaySample.TunnelUp) counts against it,
+// once it has been up: as with a hostname, the setup isn't downtime.
 func (s *HistoryStore) AddGateway(g GatewaySample) {
 	now := s.clock.Now()
 	g.Agents = slices.Clone(g.Agents)
@@ -257,18 +263,23 @@ func (s *HistoryStore) AddGateway(g GatewaySample) {
 	s.latestGateway = &g
 	if !s.tooFuture(now, g.At) {
 		up := g.TunnelUp()
-		update(s, now, &s.gateway, g.At, func(sl *gatewaySlot) {
-			inc16(&sl.N)
-			if up {
-				inc16(&sl.Up)
-			}
-		})
+		s.tunUp = s.tunUp || up
+		if s.tunUp {
+			update(s, now, &s.gateway, g.At, func(sl *gatewaySlot) {
+				inc16(&sl.N)
+				if up {
+					inc16(&sl.Up)
+				}
+			})
+		}
 	}
 	s.dirty = true
 	s.mu.Unlock()
 	s.Notify(ChangeGateway)
 }
 
+// AddEdge keeps e as the latest and adds it to the VPS's series, and what
+// its counters gained since the last poll to the traffic series.
 func (s *HistoryStore) AddEdge(e EdgeSample) {
 	now := s.clock.Now()
 	e = cloneEdge(e)
@@ -294,6 +305,7 @@ func (s *HistoryStore) AddEdge(e EdgeSample) {
 				sl.Disk = max(sl.Disk, r)
 			}
 		})
+		s.addTrafficLocked(now, &e)
 	}
 	s.dirty = true
 	s.mu.Unlock()
@@ -490,6 +502,9 @@ func (s *HistoryStore) Range(sr Series, from, to time.Time, step time.Duration) 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	minCut, hourCut := s.cuts(now)
+	if isTraffic(sr.Metric) {
+		hourCut = s.trafficCut(now)
+	}
 	for i := range out {
 		t := from.Add(time.Duration(i) * step)
 		out[i].T = t
@@ -542,6 +557,14 @@ func (s *HistoryStore) combine(sr Series, minute bool, lo, hi int64) (float64, i
 			return combineEdge(sr.Metric, s.edge.Min.span(lo, hi))
 		}
 		return combineEdge(sr.Metric, s.edge.Hour.span(lo, hi))
+	case MetricDataOut, MetricDataIn, MetricVPSSent, MetricVPSReceived:
+		if sr.Hostname != "" {
+			return 0, 0
+		}
+		if minute {
+			return combineTraffic(sr.Metric, s.traffic.Min.span(lo, hi))
+		}
+		return combineTraffic(sr.Metric, s.traffic.Hour.span(lo, hi))
 	}
 	return 0, 0
 }

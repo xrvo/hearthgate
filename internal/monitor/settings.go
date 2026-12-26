@@ -41,6 +41,9 @@ type settingsJSON struct {
 	EdgePollInterval int64    `json:"edge_poll_interval_s"`
 	HistoryDays      int      `json:"history_days"`
 	HandshakeOnly    []string `json:"handshake_only,omitempty"`
+	TrafficAllowance uint64   `json:"traffic_allowance_bytes,omitempty"`
+	TrafficBoth      bool     `json:"traffic_both_ways,omitempty"`
+	TrafficDay       int      `json:"traffic_day,omitempty"`
 }
 
 // Normalize returns s with HandshakeOnly lower-cased, sorted and without
@@ -95,6 +98,9 @@ func MarshalSettings(s Settings) ([]byte, error) {
 		EdgePollInterval: int64(s.EdgePollInterval / time.Second),
 		HistoryDays:      s.HistoryDays,
 		HandshakeOnly:    s.HandshakeOnly,
+		TrafficAllowance: s.TrafficAllowance,
+		TrafficBoth:      s.TrafficBoth,
+		TrafficDay:       s.TrafficDay,
 	}, "", "  ")
 	if err != nil {
 		return nil, err
@@ -133,6 +139,9 @@ func ParseSettings(data []byte) (Settings, error) {
 		EdgePollInterval: time.Duration(f.EdgePollInterval) * time.Second,
 		HistoryDays:      f.HistoryDays,
 		HandshakeOnly:    f.HandshakeOnly,
+		TrafficAllowance: f.TrafficAllowance,
+		TrafficBoth:      f.TrafficBoth,
+		TrafficDay:       f.TrafficDay,
 	}.Normalize()
 	if err != nil {
 		return bad(err.Error())

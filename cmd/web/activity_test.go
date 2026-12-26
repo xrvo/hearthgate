@@ -91,15 +91,44 @@ func TestMonitoringSettingsApplyAtOnce(t *testing.T) {
 	}
 }
 
-// Traffic stats were removed: Settings → Monitoring
-// has no toggle, and its route is gone.
-func TestMonitoringHasNoTrafficToggle(t *testing.T) {
+// Counting requests from an access log was removed: Settings → Monitoring
+// has no toggle for it, and its route is gone.
+func TestMonitoringHasNoRequestToggle(t *testing.T) {
 	c, _, _ := p6(t)
 	if w := c.send("/settings/monitoring/traffic", "traffic", "on"); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST /settings/monitoring/traffic: %d", w.Code)
 	}
-	if body := c.body("/settings/monitoring"); strings.Contains(body, "raffic") {
-		t.Errorf("the page still mentions traffic:\n%s", body)
+	if body := c.body("/settings/monitoring"); strings.Contains(body, "equests") || strings.Contains(body, `value="traffic"`) {
+		t.Errorf("the page still mentions requests:\n%s", body)
+	}
+}
+
+func TestMonitoringAllowance(t *testing.T) {
+	c, _, ctl := p6(t)
+	const route, saved = "/settings/monitoring/allowance", "/settings/monitoring?msg=traffic"
+	form := func(amount, unit, counts, day string) url.Values {
+		return url.Values{"amount": {amount}, "unit": {unit}, "counts": {counts}, "day": {day}}
+	}
+	wantContains(t, "page", c.body("/settings/monitoring"), "monthly traffic allowance", "isn’t set up", `name="counts" value="sent" checked`, `name="day" value="1"`)
+	wantRedirect(t, c.post(route, form(" 1,5 ", "TB", "both", "14")), saved)
+	if got := ctl.Settings(); got.TrafficAllowance != 1.5e12 || !got.TrafficBoth || got.TrafficDay != 14 {
+		t.Fatalf("settings = %+v", got)
+	}
+	wantContains(t, "page", c.body("/settings/monitoring"), `name="amount" value="1.5"`, `<option value="TB" selected>`, `name="counts" value="both" checked`, `value="14"`)
+	for _, bad := range []url.Values{
+		form("-1", "TB", "sent", "1"), form("1e3", "TB", "sent", "1"), form("0", "GB", "sent", "1"), form("<b>", "TB", "sent", "1"),
+		form("1", "PB", "sent", "1"), form("1", "TB", "all", "1"), form("1", "TB", "sent", "29"), form("1", "TB", "sent", "0"), form("1", "TB", "sent", ""),
+	} {
+		wantStatus(t, c.post(route, bad), 422)
+	}
+	// The other form leaves the allowance alone, and the other way round.
+	wantRedirect(t, c.post("/settings/monitoring/save", url.Values{"probe": {"30s"}, "edge": {"15m"}, "history": {"30"}}), "/settings/monitoring?msg=saved")
+	if got := ctl.Settings(); got.TrafficAllowance != 1.5e12 || got.TrafficDay != 14 {
+		t.Fatalf("saving the sampling changed the allowance: %+v", got)
+	}
+	wantRedirect(t, c.post(route, form("", "GB", "sent", "1")), saved)
+	if got := ctl.Settings(); got.TrafficAllowance != 0 || got.ProbeInterval != 30*time.Second || got.HistoryDays != 30 {
+		t.Fatalf("settings = %+v", got)
 	}
 }
 

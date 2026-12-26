@@ -950,3 +950,17 @@ form.fld > label:not(:first-of-type), form.fld > fieldset:not(:first-of-type), f
   .sync > span { overflow: hidden; text-overflow: ellipsis; }
   .sync > .syncsub { display: none; }
 }
+
+/* ---- ST1 ---- */
+/* The Edge page's History: each chart under its label and figure, two a row. */
+.hist { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.hist .gline { flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: 2px 10px; }
+.hist figure.chart { margin-top: 6px; }
+.hist figure.chart > figcaption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.histgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 22px 28px; margin-top: 20px; }
+#edge-history > .hint { margin-top: 16px; }
+.hist .chart-legend { display: none; } /* one line, and its label is above it */
+@media (max-width: 600px) { .histgrid .chart-axis { font-size: 15px; } }
+form.fld > .hint + fieldset, form.fld > .hint + label { margin-top: 12px; }
+.inline { display: flex; flex-wrap: wrap; gap: 8px; }
+.inp.num { width: auto; min-width: 5.5em; max-width: 9em; }
