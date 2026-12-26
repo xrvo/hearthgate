@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 
@@ -44,13 +46,23 @@ var (
 // Caddy's TLS and ACME logs, the files Caddy writes that Hearthgate reads. The
 // caddy-logs volume is mounted read-write at CaddyLogDir in Caddy and
 // read-only in Hearthgate (project.CaddyTLSLogPath); Caddy rolls each at 1 MB,
-// keeping 3.
+// keeping 3. The request log is there only while requests are counted.
 const (
 	CaddyLogDir     = "/logs"
 	CaddyTLSLogFile = CaddyLogDir + "/tls.log"
 	// CaddyACMELogFile says which ACME account Caddy uses
 	// (project.CaddyACMELogPath).
 	CaddyACMELogFile = CaddyLogDir + "/acme.log"
+	// CaddyRequestLogFile has a line for each request (Input.CaddyRequests),
+	// which Hearthgate counts (monitor.RequestLogPath). Caddy rolls it at
+	// requestLogMB, keeping one.
+	CaddyRequestLogFile = CaddyLogDir + "/requests.log"
+	requestLogMB        = 10
+	// CaddyRequestLogger names the access loggers of the published hostnames.
+	CaddyRequestLogger = "requests"
+	// CaddySkipAgent is what the User-Agent of Hearthgate's own probes looks
+	// like (monitor.ProbeUserAgentPrefix); their requests aren't logged.
+	CaddySkipAgent = "Hearthgate-probe/*"
 	// CaddyKickPrefix starts Input.CaddyKick: "hg-kick-<unix seconds>".
 	CaddyKickPrefix = "hg-kick-"
 )
@@ -70,12 +82,13 @@ type caddyLogging struct {
 	Logs map[string]caddyLog `json:"logs"`
 }
 
+// caddyLog without a writer goes to stderr, as Caddy's default log does.
 type caddyLog struct {
-	Writer  caddyLogWriter  `json:"writer"`
-	Encoder caddyLogEncoder `json:"encoder"`
-	Level   string          `json:"level"`
-	Include []string        `json:"include"`
-	Exclude []string        `json:"exclude,omitempty"`
+	Writer  *caddyLogWriter  `json:"writer,omitempty"`
+	Encoder *caddyLogEncoder `json:"encoder,omitempty"`
+	Level   string           `json:"level,omitempty"`
+	Include []string         `json:"include,omitempty"`
+	Exclude []string         `json:"exclude,omitempty"`
 }
 
 type caddyLogWriter struct {
@@ -88,7 +101,13 @@ type caddyLogWriter struct {
 }
 
 type caddyLogEncoder struct {
-	Format string `json:"format"`
+	Format string                    `json:"format"`
+	Wrap   *caddyLogEncoder          `json:"wrap,omitempty"`   // filter
+	Fields map[string]caddyLogFilter `json:"fields,omitempty"` // filter
+}
+
+type caddyLogFilter struct {
+	Filter string `json:"filter"`
 }
 
 // tlsLogging is the logging block caddy.json holds when Caddy has the
@@ -96,9 +115,9 @@ type caddyLogEncoder struct {
 func tlsLogging() *caddyLogging {
 	file := func(name string, include, exclude []string) caddyLog {
 		return caddyLog{
-			Writer: caddyLogWriter{Output: "file", Filename: name, Mode: "0644",
+			Writer: &caddyLogWriter{Output: "file", Filename: name, Mode: "0644",
 				RollSizeMB: 1, RollKeep: 3, RollCompression: "none"},
-			Encoder: caddyLogEncoder{Format: "json"},
+			Encoder: &caddyLogEncoder{Format: "json"},
 			Level:   "INFO",
 			Include: include,
 			Exclude: exclude,
@@ -116,6 +135,58 @@ func tlsLogging() *caddyLogging {
 	}}
 }
 
+// requestFieldsDeleted are the fields Caddy takes out of a request's line
+// before it writes it: everything that says who asked and for what. What is
+// left is the time, the hostname, the status, the sizes and the duration.
+var requestFieldsDeleted = []string{
+	"request>remote_ip", "request>remote_port", "request>client_ip",
+	"request>proto", "request>method", "request>uri", "request>headers", "request>transfer_encoding", "request>tls",
+	"resp_headers", "user_id",
+}
+
+// logRequests adds the request log to c, whose logging block is there. Only
+// the published hostnames are logged. Caddy's default log leaves the lines
+// out: it has no filter, and Docker keeps what it prints.
+func logRequests(c *caddyConfig, hosts []string) {
+	fields := map[string]caddyLogFilter{}
+	for _, f := range requestFieldsDeleted {
+		fields[f] = caddyLogFilter{Filter: "delete"}
+	}
+	c.Logging.Logs["default"] = caddyLog{Exclude: []string{"http.log.access"}}
+	c.Logging.Logs[CaddyRequestLogger] = caddyLog{
+		Writer: &caddyLogWriter{Output: "file", Filename: CaddyRequestLogFile, Mode: "0644",
+			RollSizeMB: requestLogMB, RollKeep: 1, RollCompression: "none"},
+		Encoder: &caddyLogEncoder{Format: "filter", Wrap: &caddyLogEncoder{Format: "json"}, Fields: fields},
+		Level:   "INFO",
+		Include: []string{"http.log.access." + CaddyRequestLogger},
+	}
+
+	srv0 := c.Apps.HTTP.Servers["srv0"]
+	srv0.Logs = &caddyServerLogs{LoggerNames: map[string][]string{}, SkipUnmappedHosts: true}
+	for _, h := range hosts {
+		srv0.Logs.LoggerNames[h] = []string{CaddyRequestLogger}
+	}
+	srv0.Routes = append([]caddyRoute{{
+		Match:  []caddyMatch{{Header: map[string][]string{"User-Agent": {CaddySkipAgent}}}},
+		Handle: []caddyHandler{{Handler: "vars", LogSkip: true}},
+	}}, srv0.Routes...)
+	c.Apps.HTTP.Servers["srv0"] = srv0
+}
+
+// CaddyLoggedHosts are the hostnames whose requests a caddy.json has Caddy
+// log, sorted; nil when it logs none or can't be read.
+func CaddyLoggedHosts(caddyJSON []byte) []string {
+	var c caddyConfig
+	if json.Unmarshal(caddyJSON, &c) != nil {
+		return nil
+	}
+	l := c.Apps.HTTP.Servers["srv0"].Logs
+	if l == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(l.LoggerNames))
+}
+
 type caddyAdmin struct {
 	Disabled bool `json:"disabled"`
 }
@@ -130,12 +201,19 @@ type caddyHTTPApp struct {
 }
 
 type caddyServer struct {
-	Listen            []string       `json:"listen"`
-	AutomaticHTTPS    *caddyAutoHTTP `json:"automatic_https,omitempty"` // the hold
-	ReadHeaderTimeout time.Duration  `json:"read_header_timeout,omitempty"`
-	IdleTimeout       time.Duration  `json:"idle_timeout,omitempty"`
-	ListenerWrappers  []caddyWrapper `json:"listener_wrappers"`
-	Routes            []caddyRoute   `json:"routes,omitempty"`
+	Listen            []string         `json:"listen"`
+	AutomaticHTTPS    *caddyAutoHTTP   `json:"automatic_https,omitempty"` // the hold
+	ReadHeaderTimeout time.Duration    `json:"read_header_timeout,omitempty"`
+	IdleTimeout       time.Duration    `json:"idle_timeout,omitempty"`
+	ListenerWrappers  []caddyWrapper   `json:"listener_wrappers"`
+	Routes            []caddyRoute     `json:"routes,omitempty"`
+	Logs              *caddyServerLogs `json:"logs,omitempty"` // only with Input.CaddyRequests
+}
+
+// caddyServerLogs turns access logging on for the hostnames in LoggerNames.
+type caddyServerLogs struct {
+	LoggerNames       map[string][]string `json:"logger_names"`
+	SkipUnmappedHosts bool                `json:"skip_unmapped_hosts"`
 }
 
 // caddyWrapper is a listener wrapper: proxy_protocol (with the other
@@ -160,12 +238,14 @@ type caddyRoute struct {
 }
 
 type caddyMatch struct {
-	Host []string `json:"host"`
+	Host   []string            `json:"host,omitempty"`
+	Header map[string][]string `json:"header,omitempty"`
 }
 
 type caddyHandler struct {
 	Handler   string          `json:"handler"`
-	Upstreams []caddyUpstream `json:"upstreams"`
+	Upstreams []caddyUpstream `json:"upstreams,omitempty"`
+	LogSkip   bool            `json:"log_skip,omitempty"` // vars
 }
 
 type caddyUpstream struct {
@@ -213,8 +293,18 @@ func renderCaddy(in Input) (Files, error) {
 		c.Apps.HTTP.Servers["srv0"] = srv0
 	}
 	c.Apps.TLS.Automation.Policies[0].ID = in.CaddyKick
+	if in.CaddyRequests && !in.CaddyTLSLog {
+		return nil, errors.New("caddy.json: counting requests needs the caddy-logs volume")
+	}
 	if in.CaddyTLSLog {
 		c.Logging = tlsLogging()
+	}
+	if in.CaddyRequests && len(in.Settings.Publish) > 0 {
+		hosts := make([]string, 0, len(in.Settings.Publish))
+		for _, p := range in.Settings.Publish {
+			hosts = append(hosts, p.Hostname)
+		}
+		logRequests(&c, hosts)
 	}
 	out, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -260,8 +350,9 @@ func checkCaddyInput(s *config.Settings) error {
 //   - both listeners take the client's address from a PROXY header and
 //     accept connections from home WireGuard's dmz address only (the one
 //     that forwards the tunnel); anyone else is refused, header or not;
-//   - no admin endpoint and no access log; with Input.CaddyTLSLog the tls
-//     and ACME loggers go to files as well.
+//   - no admin endpoint, and no access log unless Input.CaddyRequests asks
+//     for the counted one; with Input.CaddyTLSLog the tls and ACME loggers go
+//     to files as well.
 func caddyFromSettings(s *config.Settings) caddyConfig {
 	proxy := caddyWrapper{
 		Wrapper:        "proxy_protocol",

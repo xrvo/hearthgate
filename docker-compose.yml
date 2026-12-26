@@ -156,7 +156,7 @@ services:
       - caddy:/etc/hearthgate:ro              # caddy.json from Hearthgate (not /etc/caddy: the image would seed the volume)
       - caddy-data:/data                      # certificates
       - caddy-config:/config
-      - caddy-logs:/logs                      # its TLS log, which Hearthgate reads to say why a certificate fails
+      - caddy-logs:/logs                      # its logs that Hearthgate reads: why a certificate fails, and the requests to count
     # An app's name is looked up on hearthgate-dmz only: a name with no container there doesn't go on to
     # the home network's DNS. It takes both lines: ndots:1 alone would try the host's search domain first.
     dns_search: ["."]                         # hardening: no search domain from the host is added to a name
@@ -190,7 +190,7 @@ services:
       - hearthgate:/data                      # settings, keys, SSH key and known hosts
       - wireguard:/out/wireguard
       - caddy:/out/caddy
-      - caddy-logs:/caddy-logs:ro             # Caddy's TLS log, read only
+      - caddy-logs:/caddy-logs:ro             # Caddy's logs, read only
     networks:
       lan: {}                                 # published port and default route here: Docker picks the network whose name
                                               # sorts first (hearthgate-lan before hearthgate-mgmt). Docker Desktop sometimes
@@ -212,5 +212,5 @@ volumes:
   caddy: {}                                   # caddy.json, written by Hearthgate
   caddy-data: {}                              # Caddy's certificates and their keys; these never leave home
   caddy-config: {}
-  caddy-logs: {}                              # Caddy's TLS log (certificates asked for and why they failed), rolled at 1 MB
+  caddy-logs: {}                              # Caddy's logs of certificates and, if you count requests, of those: at most 30 MB
   hearthgate: {}                              # Hearthgate's settings, both tunnel keys and its SSH key

@@ -137,6 +137,9 @@ func fitScale(s Series, top, bot float64) scale {
 		hi = lo + 1
 	}
 	st := niceStep((hi - lo) / 4)
+	if s.Unit == UnitCount {
+		st = math.Max(st, 1)
+	}
 	sc.lo, sc.hi = math.Floor(lo/st)*st, math.Ceil(hi/st)*st
 	if sc.hi <= sc.lo {
 		sc.hi = sc.lo + st

@@ -27,6 +27,9 @@ type Store struct {
 	series  map[monitor.Series][]monitor.Point
 	events  []monitor.Event
 	resets  int
+
+	requests []monitor.RequestSample
+	readTo   time.Time
 }
 
 var _ monitor.Store = (*Store)(nil)
@@ -73,6 +76,36 @@ func (st *Store) AddEdge(s monitor.EdgeSample) {
 	st.Notify(monitor.ChangeEdge)
 }
 
+// AddRequests keeps to and the samples (Requests).
+func (st *Store) AddRequests(_, to time.Time, _ []string, samples []monitor.RequestSample) {
+	st.mu.Lock()
+	st.readTo = to
+	st.requests = append(st.requests, samples...)
+	st.mu.Unlock()
+	st.Notify(monitor.ChangeRequests)
+}
+
+// StopRequests forgets the last AddRequests' to.
+func (st *Store) StopRequests() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.readTo = time.Time{}
+}
+
+// Requests returns the samples given to AddRequests.
+func (st *Store) Requests() []monitor.RequestSample {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return slices.Clone(st.requests)
+}
+
+// RequestsReadTo is the to of the last AddRequests.
+func (st *Store) RequestsReadTo() time.Time {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.readTo
+}
+
 // AddEvent keeps e.
 func (st *Store) AddEvent(e monitor.Event) {
 	st.mu.Lock()
@@ -85,6 +118,7 @@ func (st *Store) AddEvent(e monitor.Event) {
 func (st *Store) Reset() {
 	st.mu.Lock()
 	st.probes, st.gateway, st.edge, st.series, st.events = nil, nil, nil, nil, nil
+	st.requests, st.readTo = nil, time.Time{}
 	st.resets++
 	st.mu.Unlock()
 	st.Notify(monitor.ChangeAll)

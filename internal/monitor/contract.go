@@ -330,6 +330,17 @@ const (
 	MetricDataIn      Metric = "data_in"      // through the tunnel to home, from visitors
 	MetricVPSSent     Metric = "vps_sent"     // by the VPS's own network interface, everything included
 	MetricVPSReceived Metric = "vps_received" // by the VPS's own network interface
+
+	// Requests per hostname, from Caddy's request log while they are counted
+	// (Settings → Monitoring). Series.Hostname is required. N is 0 where
+	// nothing was counted, so a 0 with an N is a step without requests.
+
+	MetricRequests    Metric = "requests"     // how many
+	MetricRequests4xx Metric = "requests_4xx" // answered 400 to 499
+	MetricRequests5xx Metric = "requests_5xx" // answered 500 to 599
+	MetricBytesSent   Metric = "bytes_sent"   // bytes of the answers' bodies
+	MetricAnswerP50   Metric = "answer_p50"   // seconds, median time Caddy took to answer
+	MetricAnswerP95   Metric = "answer_p95"   // seconds, the 95th percentile
 )
 
 // Series names one stored series.
@@ -394,6 +405,10 @@ type Recorder interface {
 	AddProbe(ProbeSample)
 	AddGateway(GatewaySample)
 	AddEdge(EdgeSample)
+	// AddRequests keeps what the request log said of hosts from from to to.
+	AddRequests(from, to time.Time, hosts []string, samples []RequestSample)
+	// StopRequests says that requests aren't counted from here on.
+	StopRequests()
 	// AddEvent keeps e with the history; it is persisted in the same
 	// snapshot and dropped with it after the history length.
 	AddEvent(e Event)
@@ -406,6 +421,9 @@ type Recorder interface {
 type Store interface {
 	Reader
 	Recorder
+	// RequestsReadTo is how far the request log has been counted; zero when
+	// it never was.
+	RequestsReadTo() time.Time
 }
 
 // Change is a set of things that changed, as bits. The store uses the bits
@@ -414,12 +432,13 @@ type Store interface {
 type Change uint32
 
 const (
-	ChangeProbe   Change = 1 << iota // AddProbe
-	ChangeGateway                    // AddGateway
-	ChangeEdge                       // AddEdge
-	ChangeEvents                     // AddEvent
+	ChangeProbe    Change = 1 << iota // AddProbe
+	ChangeGateway                     // AddGateway
+	ChangeEdge                        // AddEdge
+	ChangeEvents                      // AddEvent
+	ChangeRequests                    // AddRequests
 	// ChangeAll is what Reset sends: everything may be different.
-	ChangeAll = ChangeProbe | ChangeGateway | ChangeEdge | ChangeEvents
+	ChangeAll = ChangeProbe | ChangeGateway | ChangeEdge | ChangeEvents | ChangeRequests
 )
 
 // Has reports whether c holds any bit of other.
@@ -645,6 +664,9 @@ const (
 	SourceProbe   Source = "probe"   // every published hostname
 	SourceGateway Source = "gateway" // the probes through home WireGuard
 	SourceEdge    Source = "edge"    // the SSH poll; does nothing without edge.ssh
+	// SourceRequests is the request log; does nothing while requests aren't
+	// counted.
+	SourceRequests Source = "requests"
 )
 
 // Control is the sampler as the pages see it. Sampler implements it;

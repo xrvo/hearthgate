@@ -194,6 +194,8 @@ func TestFormat(t *testing.T) {
 		{0.9995, UnitRatio, "99.95%"},
 		{1, UnitRatio, "100%"},
 		{0.42, UnitLoad, "0.42"},
+		{0, UnitCount, "0"},
+		{12345, UnitCount, "12,345"},
 		{-0.0001, UnitLoad, "0.00"},
 		{math.NaN(), UnitSeconds, "–"},
 		{math.Inf(-1), UnitBytes, "–"},
@@ -203,7 +205,7 @@ func TestFormat(t *testing.T) {
 		}
 	}
 	for _, v := range []float64{math.MaxFloat64, -math.MaxFloat64, math.SmallestNonzeroFloat64} {
-		for u := UnitSeconds; u <= UnitLoad; u++ {
+		for u := UnitSeconds; u <= UnitCount; u++ {
 			if s := Format(v, u); strings.Contains(s, "NaN") || strings.Contains(s, "Inf") || strings.Contains(s, "e+") {
 				t.Errorf("Format(%v, %d) = %q", v, u, s)
 			}

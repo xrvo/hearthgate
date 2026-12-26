@@ -277,6 +277,7 @@ func TestStoreNotifies(t *testing.T) {
 		{monitor.ChangeGateway, func() { s.AddGateway(monitor.GatewaySample{At: t0}) }},
 		{monitor.ChangeEdge, func() { s.AddEdge(monitor.EdgeSample{At: t0}) }},
 		{monitor.ChangeEvents, func() { s.AddEvent(monitor.Event{At: t0, Kind: monitor.EventTunnelUp}) }},
+		{monitor.ChangeRequests, func() { s.AddRequests(time.Time{}, t0, []string{"a.example.com"}, nil) }},
 		{monitor.ChangeAll, s.Reset},
 	} {
 		w.write()

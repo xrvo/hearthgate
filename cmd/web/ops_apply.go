@@ -149,7 +149,7 @@ func commands(cs project.Changes) []string {
 // data folder, the home files under Out, edge.address resolved through
 // lookup.
 func (o *opsState) project() *project.Project {
-	return &project.Project{Dir: o.s.dir, Out: o.s.out, Resolve: o.lookup, WizardOpen: o.s.wizardMarked} // WizardOpen
+	return &project.Project{Dir: o.s.dir, Out: o.s.out, LogsDir: o.s.logsDir, Resolve: o.lookup, WizardOpen: o.s.wizardMarked} // WizardOpen
 }
 
 // compute renders hearthgate.yml (Prepare) and compares the result with

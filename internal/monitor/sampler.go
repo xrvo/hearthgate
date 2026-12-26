@@ -41,6 +41,10 @@ type SamplerOptions struct {
 	Edge EdgePoll
 	// EdgePaths returns the edge bundle's paths to checksum (EdgePoll.Poll).
 	EdgePaths func() []string
+	// Requests is the request log. Counting returns the hostnames whose
+	// requests Caddy logs now, none while they aren't counted.
+	Requests RequestLog
+	Counting func() []string
 
 	// SettingsRoot is the data directory, where the settings live
 	// (SettingsName). Nil keeps them in memory only.
@@ -82,6 +86,13 @@ type Sampler struct {
 	cfg       *config.Settings  // the config last read
 	errs      map[string]string // the last error logged per source, so a streak logs once
 
+	// Only runRequests uses these. The request log was read up to readTo, for
+	// counted; zero when that isn't known, or it isn't counted. offAt is when
+	// it was last found off, and offRuns how often since it was on.
+	readTo, offAt time.Time
+	counted       []string
+	offRuns       int
+
 	wg sync.WaitGroup // background work started outside the loops (closing the shared SSH connection)
 }
 
@@ -110,7 +121,7 @@ func NewSampler(o SamplerOptions) (*Sampler, error) {
 	if s.logf == nil {
 		s.logf = log.Printf
 	}
-	for _, src := range []Source{SourceProbe, SourceGateway, SourceEdge} {
+	for _, src := range []Source{SourceProbe, SourceGateway, SourceEdge, SourceRequests} {
 		s.kicks[src] = make(chan struct{}, 1)
 	}
 	s.settings = DefaultSettings()
@@ -249,6 +260,7 @@ func (s *Sampler) Run(ctx context.Context) {
 	start(SourceProbe, s.o.Probe != nil, s.runProbes)
 	start(SourceGateway, s.o.Gateway != nil, s.runGateway)
 	start(SourceEdge, s.o.Edge != nil, s.runEdge)
+	start(SourceRequests, s.o.Requests != nil && s.o.Counting != nil, s.runRequests)
 	loops.Wait()
 	s.mu.Lock()
 	clear(s.armed)
@@ -336,6 +348,8 @@ func (s *Sampler) interval(src Source) time.Duration {
 		return GatewayStatusInterval
 	case SourceEdge:
 		return Scaled(s.settings.EdgePollInterval)
+	case SourceRequests:
+		return Scaled(RequestLogInterval)
 	}
 	return 0
 }
@@ -512,5 +526,57 @@ func (s *Sampler) runEdge(ctx context.Context) {
 	s.report(string(SourceEdge), err)
 	if err == nil {
 		s.o.Store.AddEdge(e)
+	}
+}
+
+// lastRequestReads is how many more times the log is read once it is off: for
+// what came since the last read, and what Caddy finished as it reloaded.
+const lastRequestReads = 2
+
+// runRequests counts what Caddy logged since the last run, and, on the first
+// one, since Hearthgate last ran. While requests aren't logged nothing is
+// recorded: that time stays unknown.
+func (s *Sampler) runRequests(ctx context.Context) {
+	if s.config(ctx) == nil {
+		return
+	}
+	hosts := s.o.Counting()
+	if len(hosts) > 0 {
+		s.counted, s.offRuns = hosts, 0
+	} else {
+		if s.readTo.IsZero() || s.offRuns >= lastRequestReads {
+			s.readTo, s.offAt = time.Time{}, s.clock.Now()
+			s.o.Store.StopRequests()
+			return
+		}
+		s.offRuns++
+		hosts = s.counted
+	}
+	after := s.o.Store.RequestsReadTo()
+	if s.offAt.After(after) {
+		after = s.offAt // turned on since
+	} else if s.readTo.IsZero() {
+		s.readTo = after
+	}
+	for {
+		now := s.clock.Now()
+		b, err := s.o.Requests.Collect(ctx, hosts, after)
+		if ctx.Err() == nil {
+			s.report(string(SourceRequests), err)
+		}
+		to := now
+		if b.Last.After(to) || b.More || err != nil {
+			to = b.Last // no further than what was read
+		}
+		if b.Gap.After(s.readTo) && !s.readTo.IsZero() {
+			s.readTo = b.Gap
+		}
+		if !to.IsZero() {
+			s.o.Store.AddRequests(s.readTo, to, hosts, b.Samples)
+			s.readTo = to
+		}
+		if !b.More || err != nil || ctx.Err() != nil {
+			return
+		}
 	}
 }

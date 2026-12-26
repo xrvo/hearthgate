@@ -64,13 +64,7 @@ func (s *server) trafficTiles(w window, cfg *config.Settings, now time.Time) []d
 		return nil
 	}
 	out, in := w.pts(monitor.MetricDataOut, ""), w.pts(monitor.MetricDataIn, "")
-	both := combine([][]monitor.Point{out, in}, func(vs []float64) float64 {
-		var sum float64
-		for _, v := range vs {
-			sum += v
-		}
-		return sum
-	})
+	both := combine([][]monitor.Point{out, in}, sumOf)
 	t := dashTile{Label: "Data through the tunnel", Value: "–", Sub: noTraffic,
 		Spark: spark("Data through the tunnel", chart.UnitBytes, w.rg.Step, both)}
 	if sum, first, ok := total(both); ok {

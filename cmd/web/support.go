@@ -88,6 +88,7 @@ var supportData = []supportFile{
 	{fileWizardRun, "Whether the setup wizard has run"},
 	{project.CaddyHoldFile, "Whether caddy.json holds certificates back until the wizard sees the path"},
 	{project.CaddyKickFile, "When Caddy was last asked to try for its certificates again"},
+	{project.CaddyRequestsFile, "Whether Caddy logs requests for Hearthgate to count"},
 	{lastWriteName, "The hash of the config editor's last write"},
 	{fileTLSCert, "The UI's certificate (public)"},
 }

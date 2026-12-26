@@ -1,0 +1,241 @@
+{
+  "admin": {
+    "disabled": true
+  },
+  "logging": {
+    "logs": {
+      "acme": {
+        "writer": {
+          "output": "file",
+          "filename": "/logs/acme.log",
+          "mode": "0644",
+          "roll_size_mb": 1,
+          "roll_keep": 3,
+          "roll_compression": "none"
+        },
+        "encoder": {
+          "format": "json"
+        },
+        "level": "INFO",
+        "include": [
+          "http",
+          "tls.issuance.acme"
+        ],
+        "exclude": [
+          "http.log",
+          "http.stdlib",
+          "http.auto_https",
+          "http.acme_client",
+          "http.handlers",
+          "tls.issuance.acme.acme_client"
+        ]
+      },
+      "default": {
+        "exclude": [
+          "http.log.access"
+        ]
+      },
+      "requests": {
+        "writer": {
+          "output": "file",
+          "filename": "/logs/requests.log",
+          "mode": "0644",
+          "roll_size_mb": 10,
+          "roll_keep": 1,
+          "roll_compression": "none"
+        },
+        "encoder": {
+          "format": "filter",
+          "wrap": {
+            "format": "json"
+          },
+          "fields": {
+            "request\u003eclient_ip": {
+              "filter": "delete"
+            },
+            "request\u003eheaders": {
+              "filter": "delete"
+            },
+            "request\u003emethod": {
+              "filter": "delete"
+            },
+            "request\u003eproto": {
+              "filter": "delete"
+            },
+            "request\u003eremote_ip": {
+              "filter": "delete"
+            },
+            "request\u003eremote_port": {
+              "filter": "delete"
+            },
+            "request\u003etls": {
+              "filter": "delete"
+            },
+            "request\u003etransfer_encoding": {
+              "filter": "delete"
+            },
+            "request\u003euri": {
+              "filter": "delete"
+            },
+            "resp_headers": {
+              "filter": "delete"
+            },
+            "user_id": {
+              "filter": "delete"
+            }
+          }
+        },
+        "level": "INFO",
+        "include": [
+          "http.log.access.requests"
+        ]
+      },
+      "tls": {
+        "writer": {
+          "output": "file",
+          "filename": "/logs/tls.log",
+          "mode": "0644",
+          "roll_size_mb": 1,
+          "roll_keep": 3,
+          "roll_compression": "none"
+        },
+        "encoder": {
+          "format": "json"
+        },
+        "level": "INFO",
+        "include": [
+          "tls.obtain",
+          "tls.renew"
+        ]
+      }
+    }
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "srv0": {
+          "listen": [
+            ":443"
+          ],
+          "read_header_timeout": 10000000000,
+          "idle_timeout": 120000000000,
+          "listener_wrappers": [
+            {
+              "wrapper": "proxy_protocol",
+              "timeout": 5000000000,
+              "allow": [
+                "10.210.1.2/32"
+              ],
+              "fallback_policy": "REJECT"
+            },
+            {
+              "wrapper": "tls"
+            }
+          ],
+          "routes": [
+            {
+              "match": [
+                {
+                  "header": {
+                    "User-Agent": [
+                      "Hearthgate-probe/*"
+                    ]
+                  }
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "vars",
+                  "log_skip": true
+                }
+              ],
+              "terminal": false
+            },
+            {
+              "match": [
+                {
+                  "host": [
+                    "docs.example.com"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "paperless:8000"
+                    }
+                  ]
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": [
+                    "photos.example.com"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "upstreams": [
+                    {
+                      "dial": "immich-server:2283"
+                    }
+                  ]
+                }
+              ],
+              "terminal": true
+            }
+          ],
+          "logs": {
+            "logger_names": {
+              "docs.example.com": [
+                "requests"
+              ],
+              "photos.example.com": [
+                "requests"
+              ]
+            },
+            "skip_unmapped_hosts": true
+          }
+        },
+        "srv1": {
+          "listen": [
+            ":80"
+          ],
+          "read_header_timeout": 10000000000,
+          "idle_timeout": 120000000000,
+          "listener_wrappers": [
+            {
+              "wrapper": "proxy_protocol",
+              "timeout": 5000000000,
+              "allow": [
+                "10.210.1.2/32"
+              ],
+              "fallback_policy": "REJECT"
+            }
+          ]
+        }
+      }
+    },
+    "tls": {
+      "automation": {
+        "policies": [
+          {
+            "issuers": [
+              {
+                "module": "acme",
+                "email": "you@example.com"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

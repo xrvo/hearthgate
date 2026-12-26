@@ -249,6 +249,8 @@ func (s Settings) Cadence(src Source) time.Duration {
 			return Scaled(s.EdgePollInterval)
 		}
 		return Scaled(EdgeAskedCadence)
+	case SourceRequests:
+		return Scaled(RequestLogInterval)
 	}
 	return 0
 }

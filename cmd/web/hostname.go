@@ -48,7 +48,7 @@ func hostnameView() view.View[*server] {
 			cfg, _ := s.dashConfig()
 			return s.hostStatus(name, cfg)
 		}),
-		region("host-body", dashStore|monitor.ChangeEvents, "host-body", func(s *server, name string, rg rangeSpec) any {
+		region("host-body", dashStore|monitor.ChangeEvents|monitor.ChangeRequests, "host-body", func(s *server, name string, rg rangeSpec) any {
 			cfg, _ := s.dashConfig()
 			return s.hostBody(name, rg, cfg)
 		}),
@@ -103,6 +103,7 @@ type hostBodyData struct {
 	RTT   template.HTML
 	// RTTPhone is RTT for a narrow window.
 	RTTPhone template.HTML
+	Requests *hostRequests // nil: not counted
 }
 
 type hostTile struct {
@@ -424,6 +425,7 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 			Size: size, Title: "Round trip through the edge to " + name + ", last " + rg.Label})
 	}
 	d.RTT, d.RTTPhone = line(chart.Size{Width: 1000, Height: 200}), line(chart.Size{Width: 340, Height: 200})
+	d.Requests = s.hostRequests(w, cfg, name)
 	return d
 }
 

@@ -52,6 +52,9 @@ type snapshot struct {
 	Traffic tier[trafficSlot]           `json:"traffic,omitzero"`
 	Counts  trafficCounts               `json:"counts,omitzero"`
 	Events  []Event                     `json:"events,omitempty"`
+
+	Requests map[string]*tier[requestSlot] `json:"requests,omitempty"`
+	ReadTo   time.Time                     `json:"requests_to,omitzero"`
 }
 
 func (s *HistoryStore) snapshotPath() string { return filepath.Join(s.dir, SnapshotName) }
@@ -113,23 +116,30 @@ func (s *HistoryStore) Save() error {
 // snapshotLocked copies what Save writes, so it can be marshalled after
 // s.mu is released. Slots change in place, so their lists are copied too.
 func (s *HistoryStore) snapshotLocked() *snapshot {
-	var probes map[string]*tier[probeSlot]
-	if s.probes != nil {
-		probes = make(map[string]*tier[probeSlot], len(s.probes))
-		for host, t := range s.probes {
-			c := t.clone()
-			probes[host] = &c
-		}
-	}
 	return &snapshot{
 		Version: snapshotVersion,
-		Probes:  probes,
+		Probes:  cloneTiers(s.probes),
 		Gateway: s.gateway.clone(),
 		Edge:    s.edge.clone(),
 		Traffic: s.traffic.clone(),
 		Counts:  s.counts,
 		Events:  slices.Clone(s.events),
+
+		Requests: cloneTiers(s.requests),
+		ReadTo:   s.readTo,
 	}
+}
+
+func cloneTiers[T any](m map[string]*tier[T]) map[string]*tier[T] {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]*tier[T], len(m))
+	for host, t := range m {
+		c := t.clone()
+		out[host] = &c
+	}
+	return out
 }
 
 // encodeSnapshot returns snap as gzip JSON within maxJSON and maxFile. While
@@ -178,6 +188,10 @@ func (snap *snapshot) dropOldest(size int) bool {
 	addSizes(hours, &snap.Edge.Hour)
 	addSizes(minutes, &snap.Traffic.Min)
 	addSizes(hours, &snap.Traffic.Hour)
+	for _, t := range snap.Requests {
+		addSizes(minutes, &t.Min)
+		addSizes(hours, &t.Hour)
+	}
 
 	minCut, size := cutOldest(minutes, size)
 	hourCut := int64(math.MinInt64)
@@ -195,6 +209,11 @@ func (snap *snapshot) dropOldest(size int) bool {
 	snap.Gateway.prune(minCut, hourCut)
 	snap.Edge.prune(minCut, hourCut)
 	snap.Traffic.prune(minCut, hourCut)
+	for h, t := range snap.Requests {
+		if t.prune(minCut, hourCut); t.empty() {
+			delete(snap.Requests, h)
+		}
+	}
 	n := 0
 	for n < len(snap.Events) && hourKey(snap.Events[n].At) < hourCut {
 		n++
@@ -417,6 +436,14 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 	if !validTier(&snap.Traffic, trafficSlot.ok) || !snap.Counts.ok() {
 		return errors.New("traffic series is invalid")
 	}
+	if len(snap.Requests) > maxStoreHostnames {
+		return errors.New("too many hostnames")
+	}
+	for h, t := range snap.Requests {
+		if !validHostname(h) || t == nil || !validTier(t, requestSlot.ok) {
+			return fmt.Errorf("request series %.64q is invalid", h)
+		}
+	}
 	if err := validEvents(snap.Events); err != nil {
 		return err
 	}
@@ -428,6 +455,12 @@ func (s *HistoryStore) applySnapshot(snap *snapshot) error {
 	s.gateway, s.edge = snap.Gateway, snap.Edge
 	s.traffic, s.counts = snap.Traffic, snap.Counts
 	s.events = snap.Events
+	if snap.Requests != nil {
+		s.requests = snap.Requests
+	}
+	if !s.tooFuture(now, snap.ReadTo) {
+		s.readTo = snap.ReadTo
+	}
 	s.dropFutureLocked(now)
 	s.pruneLocked(now, true)
 	s.deriveEverUpLocked()
@@ -479,6 +512,13 @@ func (s *HistoryStore) dropFutureLocked(now time.Time) {
 	s.edge.Hour.dropFrom(hk)
 	s.traffic.Min.dropFrom(mk)
 	s.traffic.Hour.dropFrom(hk)
+	for h, t := range s.requests {
+		t.Min.dropFrom(mk)
+		t.Hour.dropFrom(hk)
+		if t.empty() {
+			delete(s.requests, h)
+		}
+	}
 	s.events = s.events[:firstEventAtOrAfter(s.events, limit.Add(time.Nanosecond))]
 	if len(s.events) == 0 {
 		s.events = nil

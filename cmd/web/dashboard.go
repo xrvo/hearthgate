@@ -62,7 +62,7 @@ func dashboardView() view.View[*server] {
 			cfg, _ := s.dashConfig()
 			return s.dashMap(cfg)
 		}),
-		region("dash-body", dashStore|monitor.ChangeEvents, "dash-body", func(s *server, in view.Input) any {
+		region("dash-body", dashStore|monitor.ChangeEvents|monitor.ChangeRequests, "dash-body", func(s *server, in view.Input) any {
 			cfg, _ := s.dashConfig()
 			return s.dashBody(parseRange(in.Params["range"]), cfg)
 		}),
@@ -110,6 +110,7 @@ type dashBodyData struct {
 	Hero    dashHero
 	Tiles   []dashTile
 	Hosts   []dashHost
+	Counted bool // the table has the Requests column
 	NoHosts bool
 	Events  []dashEvent
 }
@@ -134,6 +135,7 @@ type dashHost struct {
 	AvailTxt, RTTTxt   string
 	CertTxt            string
 	CertWarn           bool
+	Requests           requestCell
 }
 
 func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +312,8 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 	d.Tiles = append([]dashTile{rt}, s.trafficTiles(w, cfg, now)...)
 
 	// The hostname table.
+	counts := s.requestCells(w, cfg)
+	d.Counted = counts != nil
 	for i, h := range hosts {
 		row := dashHost{Name: h, Href: s.hostHref(h), State: monitor.MapUnknown, Short: "Waiting for the first probe"}
 		if cfg != nil {
@@ -343,6 +347,9 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 		if p, ok := r.LatestProbe(h); ok && !p.CertExpiry.IsZero() {
 			days := certDays(p.CertExpiry, now)
 			row.CertTxt, row.CertWarn = daysLeft(days), project.CertificateLate(p.CertIssued, p.CertExpiry, now)
+		}
+		if d.Counted {
+			row.Requests = counts[i]
 		}
 		d.Hosts = append(d.Hosts, row)
 	}

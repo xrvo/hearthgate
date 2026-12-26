@@ -61,6 +61,30 @@
 </section>
 {{- end}}{{end}}
 
+{{- if .Running}}{{with .Count}}
+<section class="card cardp" aria-labelledby="mon-count">
+<h2 id="mon-count" class="h2">Requests per hostname</h2>
+<p class="ink2">Shows on the Dashboard and on each hostname’s page how many requests it gets, how many fail, how long the answers take and how much they send.</p>
+<p class="ink2">Caddy writes a line for each request, and Hearthgate counts the lines. A line has the time, the hostname, the status, the sizes and the duration. The visitor’s address, the page and the headers are left out before it is written. Caddy keeps 20 MB of lines at most, on this machine.</p>
+{{- if .Can}}
+<form method="post" action="/settings/monitoring/requests" class="fld">{{template "csrf" $}}
+{{- if .On}}
+<p>{{if .Waiting}}<strong>On from the next Apply.</strong> <a href="/changes">See what is waiting</a>.{{else}}<strong>On.</strong>{{if .Nothing}} No hostname is published yet, so there is nothing to count.{{end}}{{end}}</p>
+<div class="actions"><button class="btn2" type="submit" name="on" value="no">Stop counting requests</button></div>
+{{- else}}
+{{- if .Waiting}}
+<p><strong>Off from the next Apply.</strong> Until then requests are still counted. <a href="/changes">See what is waiting</a>.</p>
+{{- end}}
+<div class="actions"><button class="btn" type="submit" name="on" value="yes">Count requests per hostname</button></div>
+{{- end}}
+<p class="hint">Turning it on or off makes Caddy load its configuration again, which closes open WebSockets once.</p>
+</form>
+{{- else}}
+<p class="note warn">Caddy has no place to write the lines: docker-compose.yml is from an older version, without the <span class="mono">caddy-logs</span> volume. Update it to turn this on.</p>
+{{- end}}
+</section>
+{{- end}}{{end}}
+
 {{- if .Running}}
 <section class="card cardp" aria-labelledby="mon-reset">
 <h2 id="mon-reset" class="h2">Reset history</h2>

@@ -49,6 +49,8 @@ func magnitude(v float64, u Unit) string {
 		return short(v) + " " + units[i]
 	case UnitRatio:
 		return trimmed(math.Min(v, maxAbs)*100, 2) + "%"
+	case UnitCount:
+		return grouped(v)
 	case UnitLoad:
 		return strconv.FormatFloat(v, 'f', 2, 64)
 	}

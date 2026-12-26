@@ -4,6 +4,7 @@
 //	GET  /settings/monitoring          the page
 //	POST /settings/monitoring/save     probe, edge, history: the UI's own settings, applied at once
 //	POST /settings/monitoring/allowance the VPS's monthly allowance
+//	POST /settings/monitoring/requests counting requests per hostname (requests.go)
 //	GET  /settings/monitoring/reset    asks for confirmation
 //	POST /settings/monitoring/reset    confirm=yes: empties the history
 //
@@ -31,9 +32,13 @@ func init() {
 }
 
 var monitoringMessages = map[string]string{
-	"saved":   "Saved. Hearthgate uses the new settings from its next sample.",
-	"traffic": "Saved. The Dashboard shows how much of the allowance is used.",
-	"reset":   "The history was emptied. It fills in again from the next sample.",
+	"saved":           "Saved. Hearthgate uses the new settings from its next sample.",
+	"traffic":         "Saved. The Dashboard shows how much of the allowance is used.",
+	"count-on":        "Saved. Requests are counted from now on.",
+	"count-on-later":  "Saved. Other changes are waiting for Apply, and counting starts with them.",
+	"count-off":       "Saved. Requests aren’t counted any more; the numbers so far stay in the history.",
+	"count-off-later": "Saved. Other changes are waiting for Apply, and counting stops with them.",
+	"reset":           "The history was emptied. It fills in again from the next sample.",
 }
 
 // monitoringChoice is one radio button.
@@ -87,6 +92,7 @@ type monitoringData struct {
 	Edge    []monitoringChoice
 	History []monitoringChoice
 	Traffic monitoringTraffic
+	Count   monitoringCount
 	Msg     string
 	Refusal string
 }
@@ -112,8 +118,8 @@ func (s *server) renderMonitoring(w http.ResponseWriter, r *http.Request, status
 		if e, ok := s.control.(interface{ SettingsError() error }); ok && e.SettingsError() != nil {
 			d.Ignored = true
 		}
-		d.Traffic = trafficForm(set)
 		cfg, err := readConfig(s.dir)
+		d.Traffic, d.Count = trafficForm(set), s.requestSwitch(cfg)
 		d.Traffic.SSH = err == nil && cfg.Edge.SSH != nil
 	}
 	s.render(w, r, status, "settings/monitoring", page{Title: "Monitoring settings", Nav: "settings", Data: d})

@@ -17,6 +17,9 @@
 #     nginx.conf and what answers through the edge follow.
 #   - What the edge counts: data fetched through it shows on the Edge page and
 #     in the monthly allowance.
+#   - Requests per hostname: turned on, requests through the edge are counted
+#     on the hostname's page and the Dashboard, no log holds who asked or for
+#     what, Hearthgate's probes aren't in it; turned off, Caddy logs none.
 #   - Settings: monitoring saved and restored, the history reset, other
 #     sessions signed out, the update check turned on and off, and the
 #     support bundle downloaded and searched for the install's secrets.
@@ -317,6 +320,42 @@ else
 	if [ "$rc" = 303 ] && grep -q 'monthly allowance.*of 1 GB sent since' <<<"$(ui_text / | tr -d '\n')"; then pass "the Dashboard shows how much of the monthly allowance is used"; else fail "the Dashboard shows how much of the monthly allowance is used ($rc)"; fi
 	ui_post /settings/monitoring /settings/monitoring/allowance --data-urlencode amount= --data-urlencode unit=GB --data-urlencode counts=sent --data-urlencode day=1 >/dev/null
 	ui_post /settings/monitoring /settings/monitoring/save --data-urlencode "probe=$p0" --data-urlencode "edge=$e0" --data-urlencode "history=$h0" >/dev/null
+
+	# Requests per hostname.
+	host_page="/hostname?name=app.e2e.test"
+	req_log() { vol_cat "${HOME_PROJECT}_caddy-logs" requests.log 2>/dev/null || true; }
+	requests() { ui_text "$host_page" | tr -d '\n' | sed -n 's/.*Requests *Counted from[^.]*\.[^.]*\. *Requests *\([0-9,]*\) *in 24 hours.*/\1/p' | tr -d ,; }
+	visit() { curl -sk --max-time 10 -o /dev/null -A e2e-visitor -H 'Cookie: session=e2e-cookie' -H 'X-Forwarded-For: 198.51.100.77' --resolve app.e2e.test:443:127.0.0.1 "https://app.e2e.test/e2e-page?token=e2e-token" || true; }
+	conf0=$(vol_cat "$HOME_VOL_CADDY" caddy.json | sha256)
+	if ! grep -q 'requests.log' <<<"$(vol_cat "$HOME_VOL_CADDY" caddy.json)" && [ -z "$(req_log)" ] && ! grep -q 'Counted from Caddy' <<<"$(ui_text "$host_page")"; then pass "requests aren't logged or counted until that is turned on"; else fail "requests aren't logged or counted until that is turned on"; fi
+	loc=$(ui_post_loc /settings/monitoring /settings/monitoring/requests --data-urlencode on=yes)
+	if [ "$loc" = "303 /settings/monitoring?msg=count-on" ] && ui_wait 20 /changes 'Nothing to apply'; then pass "counting turns on at once, with nothing to apply"; else fail "counting turns on at once ($loc)"; fi
+	for _ in $(seq 1 30); do visit; grep -q '"host":"app.e2e.test"' <<<"$(req_log)" && break; sleep 1; done
+	sleep 5
+	n0=$(requests)
+	for _ in $(seq 1 25); do visit; done
+	n1=$n0
+	for _ in $(seq 1 20); do n1=$(requests); [ "${n1:-0}" -ge $((${n0:-0} + 25)) ] && break; sleep 1; done
+	sleep 15 # probes go on: they aren't counted
+	n1=$(requests)
+	if [ "${n0:-0}" -ge 1 ] && [ "${n1:-0}" = $((${n0:-0} + 25)) ]; then pass "25 requests through the edge add 25 to the hostname's page, and the probes none"; else fail "requests are counted once each, without the probes ('$n0' -> '$n1')"; fi
+	if [ "$(req_log | grep -c '"host":"app.e2e.test"')" = "$n1" ]; then pass "as many as Caddy's log has lines"; else fail "as many as Caddy's log has lines ($n1; $(req_log | wc -l) lines)"; fi
+	if grep -q 'Requests' <<<"$(ui_text / | tr -d '\n' | grep -o 'Round trip *Requests *Certificate')"; then pass "the Dashboard's table has them too"; else fail "the Dashboard's table has them too"; fi
+	# A chunked upload: Caddy logs its transfer encoding in a field of its own.
+	curl -sk --max-time 10 -o /dev/null -A e2e-visitor -H 'Transfer-Encoding: chunked' -d e2e-page --resolve app.e2e.test:443:127.0.0.1 https://app.e2e.test/e2e-page || true
+	for _ in $(seq 1 20); do [ "$(requests)" = $((${n1:-0} + 1)) ] && break; sleep 1; done
+	n2=$(requests)
+	if [ "${n2:-0}" = $((${n1:-0} + 1)) ]; then pass "a chunked upload counts as one"; else fail "a chunked upload counts as one ('$n1' -> '$n2')"; fi
+	logged=$(req_log; docker logs "$(home ps -q caddy)" 2>&1)
+	if ! grep -qE 'e2e-(visitor|cookie|page|token)|198\.51\.100\.77' <<<"$logged" && ! grep -qvE '"request":\{"host":"[a-z.0-9]+"\}' <<<"$(req_log)"; then pass "no log has the visitor's address, page, headers or browser"; else fail "no log has the visitor's address, page, headers or browser"; req_log | tail -1 | cut -c1-400; fi
+	loc=$(ui_post_loc /settings/monitoring /settings/monitoring/requests --data-urlencode on=no)
+	if [ "$loc" = "303 /settings/monitoring?msg=count-off" ] && [ "$(vol_cat "$HOME_VOL_CADDY" caddy.json | sha256)" = "$conf0" ]; then pass "turning it off puts caddy.json back as it was"; else fail "turning it off puts caddy.json back as it was ($loc)"; fi
+	sleep 5 # until Caddy has the new file it still logs, and that counts
+	served_wait 60 app.e2e.test "$app" || true
+	l0=$(req_log | wc -l)
+	visit
+	sleep 2
+	if [ "$(req_log | wc -l)" = "$l0" ] && [ "$(requests)" = "$n2" ]; then pass "and Caddy logs no more requests; the counted ones stay on the page"; else fail "Caddy logs no more requests ($l0 -> $(req_log | wc -l); page '$n2' -> '$(requests)')"; fi
 
 	acts=$(ui_text /activity)
 	loc=$(ui_post_loc /settings/monitoring/reset /settings/monitoring/reset | cut -d' ' -f2)

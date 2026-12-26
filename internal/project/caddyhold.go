@@ -10,7 +10,10 @@
 // policy's "@id": Caddy reloads, drops its backoff and tries again within
 // seconds.
 //
-// Both are marks in the data directory, so every render (Prepare, Apply, a
+// The third mark is the switch in Settings → Monitoring: whether Caddy logs
+// each request for Hearthgate to count (CaddyRequestsFile).
+//
+// They are marks in the data directory, so every render (Prepare, Apply, a
 // restore) agrees with what is in place: CaddyHoldFile holds only while the
 // wizard's run is open (Project.WizardOpen), so a finished setup never
 // holds; CaddyKickFile holds the unix seconds of the last kick.
@@ -42,6 +45,8 @@ const (
 	CaddyHoldFile = "caddy-hold"
 	// CaddyKickFile holds the unix seconds of the last kick, digits only.
 	CaddyKickFile = "caddy-kick"
+	// CaddyRequestsFile is there while requests are counted.
+	CaddyRequestsFile = "caddy-requests"
 )
 
 var kickDigitsRe = regexp.MustCompile(`^[0-9]{1,12}$`)
@@ -51,6 +56,7 @@ type caddyMarks struct {
 	hold   bool
 	kick   int64 // unix seconds; 0 for none
 	tlsLog bool  // the caddy-logs volume is mounted (Project.LogsDir)
+	count  bool  // requests are counted; needs tlsLog
 }
 
 func (m caddyMarks) kickID() string {
@@ -92,6 +98,7 @@ func (p *Project) caddyMarks() caddyMarks {
 		open = func() bool { return p.dataIsFile(WizardRunFile) }
 	}
 	m := caddyMarks{hold: p.dataIsFile(CaddyHoldFile) && open(), tlsLog: p.hasLogsDir()}
+	m.count = m.tlsLog && p.dataIsFile(CaddyRequestsFile)
 	if data, err := p.readData(CaddyKickFile); err == nil {
 		if t := strings.TrimSpace(string(data)); kickDigitsRe.MatchString(t) {
 			m.kick, _ = strconv.ParseInt(t, 10, 64)
@@ -119,6 +126,7 @@ func (p *Project) hasLogsDir() bool {
 // input is in with the marks.
 func (m caddyMarks) input(in render.Input) render.Input {
 	in.CaddyHold, in.CaddyKick, in.CaddyTLSLog = m.hold, m.kickID(), m.tlsLog
+	in.CaddyRequests = m.count
 	return in
 }
 
@@ -172,6 +180,42 @@ func (p *Project) KickCaddy(ctx context.Context, s *config.Settings, now time.Ti
 	})
 }
 
+// CanCountRequests reports whether Caddy has the volume the request log goes
+// to.
+func (p *Project) CanCountRequests() bool { return p.hasLogsDir() }
+
+// CountRequests reports whether the user wants requests counted.
+func (p *Project) CountRequests() bool { return p.caddyMarks().count }
+
+// SetCountRequests turns the request log on or off and writes caddy.json with
+// it, as updateCaddy does: written is false when Apply will.
+func (p *Project) SetCountRequests(ctx context.Context, s *config.Settings, on bool) (written bool, err error) {
+	if on && !p.hasLogsDir() {
+		return false, errors.New("the caddy-logs volume isn't mounted")
+	}
+	return p.updateCaddy(ctx, s, func(old caddyMarks) (caddyMarks, func() error, error) {
+		next := old
+		next.count = on
+		return next, func() error {
+			if on {
+				return p.writeData(CaddyRequestsFile, []byte("1\n"), DataFileMode)
+			}
+			return p.removeData(CaddyRequestsFile)
+		}, nil
+	})
+}
+
+// LoggedHosts are the hostnames whose requests Caddy logs by the caddy.json in
+// place: until Apply writes it, neither the switch nor a new hostname changes
+// what is logged.
+func (p *Project) LoggedHosts() []string {
+	cur, err := p.volumes().ReadHome(render.HomeCaddyJSON)
+	if err != nil {
+		return nil
+	}
+	return render.CaddyLoggedHosts(cur)
+}
+
 // updateCaddy plans the new marks, writes caddy.json rendered from s with
 // them, and then persists the mark change, holding the project lock. It only
 // writes caddy.json when the file in place is s's apart from the hold: one
@@ -195,7 +239,7 @@ func (p *Project) updateCaddy(ctx context.Context, s *config.Settings, plan func
 	}
 	current := false
 	for _, hold := range []bool{false, true} {
-		f, err := render.RenderCaddy(caddyMarks{hold: hold, kick: old.kick, tlsLog: old.tlsLog}.input(render.Input{Settings: s}))
+		f, err := render.RenderCaddy(caddyMarks{hold: hold, kick: old.kick, tlsLog: old.tlsLog, count: old.count}.input(render.Input{Settings: s}))
 		if err != nil {
 			return false, err
 		}

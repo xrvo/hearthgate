@@ -136,4 +136,21 @@ the probe method posts to /hostname/method, "Try again now" to
 <div><h2 id="ht-t" class="h2">Round trip through the edge</h2><p class="small muted">Measured from home to the edge’s HTTPS port, through the tunnel and back: what the VPS adds for every visitor. The median of each probe interval.</p></div>
 <div class="wideonly">{{.RTT}}</div>
 <div class="phoneonly">{{.RTTPhone}}</div>
-</section>{{end}}
+</section>
+{{- with .Requests}}
+<section class="card cardp" aria-labelledby="hr-t">
+<div><h2 id="hr-t" class="h2">Requests</h2><p class="small muted">Counted from Caddy’s log at home. Hearthgate’s own probes aren’t in it.</p></div>
+{{- with .Note}}<p class="ink2">{{.}}</p>{{end}}
+{{- with .Charts}}
+<div class="histgrid">
+{{- range .}}
+<div class="hist">
+<span class="lbl">{{.Label}}</span>
+<span class="gline"><strong class="tv">{{.Value}}</strong><span class="small ink2">{{.Sub}}</span></span>
+{{.Chart}}
+</div>
+{{- end}}
+</div>
+{{- end}}
+</section>
+{{- end}}{{end}}

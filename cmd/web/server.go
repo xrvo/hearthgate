@@ -69,13 +69,14 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 's
 
 // server is the web UI. Pages are methods on it.
 type server struct {
-	ctx   context.Context // ends with Close or the process's shutdown
-	state *os.Root        // Hearthgate's data volume (/data): password, TLS cert, UI state
-	dir   string          // Hearthgate's data directory (/data): hearthgate.yml and state.json
-	out   string          // home volumes Apply writes into (Startup.Out)
-	code  *SetupCode
-	log   *log.Logger
-	hsts  bool // send Strict-Transport-Security (Startup.OwnCert)
+	ctx     context.Context // ends with Close or the process's shutdown
+	state   *os.Root        // Hearthgate's data volume (/data): password, TLS cert, UI state
+	dir     string          // Hearthgate's data directory (/data): hearthgate.yml and state.json
+	logsDir string          // the caddy-logs volume; empty is project.CaddyLogsDir, tests have their own
+	out     string          // home volumes Apply writes into (Startup.Out)
+	code    *SetupCode
+	log     *log.Logger
+	hsts    bool // send Strict-Transport-Security (Startup.OwnCert)
 
 	// Monitoring, for the pages. store and control are wired by
 	// newMonitoredServer (nil in lightweight unit tests; pages test against

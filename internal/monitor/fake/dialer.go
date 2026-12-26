@@ -2,12 +2,14 @@ package fake
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
 )
@@ -90,5 +92,16 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 			io.Copy(io.Discard, server) // until the prober closes its end
 		}
 	}()
-	return client, nil
+	return pipeConn{client}, nil
+}
+
+// pipeConn is a net.Pipe that takes a deadline after the far end closed, as a
+// TCP connection does.
+type pipeConn struct{ net.Conn }
+
+func (c pipeConn) SetReadDeadline(t time.Time) error {
+	if err := c.Conn.SetReadDeadline(t); !errors.Is(err, io.ErrClosedPipe) {
+		return err
+	}
+	return nil
 }

@@ -485,3 +485,42 @@ func TestParseCaddyTLSLogRenewAndPractice(t *testing.T) {
 		t.Errorf("after a new refusal = %+v", c)
 	}
 }
+
+// The switch for the request log outlives an Apply and a kick, and needs the
+// volume.
+func TestCountRequests(t *testing.T) {
+	p, s := outTestProject(t, applyTestYAML)
+	ctx := context.Background()
+	p.LogsDir = filepath.Join(t.TempDir(), "caddy-logs")
+	if _, err := p.SetCountRequests(ctx, s, true); err == nil || p.CountRequests() || p.CanCountRequests() {
+		t.Errorf("on without the volume: %v", err)
+	}
+	if err := os.Mkdir(p.LogsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Setup(ctx, s, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := p.SetCountRequests(ctx, s, true); err != nil || !w || !p.CountRequests() || len(p.LoggedHosts()) == 0 {
+		t.Fatalf("on: %v, %v", w, err)
+	}
+	if w, err := p.SetCountRequests(ctx, s, true); err != nil || w {
+		t.Errorf("on again: %v, %v", w, err)
+	}
+	if w, err := p.KickCaddy(ctx, s, time.Unix(1797162699, 0)); err != nil || !w || len(p.LoggedHosts()) == 0 {
+		t.Errorf("a kick: %v, %v", w, err)
+	}
+	st, _ := p.LoadState()
+	if cs, _ := p.Compare(mustPrepare(t, p, s, st).Files, nil); len(cs) != 0 {
+		t.Errorf("waiting for Apply: %v", cs)
+	}
+	// Without the volume Caddy would refuse the log.
+	os.Remove(p.LogsDir)
+	if bytes.Contains(mustPrepare(t, p, s, st).Files[render.HomeCaddyJSON].Content, []byte("requests.log")) {
+		t.Error("the log without the volume")
+	}
+	os.Mkdir(p.LogsDir, 0o755)
+	if w, err := p.SetCountRequests(ctx, s, false); err != nil || !w || p.CountRequests() || p.LoggedHosts() != nil {
+		t.Errorf("off: %v, %v", w, err)
+	}
+}

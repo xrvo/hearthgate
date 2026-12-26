@@ -69,6 +69,9 @@ type HistoryStore struct {
 	counts  trafficCounts // the last poll's counters
 	events  []Event
 
+	requests map[string]*tier[requestSlot]
+	readTo   time.Time // how far the request log was counted
+
 	maxJSON, maxFile int  // what Save keeps the snapshot within
 	trimmed          bool // the last snapshot left something out; under fileMu
 
@@ -127,6 +130,7 @@ func (s *HistoryStore) reset() {
 	s.gateway, s.tunUp = tier[gatewaySlot]{}, false
 	s.edge = tier[edgeSlot]{}
 	s.traffic, s.counts = tier[trafficSlot]{}, trafficCounts{}
+	s.requests, s.readTo = map[string]*tier[requestSlot]{}, time.Time{}
 	s.events = nil
 	s.latestProbe = map[string]ProbeSample{}
 	s.latestGateway, s.latestEdge = nil, nil
@@ -158,6 +162,11 @@ func (s *HistoryStore) pruneLocked(now time.Time, force bool) {
 	s.gateway.prune(minCut, hourCut)
 	s.edge.prune(minCut, hourCut)
 	s.traffic.prune(minCut, s.trafficCut(now))
+	for h, t := range s.requests {
+		if t.prune(minCut, hourCut); t.empty() {
+			delete(s.requests, h)
+		}
+	}
 	evCut := now.Add(-time.Duration(s.days) * 24 * time.Hour)
 	if n := firstEventAtOrAfter(s.events, evCut); n > 0 {
 		s.events = slices.Clone(s.events[n:])
@@ -565,6 +574,18 @@ func (s *HistoryStore) combine(sr Series, minute bool, lo, hi int64) (float64, i
 			return combineTraffic(sr.Metric, s.traffic.Min.span(lo, hi))
 		}
 		return combineTraffic(sr.Metric, s.traffic.Hour.span(lo, hi))
+	case MetricRequests, MetricRequests4xx, MetricRequests5xx, MetricBytesSent, MetricAnswerP50, MetricAnswerP95:
+		if sr.Hostname == "" {
+			return 0, 0
+		}
+		t := s.requests[sr.Hostname]
+		if t == nil {
+			t = &tier[requestSlot]{}
+		}
+		if minute {
+			return combineRequests(sr.Metric, t.Min.span(lo, hi))
+		}
+		return combineRequests(sr.Metric, t.Hour.span(lo, hi))
 	}
 	return 0, 0
 }

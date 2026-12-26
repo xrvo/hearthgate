@@ -98,6 +98,9 @@ type Input struct {
 	// /logs in Caddy's read-only container the block fails and Caddy
 	// refuses the whole caddy.json, keeping the old one.
 	CaddyTLSLog bool
+	// CaddyRequests logs each request to a published hostname, without who
+	// asked or for what, to CaddyRequestLogFile. Only with CaddyTLSLog.
+	CaddyRequests bool
 }
 
 // RenderHomeTunnel (HomeWireGuardConf and HomeRules) is in home.go.

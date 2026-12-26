@@ -49,6 +49,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 	edge := monitor.NewEdgePoller(monitor.EdgePollConfig{
 		Project: s.ops.project(), Keys: s.ops.keys(), Lock: s.opLock,
 	})
+	requests := monitor.NewRequestLogTailer(monitor.RequestLogOptions{})
 	var smp *monitor.Sampler
 	gateway := monitor.NewPathProber(monitor.PathProberOptions{ // probes gateway:45899 and the agents from mgmt
 		AgentPorts: func() []int { return smp.AgentPorts() }, // read only once smp runs
@@ -67,6 +68,8 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 			}
 			return paths
 		},
+		Requests:     requests,
+		Counting:     func() []string { return s.ops.project().LoggedHosts() },
 		SettingsRoot: s.state,
 		Logf:         s.log.Printf,
 	})
@@ -83,6 +86,7 @@ func (s *server) startMonitoring(version string) (<-chan struct{}, error) {
 		saver.Go(func() { s.runEdgeMarks(s.ctx) }) // marks edge files whose effect home observes
 		saver.Go(func() { s.runOpSettle(s.ctx) })  // an install that only timed out waiting for home ends well once home connects
 		smp.Run(s.ctx)
+		requests.Close()
 		saver.Wait()
 		// Run saved as s.ctx ended; this saves what the sampler recorded
 		// after that.

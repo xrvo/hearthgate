@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -88,18 +87,6 @@ func TestMonitoringSettingsApplyAtOnce(t *testing.T) {
 	wantStatus(t, c.post("/settings/monitoring/save", url.Values{"probe": {"7s"}, "edge": {"5m"}, "history": {"30"}}), 422)
 	if ctl.Settings().ProbeInterval != 30*time.Second {
 		t.Fatal("a refused save changed the settings")
-	}
-}
-
-// Counting requests from an access log was removed: Settings → Monitoring
-// has no toggle for it, and its route is gone.
-func TestMonitoringHasNoRequestToggle(t *testing.T) {
-	c, _, _ := p6(t)
-	if w := c.send("/settings/monitoring/traffic", "traffic", "on"); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
-		t.Errorf("POST /settings/monitoring/traffic: %d", w.Code)
-	}
-	if body := c.body("/settings/monitoring"); strings.Contains(body, "equests") || strings.Contains(body, `value="traffic"`) {
-		t.Errorf("the page still mentions requests:\n%s", body)
 	}
 }
 

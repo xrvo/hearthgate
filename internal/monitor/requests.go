@@ -1,0 +1,144 @@
+package monitor
+
+import (
+	"math"
+	"time"
+)
+
+// The request series: per hostname, what the request log's lines add up to
+// (requestlog.go) and how often the log was read for it, which tells no
+// requests from nothing known.
+
+type requestSlot struct {
+	N uint16                 `json:"n,omitempty"` // reads of the log
+	C [5]uint32              `json:"c,omitzero"`  // requests by status, 1xx to 5xx
+	B uint64                 `json:"b,omitempty"` // bytes of the answers
+	H [LatencyBuckets]uint32 `json:"h,omitzero"`  // answer times
+}
+
+func (sl requestSlot) ok() bool { return sl.B <= maxSlotBytes }
+
+func add32(p *uint32, n uint64) {
+	*p = uint32(min(uint64(*p)+min(n, math.MaxUint32), math.MaxUint32))
+}
+
+// AddRequests adds what the request log said of hosts between from and to; a
+// zero from is to. A host without a sample had no requests then.
+func (s *HistoryStore) AddRequests(from, to time.Time, hosts []string, samples []RequestSample) {
+	now := s.clock.Now()
+	if to.IsZero() || s.tooFuture(now, to) {
+		return
+	}
+	if from.IsZero() || from.After(to) {
+		from = to
+	}
+	s.mu.Lock()
+	s.pruneLocked(now, false)
+	series := func(host string) *tier[requestSlot] {
+		tr := s.requests[host]
+		if tr == nil && validHostname(host) && len(s.requests) < maxStoreHostnames {
+			tr = &tier[requestSlot]{}
+			s.requests[host] = tr
+		}
+		return tr
+	}
+	news := len(samples) > 0
+	minCut, hourCut := s.cuts(now)
+	for _, h := range hosts {
+		tr := series(h)
+		if tr == nil {
+			continue
+		}
+		known := len(tr.Min.K)
+		for k := max(minuteKey(from), minCut); k <= minuteKey(to); k++ {
+			inc16(&tr.Min.at(k).N)
+		}
+		for k := max(hourKey(from), hourCut); k <= hourKey(to); k++ {
+			inc16(&tr.Hour.at(k).N)
+		}
+		news = news || len(tr.Min.K) != known
+	}
+	for _, x := range samples {
+		tr := series(x.Hostname)
+		if tr == nil || s.tooFuture(now, x.Minute) {
+			continue
+		}
+		update(s, now, tr, x.Minute, func(sl *requestSlot) {
+			for i, n := range x.ByClass {
+				add32(&sl.C[i], n)
+			}
+			for i, n := range x.Latency {
+				add32(&sl.H[i], n)
+			}
+			sl.B = addBytes(sl.B, min(x.Bytes, maxSlotBytes))
+		})
+	}
+	if to.After(s.readTo) {
+		s.readTo = to.UTC()
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	if news { // else the pages would show the same
+		s.Notify(ChangeRequests)
+	}
+}
+
+// StopRequests forgets how far the log was counted: what comes until the next
+// AddRequests isn't known, after a restart either.
+func (s *HistoryStore) StopRequests() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.readTo.IsZero() {
+		s.readTo, s.dirty = time.Time{}, true
+	}
+}
+
+// RequestsReadTo is the to of the last AddRequests, from before a restart
+// too; zero when there is none, or StopRequests came after it.
+func (s *HistoryStore) RequestsReadTo() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readTo
+}
+
+func combineRequests(m Metric, slots []requestSlot) (float64, int) {
+	var c [5]uint64
+	var hist [LatencyBuckets]uint64
+	var bytes float64
+	var all, timed uint64
+	n := 0
+	for _, sl := range slots {
+		n += int(sl.N)
+		for i, n := range sl.C {
+			c[i] += uint64(n)
+			all += uint64(n)
+		}
+		for i, n := range sl.H {
+			hist[i] += uint64(n)
+			timed += uint64(n)
+		}
+		bytes += float64(sl.B)
+	}
+	if n == 0 && all > 0 {
+		n = 1 // lines from before the first read
+	}
+	switch m {
+	case MetricRequests:
+		return float64(all), n
+	case MetricRequests4xx:
+		return float64(c[3]), n
+	case MetricRequests5xx:
+		return float64(c[4]), n
+	case MetricBytesSent:
+		return bytes, n
+	case MetricAnswerP50, MetricAnswerP95:
+		q := 0.5
+		if m == MetricAnswerP95 {
+			q = 0.95
+		}
+		if v, ok := histQuantile(&hist, q); ok {
+			return v, int(min(timed, math.MaxInt32))
+		}
+	}
+	return 0, 0
+}

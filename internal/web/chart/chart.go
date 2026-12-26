@@ -27,6 +27,7 @@ const (
 	UnitBytes               // bytes, shown as "3.4 MB" (powers of 1000)
 	UnitRatio               // 0–1, shown as a percentage: "99.95%"
 	UnitLoad                // a load average: "0.42"
+	UnitCount               // how many: "1,234"
 )
 
 // Point is one value of a Series.

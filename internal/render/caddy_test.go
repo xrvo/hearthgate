@@ -56,14 +56,29 @@ func caddyRender(t *testing.T, s *config.Settings) (string, map[string]any) {
 	return string(f.Content), v
 }
 
-// TestCaddyGolden pins caddy.json for a typical config. After a change, run
+// TestCaddyGolden pins caddy.json for a typical config, and with requests
+// counted. After a change, run
 // with -update-caddy and check the file with Caddy's own parser:
 //
 //	docker run --rm -v "$PWD/internal/render/testdata:/x:ro" caddy:2.11-alpine \
-//	  caddy validate --config /x/caddy.json
+//	  caddy validate --config /x/caddy.json # and caddy-requests.json
 func TestCaddyGolden(t *testing.T) {
-	got, _ := caddyRender(t, caddySettings(t, caddySample))
-	path := filepath.Join("testdata", "caddy.json")
+	s := caddySettings(t, caddySample)
+	got, _ := caddyRender(t, s)
+	caddyGolden(t, "caddy.json", got)
+	if again, _ := caddyRender(t, s); again != got {
+		t.Error("render is not deterministic")
+	}
+	files, err := RenderCaddy(Input{Settings: s, CaddyTLSLog: true, CaddyRequests: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caddyGolden(t, "caddy-requests.json", string(files[HomeCaddyJSON].Content))
+}
+
+func caddyGolden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
 	if *updateCaddyGolden {
 		if err := os.MkdirAll("testdata", 0o755); err != nil {
 			t.Fatal(err)
@@ -78,10 +93,6 @@ func TestCaddyGolden(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Errorf("caddy.json differs from %s:\n%s", path, got)
-	}
-	again, _ := caddyRender(t, caddySettings(t, caddySample))
-	if again != got {
-		t.Error("render is not deterministic")
 	}
 }
 
@@ -360,4 +371,66 @@ func TestCaddyHoldKickAndTLSLog(t *testing.T) {
 			t.Errorf("%+v: logging = %s", in, lx)
 		}
 	}
+}
+
+// The request log: only the published hostnames, nothing that says who asked
+// or for what, and nothing of it in the default log, which Docker keeps.
+func TestCaddyRequestLog(t *testing.T) {
+	s := caddySettings(t, caddySample)
+	if _, err := RenderCaddy(Input{Settings: s, CaddyRequests: true}); err == nil {
+		t.Error("rendered without the volume")
+	}
+	files, err := RenderCaddy(Input{Settings: s, CaddyTLSLog: true, CaddyRequests: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c caddyConfig
+	if err := json.Unmarshal(files[HomeCaddyJSON].Content, &c); err != nil {
+		t.Fatal(err)
+	}
+	l := c.Logging.Logs[CaddyRequestLogger]
+	if l.Encoder == nil || l.Encoder.Format != "filter" || l.Encoder.Wrap.Format != "json" {
+		t.Fatalf("encoder = %+v", l.Encoder)
+	}
+	for _, f := range []string{"request>remote_ip", "request>client_ip", "request>remote_port", "request>uri", "request>headers", "request>transfer_encoding", "request>tls", "resp_headers", "user_id"} {
+		if l.Encoder.Fields[f].Filter != "delete" {
+			t.Errorf("%s is logged", f)
+		}
+	}
+	if d := c.Logging.Logs["default"]; !slices.Equal(d.Exclude, []string{"http.log.access"}) || d.Writer != nil {
+		t.Errorf("default log = %+v", d)
+	}
+	if len(c.Logging.Logs) != 4 || l.Writer.Filename == CaddyTLSLogFile || l.Writer.RollSizeMB*(l.Writer.RollKeep+1) > 20 {
+		t.Errorf("logs = %+v", c.Logging.Logs)
+	}
+	if got := CaddyLoggedHosts(files[HomeCaddyJSON].Content); !slices.Equal(got, []string{"docs.example.com", "photos.example.com"}) {
+		t.Errorf("logged hosts = %q", got)
+	}
+	off, _ := caddyRender(t, s)
+	if got := CaddyLoggedHosts([]byte(off)); got != nil {
+		t.Errorf("logged hosts without the log = %q", got)
+	}
+	srv0, srv1 := c.Apps.HTTP.Servers["srv0"], c.Apps.HTTP.Servers["srv1"]
+	if srv1.Logs != nil || !srv0.Logs.SkipUnmappedHosts || len(srv0.Logs.LoggerNames) != 2 || !slices.Equal(srv0.Logs.LoggerNames["docs.example.com"], l.loggers()) {
+		t.Errorf("srv0 logs %+v, srv1 %+v", srv0.Logs, srv1.Logs)
+	}
+	if r := srv0.Routes[0]; r.Terminal || !r.Handle[0].LogSkip || r.Match[0].Header["User-Agent"][0] != CaddySkipAgent || len(srv0.Routes) != 3 {
+		t.Errorf("first route = %+v", r)
+	}
+
+	// Nothing published, nothing to log.
+	s.Publish = nil
+	files, err = RenderCaddy(Input{Settings: s, CaddyTLSLog: true, CaddyRequests: true})
+	if err != nil || bytes.Contains(files[HomeCaddyJSON].Content, []byte("requests")) {
+		t.Errorf("without hostnames: %v\n%s", err, files[HomeCaddyJSON].Content)
+	}
+}
+
+// loggers are the names under http.log.access that l takes.
+func (l caddyLog) loggers() []string {
+	var out []string
+	for _, inc := range l.Include {
+		out = append(out, strings.TrimPrefix(inc, "http.log.access."))
+	}
+	return out
 }
