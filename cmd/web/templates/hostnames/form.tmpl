@@ -1,6 +1,6 @@
 {{/* Add or edit a hostname. Data: *hostFormData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
-<div><h1 class="h1">{{if .Editing}}Edit {{.Original}}{{else}}Add a hostname{{end}}</h1>
+<div><p class="crumb"><a href="/hostnames">Hostnames</a> / {{if .Editing}}{{.Original}}{{else}}Add{{end}}</p><h1 class="h1">{{if .Editing}}Edit {{.Original}}{{else}}Add a hostname{{end}}</h1>
 <p class="ink2">Where the hostname goes is a container on your home network and its port, like <span class="mono">immich-server:2283</span>.</p></div>
 {{- with .Refusal}}
 <p class="notice warn" role="alert">{{.}}</p>

@@ -792,6 +792,18 @@ type controlView struct {
 	Sub     string // "step 3 of 5", while running
 }
 
+// yields reports whether a failed operation gives way to changes that wait
+// for Apply, in the top-bar control and the Changes panel: what failed is
+// over, and its toast and the Recent tab still tell of it. An Apply that
+// stopped keeps its place, since it offers to try again, and so does an
+// operation that asks something.
+func yields(kind string, res opResult) bool {
+	if kind == "apply" {
+		return res.Failed
+	}
+	return res.Replace == ""
+}
+
 // control computes the top-bar control's current state. Hidden while the
 // wizard runs (!setupDone) or when idle.
 func (o *opsState) control() controlView {
@@ -815,9 +827,7 @@ func (o *opsState) control() controlView {
 		return controlView{State: "run", Running: true, Label: label, Sub: stepProgress(run.Steps)}
 	}
 	if run != nil && !run.OK && !run.closed && !run.Wizard {
-		// When Apply succeeded and only post-Apply checks failed, new edits
-		// take precedence over the check warning so the user can apply them.
-		if !(run.Kind == "apply" && run.Result.Failed) {
+		if !yields(run.Kind, run.Result) {
 			return controlView{State: "fail", Label: opStoppedLabel(run)}
 		}
 		if pd, err := o.compute(); err == nil && len(pd.changes) > 0 {
@@ -978,6 +988,7 @@ type toastView struct {
 	Title   string
 	Summary string
 	Asks    bool // the panel has a question to answer
+	Aside   bool // the panel shows waiting changes instead of this operation
 	CSRF    string
 	Back    string
 }
@@ -990,12 +1001,15 @@ func (o *opsState) toast(csrf, back string) toastView {
 		return toastView{}
 	}
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	run := o.cur
 	if run == nil || run.Ended.IsZero() || run.Wizard || run.closed {
+		o.mu.Unlock()
 		return toastView{}
 	}
-	kind := "fail"
+	cp := *run
+	run = &cp
+	o.mu.Unlock()
+	kind, aside := "fail", false
 	if run.OK {
 		at := run.toastAt
 		if at.IsZero() {
@@ -1005,6 +1019,9 @@ func (o *opsState) toast(csrf, back string) toastView {
 			return toastView{}
 		}
 		kind = "ok"
+	} else if yields(run.Kind, run.Result) {
+		pd, err := o.compute()
+		aside = err == nil && len(pd.changes) > 0
 	}
 	summary := strings.TrimSpace(run.Result.Text)
 	if rb := strings.TrimSpace(run.Result.Rollback); rb != "" {
@@ -1019,9 +1036,19 @@ func (o *opsState) toast(csrf, back string) toastView {
 		Title:   opOutcomeTitle(run),
 		Summary: summary,
 		Asks:    run.Result.Replace != "",
+		Aside:   aside,
 		CSRF:    csrf,
 		Back:    back,
 	}
+}
+
+// on is t for the page at path with ?id=id: empty where the page itself
+// already shows how that operation ended.
+func (t toastView) on(path, id string) toastView {
+	if path == "/ops" && (id == "" || id == t.ID) || path == "/changes" && t.Kind == "fail" && !t.Aside {
+		return toastView{}
+	}
+	return t
 }
 
 // copyData is the "files to copy to the VPS" view (no SSH, stale edge files).
@@ -1066,10 +1093,9 @@ func (o *opsState) panel(csrf, back string, moved, standalone bool, tab string) 
 		return v
 	}
 	if op.Show && !op.OK && !op.Wizard {
-		// When Apply committed all changes and only post-Apply checks failed:
-		// new pending edits take precedence over the check warning, and with no
-		// pending changes the panel still notes that nothing is waiting to apply.
-		if op.Kind == "apply" && op.Result.Failed {
+		// Without waiting changes, the panel shows what failed, and after an
+		// Apply that committed everything also that nothing is left to apply.
+		if yields(op.Kind, op.Result) {
 			if pd, err := o.compute(); err == nil {
 				if len(pd.changes) > 0 {
 					rev := o.buildReviewData(pd, csrf, back, moved)
@@ -1080,7 +1106,7 @@ func (o *opsState) panel(csrf, back string, moved, standalone bool, tab string) 
 					v.Mode, v.Title, v.Pending = "pending", plural(n, word)+" to apply", &rev
 					return v
 				}
-				v.NothingPending = true
+				v.NothingPending = op.Kind == "apply"
 			}
 		}
 		v.Mode, v.Op = "fail", &op
@@ -1162,6 +1188,7 @@ func (s *server) decorate(r *http.Request, p *page) {
 		back = r.URL.Path
 	}
 	p.Ops = s.ops.bar(p.CSRF, back, r.URL.Path == "/changes")
+	p.Ops.Toast = p.Ops.Toast.on(r.URL.Path, r.URL.Query().Get("id"))
 	if p.Live == nil {
 		p.Live = s.liveOn(opsBarViewName, nil)
 	}
@@ -1199,19 +1226,21 @@ func panelRegion() view.Region[*server] {
 		}}
 }
 
-func toastRegion() view.Region[*server] {
-	return view.Region[*server]{ID: regionToast, On: view.TopicProgress,
+// toastRegion is the toast on the page at path, "" for one that doesn't show
+// how an operation ended itself.
+func toastRegion(path string) view.Region[*server] {
+	return view.Region[*server]{ID: regionToast, On: view.TopicProgress | view.TopicPending,
 		Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-			return s.partial("ops-toast", s.ops.toast(in.CSRF, ""))
+			return s.partial("ops-toast", s.ops.toast(in.CSRF, "").on(path, in.Params["id"]))
 		}}
 }
 
 func opsBarView() view.View[*server] {
-	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion()}}
+	return view.View[*server]{Name: opsBarViewName, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion("")}}
 }
 
 func opsPageView() view.View[*server] {
-	return view.View[*server]{Name: opsPageViewName, Params: []string{"id"}, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion(),
+	return view.View[*server]{Name: opsPageViewName, Params: []string{"id"}, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion("/ops"),
 		{ID: regionLog, On: view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.partial("ops-log", s.ops.viewByID(in.Params["id"], in.CSRF, "/ops", true))
@@ -1219,7 +1248,7 @@ func opsPageView() view.View[*server] {
 }
 
 func changesPageView() view.View[*server] {
-	return view.View[*server]{Name: changesViewName, Params: []string{"tab"}, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion(),
+	return view.View[*server]{Name: changesViewName, Params: []string{"tab"}, Regions: []view.Region[*server]{controlRegion(), panelRegion(), toastRegion("/changes"),
 		{ID: regionChanges, On: opsLiveTopics,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				tab := ""
@@ -1235,7 +1264,7 @@ func changesPageView() view.View[*server] {
 // carries them. /live applies it to whichever view it serves.
 func withOps(v view.View[*server]) view.View[*server] {
 	regions := append([]view.Region[*server](nil), v.Regions...)
-	for _, r := range []view.Region[*server]{controlRegion(), panelRegion(), toastRegion()} {
+	for _, r := range []view.Region[*server]{controlRegion(), panelRegion(), toastRegion("")} {
 		if _, ok := v.Region(r.ID); !ok {
 			regions = append(regions, r)
 		}

@@ -13,15 +13,13 @@ every minute. */}}
 {{template "route-notice" $.Route}}
 <div id="dash-caa" class="wresult" data-live>{{template "dash-caa" .Lock}}</div>
 <div id="dash-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>
-<div class="dashhead">
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
-<div class="seg" role="group" aria-label="Time range">
-{{- range .Ranges}}<a href="/?range={{.Key}}"{{if .On}} aria-current="page"{{end}}>{{.Short}}</a>{{end -}}
-</div>
-</div>
 
 <section class="card mapcard" aria-labelledby="map-title"><div id="map" data-live>{{template "map" .Map}}</div></section>
 
+<div class="sechead ranges"><h2 class="h2">History</h2><div class="seg" role="group" aria-label="Time range">
+{{- range .Ranges}}<a href="/?range={{.Key}}"{{if .On}} aria-current="page"{{end}}>{{.Short}}</a>{{end -}}
+</div></div>
 <div id="dash-body" class="pagecol" data-live>{{template "dash-body" .Body}}</div>
 </div>{{end}}{{end}}
 
@@ -55,7 +53,6 @@ every minute. */}}
 <span class="small ink2">{{.Hero.Sub}}</span>
 {{.Hero.Strip}}
 </div>
-<div class="tiles">
 {{- range .Tiles}}
 <div class="tile">
 <span class="lbl">{{.Label}}</span>
@@ -64,7 +61,6 @@ every minute. */}}
 <span class="sparkwrap">{{.Spark}}</span>
 </div>
 {{- end}}
-</div>
 </div>
 
 <section class="card" aria-labelledby="hn-t">
@@ -82,8 +78,8 @@ every minute. */}}
 <span class="small status {{.State.Class}}">{{template "map-icon" .State}}{{.Short}}</span>
 </span>
 {{- if .HasData}}
-<div class="mini" role="cell">{{.Strip}}<span class="small ink2">{{.AvailTxt}}</span></div>
-<div class="mini" role="cell">{{.RTT}}<span class="small ink2">{{.RTTTxt}}</span></div>
+<div class="mini" role="cell"><span class="small ink2">{{.AvailTxt}}</span>{{.Strip}}</div>
+<div class="mini" role="cell"><span class="small ink2">{{.RTTTxt}}</span>{{.RTT}}</div>
 {{- else}}
 <span class="small muted nodata" role="cell">No history yet. It fills in with the next probes.</span>
 {{- end}}

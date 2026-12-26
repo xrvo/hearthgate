@@ -24,8 +24,7 @@
 {{block "settings-monitoring" .}}
 <section class="card cardp" aria-labelledby="set-monitoring">
 <h2 id="set-monitoring" class="h2">Monitoring</h2>
-<p class="ink2">How often Hearthgate samples, and how long it keeps what it saw.</p>
-<p><a href="/settings/monitoring">Monitoring settings</a></p>
+<div class="srow"><div><p class="ink2">How often Hearthgate samples, and how long it keeps what it saw.</p></div><a class="btn2" href="/settings/monitoring">Change…</a></div>
 </section>
 {{end}}
 
@@ -35,15 +34,14 @@
 
 <section class="card cardp" aria-labelledby="set-backup">
 <h2 id="set-backup" class="h2">Backup</h2>
-<p class="ink2">One file holding the settings and the keys, encrypted with a passphrase, to restore on a rebuilt home.</p>
-<p><a href="/settings/backup">Download a backup</a> · <a href="/setup/restore">Restore from a backup</a></p>
+<div class="srow"><div><p class="ink2">One file holding the settings and the keys, encrypted with a passphrase, to restore on a rebuilt home.</p></div><div class="actions"><a class="btn2" href="/setup/restore">Restore…</a><a class="btn2" href="/settings/backup">Download a backup…</a></div></div>
 </section>
 
 <section class="card cardp" aria-labelledby="set-account">
 <h2 id="set-account" class="h2">Account</h2>
 <dl class="kv">
 <dt>Password</dt>
-<dd>Changing it signs out every other session. <a href="/password">Change password</a></dd>
+<dd><a href="/password">Change password</a>. It signs out every other session.</dd>
 <dt>This session</dt>
 <dd>Signed in {{.Account.Since.Format "2 Jan 2006, 15:04"}} UTC; it ends by {{.Account.Expires.Format "2 Jan 2006, 15:04"}} UTC at the latest, or after an hour without activity.</dd>
 <dt>Other sessions</dt>
@@ -55,5 +53,8 @@
 <p class="ink2 small">Lost the password? Run <code>docker compose exec hearthgate hearthgate reset-password</code> to get a fresh setup code.</p>
 </section>
 
-<p class="ink2 small"><a href="/config">See hearthgate.yml</a></p>
+<section class="card cardp" aria-labelledby="set-file">
+<h2 id="set-file" class="h2">hearthgate.yml</h2>
+<div class="srow"><div><p class="ink2">The file that holds all of this, as the web UI writes it.</p></div><a class="btn2" href="/config">See the file</a></div>
+</section>
 </div>{{end}}{{end}}

@@ -133,7 +133,7 @@ func TestEdgeMonitoringWithSSH(t *testing.T) {
 		DiskTotal: 40_000_000_000, DiskAvailable: 2_000_000_000})
 	body := e.page("")
 	wantAll(t, "ssh", body,
-		`id="edge-vps" class="pagecol" data-live`, "The edge’s containers",
+		`id="edge-vps" class="rsec" data-live`, "The edge’s containers",
 		"Running", "up 3 hours", "restarts 2", "matches home",
 		"Stopped", "differs from home", "linuxserver/wireguard:1.0.0",
 		"The VPS itself", `data-chart="meter"`, "Memory", "Disk", "1 GB of 2 GB", "38 GB of 40 GB", "Broken",
@@ -189,7 +189,7 @@ func TestEdgeFollowCap(t *testing.T) {
 		e.logLines = append(e.logLines, "line "+strings.Repeat("y", 300))
 	}
 	e.logLines = append(e.logLines, "<b>last</b>")
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge#follow")
 	waitFor(t, "lines", func() bool { l, _ := e.followLines(); return len(l) > 0 })
 	e.post("/edge/follow/stop", nil)
 	e.s.follow().wg.Wait()
@@ -227,7 +227,7 @@ func TestEdgeFollowHostileLinesAreEscaped(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
 	e.logLines = []string{"<script>alert(1)</script><img src=x onerror=alert(2)>", "\x1b[31mred\x1b[0m \x1b]0;t\x07ok"}
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"wireguard"}}), "/edge")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"wireguard"}}), "/edge#follow")
 	waitFor(t, "lines", func() bool { l, _ := e.followLines(); return len(l) > 0 })
 	e.post("/edge/follow/stop", nil)
 	e.s.follow().wg.Wait()
@@ -419,7 +419,7 @@ func TestEdgeFollowOwnerOnly(t *testing.T) {
 func TestEdgeFollowOtherSessionRefused(t *testing.T) {
 	fastFollow(t)
 	e, _ := newMonHarness(t, true)
-	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge")
+	wantRedirect(t, e.post("/edge/follow", url.Values{"service": {"nginx"}}), "/edge#follow")
 	other := e.newSession()
 	cur := e.s.follow().cur
 	cur.mu.Lock()

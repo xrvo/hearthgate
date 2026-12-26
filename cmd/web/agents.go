@@ -61,9 +61,9 @@ func agentsLiveView() view.View[*server] {
 }
 
 var agentMessages = map[string]string{
-	"added":   "Added. Apply it from Review when you're ready; the tunnel stays up.",
-	"saved":   "Saved. Apply it from Review when you're ready; the tunnel stays up.",
-	"removed": "Removed. Apply it from Review when you're ready.",
+	"added":   "Added. It waits with the changes to apply, at the top of the page; the tunnel stays up.",
+	"saved":   "Saved. It waits with the changes to apply, at the top of the page; the tunnel stays up.",
+	"removed": "Removed. It waits with the changes to apply, at the top of the page.",
 }
 
 // agentFixed are the fixed names the Agents pages show.

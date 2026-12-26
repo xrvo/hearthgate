@@ -101,6 +101,8 @@ type hostBodyData struct {
 	Strip template.HTML
 	Tiles []hostTile
 	RTT   template.HTML
+	// RTTPhone is RTT for a narrow window.
+	RTTPhone template.HTML
 }
 
 type hostTile struct {
@@ -400,9 +402,12 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 	}
 	d.Tiles = []hostTile{rt, cert}
 
-	d.RTT = chart.Line(chartSeries("Round trip", chart.UnitSeconds, step, p50), chart.LineOptions{
-		Size: chart.Size{Width: 1000, Height: 200}, Title: "Round trip through the edge to " + name + ", last " + rg.Label,
-	})
+	// A chart's text scales with it, so a phone gets one drawn for its width.
+	line := func(size chart.Size) template.HTML {
+		return chart.Line(chartSeries("Round trip", chart.UnitSeconds, step, p50), chart.LineOptions{
+			Size: size, Title: "Round trip through the edge to " + name + ", last " + rg.Label})
+	}
+	d.RTT, d.RTTPhone = line(chart.Size{Width: 1000, Height: 200}), line(chart.Size{Width: 340, Height: 200})
 	return d
 }
 

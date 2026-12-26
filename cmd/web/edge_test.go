@@ -600,7 +600,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 	if r := e.postOp("/edge/up", nil); r.Kind != "edge-up" || !r.OK {
 		t.Errorf("up: %+v", r)
 	}
-	wantRedirect(t, e.post("/edge/down", nil), "/edge?confirm=stop&msg=stop-first")
+	wantRedirect(t, e.post("/edge/down", nil), "/edge?confirm=stop&msg=stop-first#stop")
 	if body := e.page("?confirm=stop"); !strings.Contains(body, "Every published hostname goes offline: <strong>photos.example.net</strong>") {
 		t.Errorf("the stop confirmation doesn't name the hostnames:\n%s", body)
 	}
@@ -646,7 +646,7 @@ func TestEdgeActionsRunAsOperations(t *testing.T) {
 		<-gate
 		return nil
 	}
-	wantRedirect(t, e.post("/edge/restart", nil), "/edge")
+	wantRedirect(t, e.post("/edge/restart", nil), "/edge#edge-state")
 	wantStatus(t, e.post("/edge/up", nil), http.StatusConflict)
 	close(gate)
 	e.s.ops.wg.Wait()

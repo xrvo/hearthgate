@@ -261,7 +261,7 @@ func text(b *buf, class string, x, y float64, anchor, s string) {
 
 // table writes the table twin; each row's first cell is its header.
 func table(b *buf, summary string, head []string, rows [][]string) {
-	b.w(`<details class="`, classTable, `"><summary>`, esc(summary), `</summary><table><thead><tr>`)
+	b.w(`<details class="`, classTable, `"><summary>As a table<span class="sr">: `, esc(summary), `</span></summary><table><thead><tr>`)
 	for _, h := range head {
 		b.w(`<th scope="col">`, esc(h), `</th>`)
 	}

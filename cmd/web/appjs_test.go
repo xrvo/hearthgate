@@ -192,10 +192,10 @@ func TestAppJSSC5(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"templates/partials/edge-monitoring.tmpl", `<pre class="term follow" data-scroll-end>`},
 		{"templates/partials/progress.tmpl", `<pre class="term" data-scroll-end>`},
-		{"templates/dashboard/index.tmpl", `<div class="mini" role="cell">{{.Strip}}`},
-		{"templates/dashboard/index.tmpl", `<div class="mini" role="cell">{{.RTT}}`},
+		{"templates/dashboard/index.tmpl", `<div class="mini" role="cell"><span class="small ink2">{{.AvailTxt}}</span>{{.Strip}}`},
+		{"templates/dashboard/index.tmpl", `<div class="mini" role="cell"><span class="small ink2">{{.RTTTxt}}</span>{{.RTT}}`},
 		{"templates/edge/index.tmpl", `<div class="note info wcol">`},
-		{"templates/edge/index.tmpl", `<div class="note bad wcol" role="alert">`},
+		{"templates/edge/index.tmpl", `<div class="note bad wcol" id="stop" role="alert">`},
 		{"templates/edge/index.tmpl", `<div class="filek">`},
 	} {
 		b, err := embedded.ReadFile(tc.file)

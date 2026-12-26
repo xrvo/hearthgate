@@ -1,6 +1,6 @@
 {{/* Confirmation before Reset history. Data: *monitoringResetData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
-<div><h1 class="h1">Reset the history?</h1></div>
+<div><p class="crumb"><a href="/settings">Settings</a> / <a href="/settings/monitoring">Monitoring</a> / Reset history</p><h1 class="h1">Reset the history?</h1></div>
 <section class="card cardp">
 {{- if .Running}}
 <p>This empties every chart, the Activity log and the 30-day strip. It can't be undone. Your configuration isn't touched.</p>

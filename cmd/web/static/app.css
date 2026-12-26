@@ -432,7 +432,7 @@ a.app:hover { border-color: var(--field); }
    The classes internal/web/chart puts on its markup. "chart" is on both the
    <figure> and the <svg>. */
 
-figure.chart { display: flex; flex-direction: column; gap: 6px; margin: 0; min-width: 0; position: relative; }
+figure.chart { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; min-width: 0; position: relative; }
 svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
 .chart-line { stroke: var(--chart-series); stroke-width: 2; }
 .chart-cell, .chart-fill { stroke: none; fill: var(--chart-series); }
@@ -445,14 +445,16 @@ svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
 .chart-axis { fill: var(--chart-text); font-size: 11px; font-variant-numeric: tabular-nums; }
 .chart-axis.chart-empty { font-size: 12.5px; }
 .chart-label { fill: var(--chart-text); font-size: 12px; font-variant-numeric: tabular-nums; }
-.chart-readout { min-height: 1.5em; font-size: 12.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.chart-readout { flex: 1 1 0; order: 2; min-width: 0; min-height: 1.5em; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .chart-track { fill: var(--chart-track); }
 .chart-crosshair { stroke: var(--chart-crosshair); stroke-width: 1; stroke-dasharray: 3 3; visibility: hidden; }
 figure.chart:hover .chart-crosshair { visibility: visible; }
 .chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12.5px; color: var(--ink2); }
 .chart-key { display: inline-block; vertical-align: middle; margin-right: 6px; }
 .chart-key-line { width: 16px; height: 2px; background: var(--chart-series); }
-.chart-table { max-width: 100%; overflow-x: auto; font-size: 12.5px; margin-top: 8px; }
+.chart-table { order: 1; max-width: 100%; overflow-x: auto; font-size: 12.5px; }
+.chart-table[open] { order: 3; flex: 1 1 100%; }
+.chart-table > summary { font-size: 12.5px; color: var(--muted); }
 .chart-table table { width: 100%; border-collapse: collapse; }
 .chart-table th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--line); }
 .chart-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
@@ -466,8 +468,7 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .tbl form { display: inline; }
 
 /* ---- dashboard and hostname ---- */
-.dashhead { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; }
-.dashstatus, #host-status { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.dashstatus { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .statusline { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .statusmark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 40px; height: 40px; border-radius: 999px; border: 2px solid var(--line2); color: var(--muted); }
 .statusmark .ic { width: 20px; height: 20px; }
@@ -478,16 +479,15 @@ figure.chart:hover .chart-crosshair { visibility: visible; }
 .dashstatus .note .btn2 { margin-left: 6px; text-decoration: none; display: inline-flex; align-items: center; }
 .mapcard { overflow: hidden; }
 
-.tilerow { display: flex; flex-wrap: wrap; gap: 14px; align-items: stretch; }
-.tile { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
-.tile.hero { flex: 1 1 300px; }
-.tiles { flex: 999 1 560px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+.tilerow { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: 14px; }
+.tile { min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
 .lbl { font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .herov { font-size: 40px; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .tv { font-size: 26px; line-height: 1.2; font-weight: 650; font-variant-numeric: tabular-nums; }
 .sparkwrap { display: block; margin-top: 6px; }
 .sparkwrap svg.chart { height: 32px; }
-.tile .chart { margin-top: 10px; }
+.tile figure.chart { margin-top: 10px; }
 .tile figure.chart svg.chart { height: 36px; }
 
 .hscroll { overflow-x: auto; }
@@ -704,7 +704,6 @@ details.more > summary { font-size: 13px; }
 /* ---- certificate settings ---- */
 .curval { display: flex; flex-direction: column; gap: 2px; }
 .crumb { font-size: 13px; color: var(--muted); margin: 0 0 4px; }
-.wsingle { max-width: 52rem; }
 .opt .cur { color: var(--good-ink); font-weight: 600; }
 [data-ca-form] .opt:has(input:checked) { border: 2px solid var(--accent); padding: 11px; background: var(--accent-wash); }
 .note[hidden] { display: none; }
@@ -866,3 +865,88 @@ details.more > summary { font-size: 13px; }
 .lockline { align-items: center; flex-wrap: wrap; justify-content: space-between; }
 .lockline p { flex: 1 1 320px; min-width: 0; margin: 0; }
 .lockline form { flex: none; }
+
+/* ---- UX25 ---- */
+/* One grid: the top bar's ends and every card's edges are the page's. */
+.topbar { padding-inline: max(16px, calc((100% - 76rem) / 2 + 16px)); }
+.wizard { width: 100%; max-width: 52rem; margin: 0 auto; }
+.crumb { overflow-wrap: anywhere; }
+.pagecol > .crumb { margin-bottom: -10px; }
+.pagehead .crumb { margin-top: 0; }
+.ranges { align-items: center; }
+nav.seg { align-self: flex-start; }
+
+/* A chart's figure: its strip or line, then the table and the readout on one
+   line. The heading or label above it already says what it shows. */
+figure.chart > figcaption, figure.chart > svg.chart { flex: 1 1 100%; }
+.tile figure.chart > figcaption, .mini figure.chart > figcaption, .hostpage figure.chart > figcaption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* A table row's buttons end at the card's edge. */
+.rowacts { width: 1%; }
+.rowacts .actions { flex-wrap: nowrap; justify-content: flex-end; }
+.tbl.stack th:first-child, .tbl.stack td:first-child { padding-left: 0; }
+.tbl.stack th:last-child, .tbl.stack td:last-child { padding-right: 0; }
+@media (max-width: 600px) {
+  .rowacts { width: auto; }
+  .rowacts .actions { justify-content: flex-start; }
+}
+
+/* Fields are as wide as what goes in them; a form's rows stand apart. */
+.inp { max-width: 40rem; }
+.auth .inp, .wizard .inp { max-width: none; }
+.inp[type="file"] { padding: 9px 12px; }
+form.fld > label:not(:first-of-type), form.fld > fieldset:not(:first-of-type), form.fld > .actions { margin-top: 12px; }
+.optrow { flex-flow: row wrap; }
+.optrow .opt { flex: 0 1 auto; align-items: center; }
+.optrow .opt input { margin-top: 0; }
+
+/* Settings: what a section is about on the left, its button on the right. */
+.srow > .actions, .srow > .btn2, .srow > form { flex: none; }
+.cardp > .srow:last-child { padding-bottom: 0; }
+.cardp > h2 + .srow { padding-top: 0; }
+.srow > .btn2 { max-width: 100%; }
+.sechead.cardp { align-items: center; margin: 0; padding: 14px 20px; }
+.sechead.cardp > * { margin: 0; }
+.pagecol > .sechead { margin-bottom: -6px; }
+
+/* The Edge page's Remote control: parts under a line of their own. */
+.rsec { border-top: 1px solid var(--line); padding-top: 16px; }
+.remote > * + .rsec { margin-top: 16px; }
+.remote > .wresult:empty + .rsec { border-top: 0; padding-top: 0; margin-top: 0; }
+.rsec > .sechead { align-items: center; margin-bottom: 8px; }
+.rsec > .actions, .rsec > .kv { margin-top: 14px; }
+.rsec > .kv + .actions { margin-top: 14px; }
+.edge-logs > .hint { margin-top: 6px; }
+.rsub { margin: 14px 0 10px; }
+.gauges { gap: 14px 24px; }
+.gmid { display: flex; flex-direction: column; justify-content: center; height: 32px; }
+.gmid svg.chart[data-chart="sparkline"] { height: 32px; }
+.askrow { flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.askrow p { flex: 1 1 320px; min-width: 0; }
+.fword { min-width: 4.5em; }
+
+/* The hostname page's hops carry their state's colour as the map does. */
+.hop.status-good .si { color: var(--good-ink); }
+.hop.status-warning .si { color: var(--warn-ink); }
+.hop.status-critical .si { color: var(--bad-ink); }
+.hop.status-none .si { color: var(--muted); }
+#hostnames-list > p, .cardp > .events { margin-top: 12px; }
+.finding { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); gap: 2px 8px; }
+.finding > :not(.fword) { grid-column: 2; }
+.phoneonly { display: none; }
+@media (max-width: 1000px) { .wideonly .chart-axis { font-size: 16px; } }
+@media (max-width: 600px) {
+  .wideonly { display: none; }
+  .phoneonly { display: block; }
+}
+/* On a phone the change control takes the room left in the first row and is
+   cut short there, so the buttons beside it never wrap. */
+@media (max-width: 760px) {
+  .topbar .syncslot { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+  .topbar .signout { margin-left: 0; }
+  .topbar .syncslot:empty { display: flex; }
+  .sync { min-width: 0; padding: 0 12px; font-size: 12.5px; }
+  .sync .si { display: none; }
+  .sync > span { overflow: hidden; text-overflow: ellipsis; }
+  .sync > .syncsub { display: none; }
+}

@@ -2,7 +2,7 @@
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div class="pagehead">
 <div><h1 class="h1">Agents</h1>
-<p class="ink2">Monitoring agents on the VPS that hubs at home connect to, such as a Beszel agent. Each gets a port from {{.Fixed.First}} to {{.Fixed.Last}}: a hub on {{.Fixed.MgmtNetwork}} dials <span class="mono">{{.Fixed.Gateway}}:&lt;port&gt;</span> and the tunnel carries it to the agent. Changes wait in the tray until you apply them; an agent change reloads edge nginx and leaves the tunnel up.</p></div>
+<p class="ink2">Monitoring agents on the VPS that hubs at home connect to, such as a Beszel agent. Each gets a port from {{.Fixed.First}} to {{.Fixed.Last}}: a hub on {{.Fixed.MgmtNetwork}} dials <span class="mono">{{.Fixed.Gateway}}:&lt;port&gt;</span> and the tunnel carries it to the agent. Changes wait until you apply them, from the top of the page; an agent change reloads edge nginx and leaves the tunnel up.</p></div>
 {{- if .File.Managed}}
 <a class="btn" href="/agents/new">Add an agent</a>
 {{- end}}
@@ -52,7 +52,7 @@
 <td data-label="Hubs connect to">{{if .InRange}}<span class="mono">{{.Hub}}</span>{{else}}<span class="mono">{{.Port}}</span> <span class="ink2">isn't a port hubs can use: edit the agent to pick one from {{$.Fixed.First}} to {{$.Fixed.Last}}.</span>{{end}}</td>
 <td data-label="Status"><span class="dot {{.Status.Dot}}" aria-hidden="true"></span> {{.Status.Text}}
 {{- if .Why}}<p class="small ink2">{{.Why}}</p>{{end}}
-{{- if .Checking}}<p class="small ink2">Asking the edge why; reload in a minute.</p>{{end}}
+{{- if .Checking}}<p class="small ink2">Asking the edge why …</p>{{end}}
 {{- if .Rule}}<p class="small ink2">Let the edge in on the VPS: <span class="mono">{{.Rule}}</span>, or with ufw <span class="mono">{{.UFWRule}}</span></p>{{end}}</td>
 {{- if $.File.Managed}}
 <td class="rowacts"><div class="actions">

@@ -1,5 +1,5 @@
 // The Hostnames page. Adding, editing and removing go through configedit.go,
-// so each is a saved edit in the tray until applied.
+// so each is a saved edit that waits for Apply.
 //
 //	GET  /hostnames                 the list; each name links to /hostname?name=
 //	GET  /hostnames/new             the add form
@@ -10,16 +10,22 @@
 package main
 
 import (
+	"context"
+	"html/template"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 )
 
+const hostnamesLiveName = "hostnames"
+
 func init() {
+	views.Register(hostnamesLiveView())
 	addRoute("GET", "/hostnames", (*server).hostnamesPage)
 	addRoute("GET", "/hostnames/new", (*server).hostnameNew)
 	addRoute("GET", "/hostnames/edit", (*server).hostnameEditPage)
@@ -29,14 +35,32 @@ func init() {
 }
 
 var hostnameMessages = map[string]string{
-	"added":   "Added. Apply it from Review when you're ready.",
-	"saved":   "Saved. Apply it from Review when you're ready.",
-	"removed": "Removed. Apply it from Review when you're ready.",
+	"added":   "Added. It waits with the changes to apply, at the top of the page.",
+	"saved":   "Saved. It waits with the changes to apply, at the top of the page.",
+	"removed": "Removed. It waits with the changes to apply, at the top of the page.",
+}
+
+// hostnamesLiveView keeps the list's certificate column current: DNS is
+// looked up in the background, so the first answers come after the page.
+func hostnamesLiveView() view.View[*server] {
+	return view.View[*server]{Name: hostnamesLiveName, Regions: []view.Region[*server]{
+		{ID: "hostnames-list", On: dashStore | view.TopicPending,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				f, err := s.configEdit().load()
+				if err != nil || f.Err != nil {
+					return "", nil
+				}
+				d := &hostnamesData{File: f, CSRF: in.CSRF}
+				s.hostRows(d)
+				return s.fragment("hostnames/index", "hostnames-list", d)
+			}},
+	}}
 }
 
 type hostnamesData struct {
 	File    *configFile
 	Hosts   []hostRow
+	CSRF    string
 	Locks   bool // show which ones are locked to home
 	Msg     string
 	Refusal string
@@ -70,7 +94,14 @@ func (s *server) renderHostnames(w http.ResponseWriter, r *http.Request, status 
 	if !ok {
 		return
 	}
-	d.File = f
+	d.File, d.CSRF = f, mustSession(r).csrf
+	s.hostRows(d)
+	s.render(w, r, status, "hostnames/index", page{Title: "Hostnames", Nav: "hostnames", Data: d, Live: s.liveOn(hostnamesLiveName, nil)})
+}
+
+// hostRows fills in the list from d.File.
+func (s *server) hostRows(d *hostnamesData) {
+	f := d.File
 	d.Locks = f.Cfg != nil && f.Cfg.TLS.CA == config.CALetsEncrypt
 	var account project.ACMEAccount
 	if d.Locks {
@@ -84,7 +115,6 @@ func (s *server) renderHostnames(w http.ResponseWriter, r *http.Request, status 
 		}
 		d.Hosts = append(d.Hosts, row)
 	}
-	s.render(w, r, status, "hostnames/index", page{Title: "Hostnames", Nav: "hostnames", Data: d})
 }
 
 func (s *server) renderHostForm(w http.ResponseWriter, r *http.Request, status int, d *hostFormData) {

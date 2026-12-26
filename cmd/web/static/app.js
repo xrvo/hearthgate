@@ -230,6 +230,7 @@ function syncFields() {
   document.querySelectorAll("[data-ca-form]").forEach(caSync);
 }
 syncFields();
+{ const on = document.querySelector(".topbar nav [aria-current]"); if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" }); } // off-screen on a phone
 addEventListener("pageshow", (e) => { if (e.persisted) syncFields(); });
 
 // ---- Theme & panel clicks -----------------------------------------------

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/project"
 )
@@ -84,6 +86,13 @@ func TestLocksOnPages(t *testing.T) {
 	}
 	wantAll(t, "missing", d.page("/"), line, `href="/hostnames"`, `action="/hostnames/lock/dismiss"`)
 	wantAll(t, "missing", d.page("/hostnames"), "Not locked", `href="/hostname?name=`+names[0]+`#caa-t"`)
+	// The open list follows, without a reload.
+	list, _ := hostnamesLiveView().Region("hostnames-list")
+	html, err := list.Render(context.Background(), d.s, view.Input{CSRF: d.csrfToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "the live list", string(html), "Not locked", `action="/hostnames/remove"`, `value="`+d.csrfToken+`"`)
 
 	// Dismissing needs the token, hides the line, and holds for these names.
 	if c := d.request("POST", "/hostnames/lock/dismiss", d.token, url.Values{}).Code; c != http.StatusForbidden {

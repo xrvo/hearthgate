@@ -451,9 +451,9 @@ func TestSupportNavAndBackLink(t *testing.T) {
 	body := pre.Body.String()
 	wantAll(t, "pre-setup support", body,
 		`<a href="/settings/support" aria-current="page">Support bundle</a>`,
-		`<a class="btn2" href="/setup">Back to Set up</a>`,
+		`<a href="/setup">Set up</a> / Support bundle`,
 	)
-	if strings.Contains(body, `Back to Settings`) {
+	if strings.Contains(body, `<a href="/settings">Settings</a>`) {
 		t.Error("pre-setup support still links Back to Settings")
 	}
 
@@ -463,9 +463,9 @@ func TestSupportNavAndBackLink(t *testing.T) {
 	body = post.Body.String()
 	wantAll(t, "post-setup support", body,
 		`<a href="/settings" aria-current="page">Settings</a>`,
-		`<a class="btn2" href="/settings">Back to Settings</a>`,
+		`<a href="/settings">Settings</a> / Support bundle`,
 	)
-	if strings.Contains(body, `Back to Set up`) {
+	if strings.Contains(body, `<a href="/setup">Set up</a>`) {
 		t.Error("post-setup support still links Back to Set up")
 	}
 }

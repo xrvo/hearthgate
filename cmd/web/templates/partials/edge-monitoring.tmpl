@@ -28,10 +28,11 @@ after edgeText has cleaned and cut it. */}}
 </div>{{end}}
 
 {{define "edge-remote-monitoring"}}{{with .Mon}}{{with .VPS}}
-<div id="edge-vps" class="pagecol" data-live>{{template "edge-vps" .}}</div>
+<div id="edge-vps" class="rsec" data-live>{{template "edge-vps" .}}</div>
 {{- end}}
+<div id="edge-logs" class="edge-logs rsec" data-live>{{template "edge-logs" $}}</div>
 {{- with .Follow}}
-<div class="edge-follow" id="follow"><div id="edge-follow" data-live>{{template "edge-follow" .}}</div></div>
+<div class="edge-follow rsec" id="follow"><div id="edge-follow" data-live>{{template "edge-follow" .}}</div></div>
 {{- end}}{{end}}{{end}}
 
 {{define "edge-vps"}}<div class="sechead"><h3 class="h3">The edge’s containers</h3><span class="small muted">Polled over SSH{{template "edge-age" .Age}}</span></div>
@@ -47,11 +48,11 @@ after edgeText has cleaned and cut it. */}}
 </div>
 {{- end}}
 </div>
-<h3 class="h3">The VPS itself</h3>
+<h3 class="h3 rsub">The VPS itself</h3>
 <div class="gauges">
-<div class="gauge"><span class="gline"><strong>Load</strong><span class="small ink2">{{.Load.Value}}</span></span>{{with .Load.Spark}}<span class="sparkwrap">{{.}}</span>{{end}}<span class="small muted">{{.Load.Sub}}</span></div>
+<div class="gauge"><span class="gline"><strong>Load</strong><span class="small ink2">{{.Load.Value}}</span></span><span class="gmid">{{.Load.Spark}}</span><span class="small muted">{{.Load.Sub}}</span></div>
 {{- range .Meters}}
-<div class="gauge">{{.Meter}}<span class="small muted">{{.Sub}}</span></div>
+<div class="gauge"><span class="gline"><strong>{{.Label}}</strong><span class="small ink2">{{.Value}}</span></span><span class="gmid">{{.Meter}}</span><span class="small muted">{{.Sub}}</span></div>
 {{- end}}
 </div>
 {{- end}}{{end}}

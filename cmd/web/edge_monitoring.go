@@ -401,8 +401,8 @@ type monLoad struct {
 }
 
 type monMeter struct {
-	Sub   string
-	Meter template.HTML
+	Label, Value, Sub string
+	Meter             template.HTML
 }
 
 var containerWhat = map[string]string{"wireguard": "the tunnel and its firewall", "nginx": "passes 443 and 80 through, relays the agents"}
@@ -472,17 +472,17 @@ func (s *server) monVPS(cfg *config.Settings) *monVPS {
 	if !e.HasLoad {
 		v.Load.Value, v.Load.Sub = chart.Format(math.NaN(), chart.UnitLoad), "no reading"
 	}
-	size := chart.Size{Width: 240, Height: 32}
+	size := chart.Size{Width: 360, Height: 8} // the label and value are the page's
 	meter := func(label string, total, avail uint64, sub string) monMeter {
 		if total == 0 {
-			return monMeter{Sub: "no reading", Meter: chart.Meter(label, 0, 1, chart.UnitBytes, chart.StatusNone, size)}
+			return monMeter{Label: label, Value: chart.Format(math.NaN(), chart.UnitBytes), Sub: "no reading", Meter: chart.Meter(label, 0, 1, chart.UnitBytes, chart.StatusNone, size)}
 		}
 		used := total - min(avail, total)
 		ms := meterStatus(float64(used) / float64(total))
 		if stale {
 			ms = chart.StatusNone
 		}
-		return monMeter{Sub: sub, Meter: chart.Meter(label, float64(used), float64(total), chart.UnitBytes, ms, size)}
+		return monMeter{Label: label, Value: chart.Format(float64(used), chart.UnitBytes) + " of " + chart.Format(float64(total), chart.UnitBytes), Sub: sub, Meter: chart.Meter(label, float64(used), float64(total), chart.UnitBytes, ms, size)}
 	}
 	v.Meters = []monMeter{
 		meter("Memory", e.MemTotal, e.MemAvailable, "in use, Docker included"),
@@ -783,7 +783,7 @@ func (s *server) edgeFollowPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?msg=follow-other", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/edge", http.StatusSeeOther)
+	http.Redirect(w, r, "/edge#follow", http.StatusSeeOther)
 }
 
 func (s *server) edgeFollowStopPost(w http.ResponseWriter, r *http.Request) {
@@ -791,5 +791,5 @@ func (s *server) edgeFollowStopPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?msg=follow-other", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/edge", http.StatusSeeOther)
+	http.Redirect(w, r, "/edge#follow", http.StatusSeeOther)
 }

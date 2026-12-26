@@ -6,24 +6,39 @@
 // Days are UTC days, like every time in the UI. The strip always covers the
 // last 30 days and ignores the filter: a day is broken when a hostname or the
 // tunnel went down in it, a warning when a certificate wasn't renewing, and
-// good otherwise. Everything printed is escaped by the template; the
+// good otherwise. The list is a live region: new events appear as they
+// happen. Everything printed is escaped by the template; the
 // sentences are built here from the event's fields.
 package main
 
 import (
+	"context"
 	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
 	"github.com/xrvo/hearthgate/internal/web/chart"
 )
 
+const activityLiveName = "activity"
+
 func init() {
+	views.Register(activityLiveView())
 	addRoute("GET", "/activity", (*server).activityPage)
+}
+
+func activityLiveView() view.View[*server] {
+	return view.View[*server]{Name: activityLiveName, Params: []string{"filter", "day"}, Regions: []view.Region[*server]{
+		{ID: "activity-body", On: monitor.ChangeEvents,
+			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
+				return s.fragment("activity/index", "activity-body", s.activityData(in.Params["filter"], in.Params["day"]))
+			}},
+	}}
 }
 
 // activityDays is how many days Activity looks back, strip included.
@@ -71,12 +86,17 @@ type activityData struct {
 }
 
 func (s *server) activityPage(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	d := s.activityData(r.URL.Query().Get("filter"), r.URL.Query().Get("day"))
+	s.render(w, r, http.StatusOK, "activity/index", page{Title: "Activity", Nav: "activity", Data: d,
+		Live: s.liveOn(activityLiveName, map[string]string{"filter": d.Filter, "day": d.Day})})
+}
+
+func (s *server) activityData(filter, only string) *activityData {
 	d := &activityData{Filters: make([]activityFilter, len(activityFilters)), Stored: s.store != nil}
 	copy(d.Filters, activityFilters)
 	cur := 0
 	for i, f := range d.Filters {
-		if f.Key != "" && f.Key == q.Get("filter") {
+		if f.Key != "" && f.Key == filter {
 			cur = i
 		}
 	}
@@ -92,13 +112,13 @@ func (s *server) activityPage(w http.ResponseWriter, r *http.Request) {
 	}
 	d.Total = len(events)
 
-	if day, err := time.Parse(activityDayLayout, q.Get("day")); err == nil && !day.Before(first) && !day.After(today) {
+	if day, err := time.Parse(activityDayLayout, only); err == nil && !day.Before(first) && !day.After(today) {
 		d.Day, d.DayText = day.Format(activityDayLayout), day.Format("Monday 2 January")
 	}
 
 	d.Strip = activityStrip(events, first)
 	d.Days = groupEvents(events, d.Filters[cur].Cat, d.Day)
-	s.render(w, r, http.StatusOK, "activity/index", page{Title: "Activity", Nav: "activity", Data: d})
+	return d
 }
 
 // groupEvents puts the events that pass the filter into days, newest first,

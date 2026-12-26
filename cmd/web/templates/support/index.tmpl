@@ -1,8 +1,9 @@
 {{/* The support bundle. Data: *supportView. Lists every file of
 the bundle, as support.go gathered it, before the download. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
-<div><h1 class="h1">Support bundle</h1>
+<div class="pagehead"><div><p class="crumb">{{if $.NotSetUp}}<a href="/setup">Set up</a>{{else}}<a href="/settings">Settings</a>{{end}} / Support bundle</p><h1 class="h1">Support bundle</h1>
 <p class="ink2">One archive to attach to a bug report, in place of a shell in the container. Secrets are left out: each one, and every value that holds one, reads <code>&lt;redacted&gt;</code>.</p></div>
+<a class="btn" href="/settings/support/bundle" download>Download the support bundle</a></div>
 <p class="notice warn" role="note">Read it before you share it: it holds your hostnames, the VPS's address and recent activity.</p>
 
 <section class="card cardp" aria-labelledby="sb-contents">
@@ -23,6 +24,4 @@ the bundle, as support.go gathered it, before the download. */}}
 {{- end}}
 </dl>
 </section>
-
-<div class="actions"><a class="btn" href="/settings/support/bundle" download>Download the support bundle</a> {{if $.NotSetUp}}<a class="btn2" href="/setup">Back to Set up</a>{{else}}<a class="btn2" href="/settings">Back to Settings</a>{{end}}</div>
 </div>{{end}}{{end}}

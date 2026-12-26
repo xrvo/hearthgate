@@ -2,7 +2,7 @@
 Data: *certsData. Changes are saved to the pending edits until
 Apply runs. app.js keeps the Let's Encrypt warning, contact email field, and
 submit button in step with the form. */}}
-{{define "content"}}{{with .Data}}<div class="pagecol wsingle">
+{{define "content"}}{{with .Data}}<div class="pagecol">
 <div><p class="crumb"><a href="/settings">Settings</a> / Certificates</p><h1 class="h1">Where certificates come from</h1>
 <p class="ink2">Your choice is added to the pending changes; Apply switches Caddy over and checks each hostname’s new certificate.</p></div>
 {{- with .Refusal}}

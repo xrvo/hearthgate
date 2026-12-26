@@ -1,9 +1,9 @@
 {{/* The Hostnames list. Data: *hostnamesData. Each hostname links to
-/hostname?name=; "Stop publishing" is a saved edit queued in the tray. */}}
+/hostname?name=; "Stop publishing" is a saved edit that waits for Apply. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
 <div class="pagehead">
 <div><h1 class="h1">Hostnames</h1>
-<p class="ink2">The names you publish on the internet, and the home container each one reaches. Changes wait in the tray until you apply them.</p></div>
+<p class="ink2">The names you publish on the internet, and the home container each one reaches. Changes wait until you apply them, from the top of the page.</p></div>
 {{- if .File.Managed}}
 <a class="btn" href="/hostnames/new">Add a hostname</a>
 {{- end}}
@@ -20,21 +20,29 @@
 <div class="card cardp"><p>hearthgate.yml can't be read as it is. See <a href="/config">hearthgate.yml</a>.</p></div>
 {{- else}}
 <section class="card cardp" aria-label="Published hostnames">
+<div id="hostnames-list" data-live>{{template "hostnames-list" .}}</div>
+</section>
+{{- end}}
+</div>{{end}}{{end}}
+
+{{/* The table, a live region: what DNS says of each hostname is looked up in
+the background. Data: *hostnamesData. */}}
+{{define "hostnames-list"}}
 {{- if .Hosts}}
 <table class="tbl stack">
-<thead><tr><th scope="col">Hostname</th><th scope="col">Goes to</th>{{if .Locks}}<th scope="col">Certificate</th>{{end}}{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
+<thead><tr><th scope="col">Hostname</th><th scope="col">Goes to</th>{{if .Locks}}<th scope="col">Certificate</th>{{end}}{{if $.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
 <tbody>
 {{- range .Hosts}}
 <tr>
 <td data-label="Hostname"><a class="mono" href="/hostname?name={{.Hostname}}">{{.Hostname}}</a></td>
 <td class="mono" data-label="Goes to">{{.Target}}</td>
-{{- if $.Data.Locks}}
+{{- if $.Locks}}
 <td data-label="Certificate"><a class="{{if eq .Lock "right"}}t-ok{{else if .Lock.Blocks}}t-warn{{else}}ink2{{end}}" href="{{.LockHref}}">{{if eq .Lock "right"}}Locked to home{{else if .Lock.Blocks}}Home’s renewal will be refused{{else if eq .Lock "account-unknown"}}Locked, maybe not to home{{else if .Lock}}Not locked{{else}}Not known yet{{end}}</a></td>
 {{- end}}
-{{- if $.Data.File.Managed}}
+{{- if $.File.Managed}}
 <td class="rowacts"><div class="actions">
 <a class="btn2" href="/hostnames/edit?name={{.Hostname}}">Edit</a>
-<form method="post" action="/hostnames/remove">{{template "csrf" $}}{{template "configedit-hash" $.Data.File}}<input type="hidden" name="hostname" value="{{.Hostname}}"><button class="btnq" type="submit">Stop publishing</button></form>
+<form method="post" action="/hostnames/remove">{{template "csrf" $}}{{template "configedit-hash" $.File}}<input type="hidden" name="hostname" value="{{.Hostname}}"><button class="btnq" type="submit">Stop publishing</button></form>
 </div></td>
 {{- end}}
 </tr>
@@ -47,6 +55,4 @@
 {{- else}}
 <p>Nothing is published yet.</p>
 {{- end}}
-</section>
-{{- end}}
-</div>{{end}}{{end}}
+{{end}}

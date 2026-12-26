@@ -11,7 +11,8 @@ updatecheck.go has checked and cut them first. */}}
 {{define "update-settings"}}{{with .Update}}
 <section class="card cardp" aria-labelledby="set-updates">
 <h2 id="set-updates" class="h2">Update check</h2>
-<p class="ink2">Off unless you turn it on. When on, Hearthgate asks GitHub (api.github.com) once a day for the latest release and says here and on the Dashboard when a newer one is out. The request carries nothing about this install, and Hearthgate installs nothing by itself.</p>
+<div class="srow"><div><p class="ink2">{{if not .On}}Off. When on, {{end}}Hearthgate asks GitHub (api.github.com) once a day for the latest release and says here and on the Dashboard when a newer one is out. The request carries nothing about this install, and Hearthgate installs nothing by itself.</p></div>
+<form method="post" action="/settings/updates">{{template "csrf" $}}<input type="hidden" name="check" value="{{if .On}}off{{else}}on{{end}}"><button class="btn2" type="submit">{{if .On}}Turn the update check off{{else}}Turn the update check on{{end}}</button></form></div>
 {{- template "update-notice" .}}
 <dl class="kv">
 <dt>This version</dt><dd class="mono">{{.Current}}</dd>
@@ -23,6 +24,5 @@ updatecheck.go has checked and cut them first. */}}
 {{- with .Problem}}
 <p class="notice warn" role="status">{{.}}</p>
 {{- end}}
-<form method="post" action="/settings/updates">{{template "csrf" $}}<input type="hidden" name="check" value="{{if .On}}off{{else}}on{{end}}"><button class="btn2" type="submit">{{if .On}}Turn the update check off{{else}}Turn the update check on{{end}}</button></form>
 </section>
 {{- end}}{{end}}

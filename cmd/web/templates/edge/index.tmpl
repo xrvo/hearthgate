@@ -33,21 +33,19 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <div class="sechead"><h2 id="rc-t" class="h2">Remote control</h2></div>
 <div id="edge-notices" class="wresult" data-live>{{template "edge-notices" $.Data}}</div>
 
-{{/* Container rows and VPS meters (defined by partials/edge-monitoring.tmpl). */}}
-{{block "edge-remote-monitoring" $.Data}}{{end}}
-
-<div id="edge-state" class="pagecol" data-live>{{template "edge-state" $.Data}}</div>
+<div id="edge-state" class="rsec" data-live>{{template "edge-state" $.Data}}</div>
 {{- if .ConfirmStop}}
-<div class="note bad wcol" role="alert">
+<div class="note bad wcol" id="stop" role="alert">
 <strong>Stop the edge on {{$.Data.SSH}}?</strong>
 <p>Every published hostname goes offline{{with $.Data.Hosts}}: <strong>{{range $i, $h := .}}{{if $i}}, {{end}}{{$h}}{{end}}</strong>{{end}}. The tunnel closes until you start the edge again, and it stays stopped after the VPS reboots. Nothing is deleted: files, keys and containers stay.</p>
 <form method="post" action="/edge/down" class="actions">{{template "csrf" $.Data}}<input type="hidden" name="confirm" value="stop"><button class="btnd" type="submit"{{if $.Data.Busy}} disabled{{end}} data-busy>Stop the edge</button><a class="btn2" href="/edge">Cancel</a></form>
 </div>
 {{- end}}
 
-<div id="edge-logs" class="edge-logs" data-live>{{template "edge-logs" $.Data}}</div>
+{{/* Containers, VPS meters and the logs (defined by partials/edge-monitoring.tmpl). */}}
+{{block "edge-remote-monitoring" $.Data}}{{end}}
 
-<div class="edge-access">
+<div class="edge-access rsec">
 <h3 class="h3">SSH access</h3>
 <dl class="kv">
 <dt>Hearthgate’s own key</dt><dd class="mono small">{{.Access.KeyFP}}</dd>
@@ -114,10 +112,10 @@ They work without SSH (defined by partials/edge-monitoring.tmpl). */}}
 <span><span class="mono small">{{.VPSPath}}</span> <span class="small muted">{{.What}}</span></span>
 <span id="edge-file-{{$i}}" data-live>{{template "edge-file" .}}</span>
 {{- if .Secret}}<span class="pill p-bad">Holds the edge’s keys</span>{{end}}
-{{- if .Open}}<a class="btnq" href="/edge">Hide</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}">View</a>{{end}}
+{{- if .Open}}<a class="btnq" href="/edge#edge-file-{{$i}}">Hide</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}#edge-file-{{$i}}">View</a>{{end}}
 </div>
 {{- if .Open}}
-{{- if .Secret}}<div class="filek">{{if .ShowKeys}}<a class="btnq" href="/edge?file={{.Path}}">Hide the keys</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}&amp;keys=1">Show the keys</a>{{end}}</div>{{end}}
+{{- if .Secret}}<div class="filek">{{if .ShowKeys}}<a class="btnq" href="/edge?file={{.Path}}#edge-file-{{$i}}">Hide the keys</a>{{else}}<a class="btnq" href="/edge?file={{.Path}}&amp;keys=1#edge-file-{{$i}}">Show the keys</a>{{end}}</div>{{end}}
 <pre class="fileb">{{.Content}}</pre>
 {{- end}}
 </div>
@@ -174,7 +172,7 @@ runs and ends. Data: edgeView with Setup. */}}
 {{- else if .JustTrusted}}
 <p class="note info" role="status"><strong>The host key of {{.Target}} is trusted.</strong> Test again to sign in with it.</p>
 {{- else if not .Passed}}
-<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> {{with .Err}}{{.}}{{else}}The output at the top of the page says why.{{end}}</p>
+<p class="note bad" role="status"><strong>The test of {{.Target}} didn’t pass.</strong> {{with .Err}}{{.}}{{else}}<a href="/ops">Its output</a> says why.{{end}}</p>
 {{- else}}
 <div class="note ok"><p><strong>Connected as {{.Target}}.</strong> Docker with the compose plugin runs there.</p></div>
 {{- end}}
@@ -198,13 +196,13 @@ builds it for /live: no file is open there, so no key is in it). */}}
 
 {{define "edge-notices"}}{{with .Remote}}
 {{- if .Stale}}
-<div class="note warn">
+<div class="note warn askrow">
 <p><strong>The edge may not have the current files.</strong> {{if eq (len .Stale) 1}}One changed{{else}}They changed{{end}} while SSH was off: {{range $i, $f := .Stale}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
 <form method="post" action="/edge/push">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Install the edge files</button></form>
 </div>
 {{- end}}
 {{- if .Drift}}{{/* Drift from what Hearthgate wrote (edge-applied.json) */}}
-<div class="note warn">
+<div class="note warn askrow">
 <p><strong>The edge differs from what Hearthgate wrote.</strong> {{if eq (len .Drift) 1}}This file was{{else}}These files were{{end}} changed on the VPS: {{range $i, $f := .Drift}}{{if $i}}, {{end}}<span class="mono">{{$f}}</span>{{end}}.</p>
 <form method="post" action="/edge/push">{{template "csrf" $}}<input type="hidden" name="update" value="1"><button class="btn" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Update the edge to match</button></form>
 </div>
@@ -223,13 +221,11 @@ builds it for /live: no file is open there, so no key is in it). */}}
 {{- end}}
 {{- end}}{{end}}
 
-{{define "edge-state"}}{{with .Remote}}<div class="edge-status">
-<h3 class="h3">Status</h3>
+{{define "edge-state"}}{{with .Remote}}<div class="sechead"><h3 class="h3">Status</h3>{{with .Status}}{{if not .Old}}<span class="small muted">The edge’s answer <span data-since="{{.Age.Since}}">{{.Age.Text}}</span></span>{{end}}{{end}}</div>
 {{- with .Status}}
 {{- if .Old}}
 <p class="small muted">Hearthgate has sent the edge its files since it last answered, and is asking it again …</p>
 {{- else}}
-<p class="small muted">The edge’s answer <span data-since="{{.Age.Since}}">{{.Age.Text}}</span>.</p>
 <ul class="findings">
 {{- range .Lines}}
 <li class="finding f-{{.Status}}"><span class="fword">{{.Word}}</span> {{.Message}}{{with .Detail}} <span class="small muted">{{.}}</span>{{end}}</li>
@@ -239,17 +235,15 @@ builds it for /live: no file is open there, so no key is in it). */}}
 {{- else}}
 <p class="small muted">Not asked yet since Hearthgate started.</p>
 {{- end}}
-<form method="post" action="/edge/status">{{template "csrf" $}}<button class="btnq" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Ask the edge</button></form>
-</div>
-
 <div class="actions">
 {{- if not .Stopped}}
 <form method="post" action="/edge/restart">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Restart</button></form>
-<a class="btn2" href="/edge?confirm=stop">Stop the edge</a>
+<a class="btn2" href="/edge?confirm=stop#stop">Stop the edge</a>
 {{- end}}
 {{- if not .Running}}
 <form method="post" action="/edge/up">{{template "csrf" $}}<button class="btn" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Start the edge</button></form>
 {{- end}}
+<form method="post" action="/edge/status">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Ask the edge</button></form>
 <form method="post" action="/edge/check">{{template "csrf" $}}<button class="btn2" type="submit"{{if $.Busy}} disabled{{end}} data-busy>Run all checks</button></form>
 </div>
 {{- end}}{{end}}

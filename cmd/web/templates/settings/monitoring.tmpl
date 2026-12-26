@@ -1,7 +1,7 @@
 {{/* Settings → Monitoring. Data: *monitoringData. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol">
-<div><h1 class="h1">Monitoring</h1>
-<p class="ink2">How often Hearthgate samples, and how long it keeps what it saw. <a href="/settings">Back to Settings</a></p></div>
+<div><p class="crumb"><a href="/settings">Settings</a> / Monitoring</p><h1 class="h1">Monitoring</h1>
+<p class="ink2">How often Hearthgate samples, and how long it keeps what it saw.</p></div>
 {{- with .Msg}}
 <p class="notice ok" role="status">{{.}}</p>
 {{- end}}
@@ -14,20 +14,20 @@
 {{- if .Running}}
 <section class="card cardp" aria-labelledby="mon-intervals">
 <h2 id="mon-intervals" class="h2">Sampling and history</h2>
-<p class="ink2">These are Hearthgate's own settings. They apply from the next sample and need no Review.</p>
+<p class="ink2">These are Hearthgate's own settings. They take effect with the next sample: there is nothing to apply.</p>
 <form method="post" action="/settings/monitoring/save" class="fld">{{template "csrf" $}}
-<fieldset class="opts"><legend>Check each hostname</legend>
+<fieldset class="opts optrow"><legend>Check each hostname</legend>
 {{- range .Probe}}
 <label class="opt"><input type="radio" name="probe" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
 {{- end}}
 </fieldset>
-<fieldset class="opts"><legend>Read the VPS over SSH</legend>
+<fieldset class="opts optrow"><legend>Read the VPS over SSH</legend>
 {{- range .Edge}}
 <label class="opt"><input type="radio" name="edge" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
 {{- end}}
 </fieldset>
 <p class="ink2 small">Only used when SSH access to the VPS is set up on the Edge page.</p>
-<fieldset class="opts"><legend>Keep the history for</legend>
+<fieldset class="opts optrow"><legend>Keep the history for</legend>
 {{- range .History}}
 <label class="opt"><input type="radio" name="history" value="{{.Value}}"{{if .Checked}} checked{{end}}> <strong>{{.Label}}</strong></label>
 {{- end}}

@@ -198,7 +198,7 @@ failure stays until dismissed. Data: toastView. */}}
 <span class="tbar" aria-hidden="true"></span>
 </div>{{else if eq .Kind "fail"}}<div class="toast toast-fail" role="alert" data-toast-id="{{.ID}}">
 <span class="tic"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/></svg></span>
-<div><strong>{{.Title}}</strong>{{with .Summary}}<p class="small ink2">{{.}}</p>{{end}}<p class="small"><a href="/changes" data-panel-open>{{if .Asks}}Choose what to do{{else}}See details{{end}}</a> · <a href="/ops?id={{.ID}}">Output</a></p></div>
+<div><strong>{{.Title}}</strong>{{with .Summary}}<p class="small ink2">{{.}}</p>{{end}}<p class="small">{{if not .Aside}}<a href="/changes" data-panel-open>{{if .Asks}}Choose what to do{{else}}See details{{end}}</a> · {{end}}<a href="/ops?id={{.ID}}">Output</a></p></div>
 <form method="post" action="/ops/close"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="id" value="{{.ID}}">{{if .Back}}<input type="hidden" name="back" value="{{.Back}}">{{end}}<button type="submit" class="btnq picon" aria-label="Dismiss"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></form>
 </div>{{end}}{{end}}
 
@@ -239,7 +239,7 @@ never parsed. */}}
 {{define "ops-log"}}{{if .Show}}
 <section class="op {{if .Running}}op-run{{else if .OK}}op-ok{{else}}op-fail{{end}}" aria-labelledby="op-title">
 <div class="op-head">
-<span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else if .Cancelled}}Cancelled{{else}}Stopped{{end}}</span>
+<span class="op-state">{{if .Running}}Running{{else if .OK}}Done{{else if .Cancelled}}Cancelled{{else if .Result.Failed}}Failed{{else}}Stopped{{end}}</span>
 <div class="op-what"><h2 id="op-title">{{.Title}}</h2>
 <p class="small muted">Started <span data-since="{{.Started}}">{{.Ago}}</span></p></div>
 {{- if .Cancelling}}
@@ -271,9 +271,7 @@ never parsed. */}}
 <p class="small muted">{{.Dropped}} earlier lines are not kept.</p>
 {{- end}}
 <pre class="term" data-scroll-end>
-{{- range .Lines}}
-<span class="ln{{if .Edge}} edge{{end}}{{if .Status}} st-{{.Status}}{{end}}">{{if .Edge}}edge | {{end}}{{.Text}}</span>{{"\n"}}
-{{- end}}
+{{- range .Lines}}<span class="ln{{if .Edge}} edge{{end}}{{if .Status}} st-{{.Status}}{{end}}">{{if .Edge}}edge | {{end}}{{.Text}}</span>{{"\n"}}{{end -}}
 </pre>
 {{- else if .NotFound}}
 <p>That operation isn’t in memory. Hearthgate keeps the last 20 operations until it restarts.</p>

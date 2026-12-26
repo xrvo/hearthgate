@@ -136,7 +136,7 @@ type Size struct {
 // LineOptions shape a Line chart.
 type LineOptions struct {
 	Size  Size
-	Title string // the figure's caption, and the table twin's summary
+	Title string // the figure's caption, and what the table twin's summary names
 }
 
 // Slot is one cell of an UptimeStrip.

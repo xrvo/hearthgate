@@ -285,14 +285,14 @@ func (s *server) edgeUpPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) edgeRestartPost(w http.ResponseWriter, r *http.Request) {
-	s.startEdgeOp(w, r, s.composeSpec("restart"))
+	s.startEdgeOpTo(w, r, s.composeSpec("restart"), "/edge#edge-state")
 }
 
 // edgeDownPost stops the edge, only from the confirmation (confirm=stop),
 // which says every hostname goes offline.
 func (s *server) edgeDownPost(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("confirm") != "stop" {
-		http.Redirect(w, r, "/edge?confirm=stop&msg=stop-first", http.StatusSeeOther)
+		http.Redirect(w, r, "/edge?confirm=stop&msg=stop-first#stop", http.StatusSeeOther)
 		return
 	}
 	s.startEdgeOp(w, r, s.composeSpec("down"))
@@ -496,7 +496,7 @@ func (s *server) statusSpec() opSpec {
 }
 
 func (s *server) edgeStatusPost(w http.ResponseWriter, r *http.Request) {
-	s.startEdgeOp(w, r, s.statusSpec())
+	s.startEdgeOpTo(w, r, s.statusSpec(), "/edge#edge-state")
 }
 
 // inspectEdge asks the edge what it runs and reports it as the status check
@@ -643,7 +643,7 @@ func (s *server) edgeLogsPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edge?msg=no-service", http.StatusSeeOther)
 		return
 	}
-	s.startEdgeOp(w, r, s.logsSpec(service))
+	s.startEdgeOpTo(w, r, s.logsSpec(service), "/edge#edge-logs")
 }
 
 // ---------------------------------------------------------------------------

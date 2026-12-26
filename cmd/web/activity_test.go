@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/monitor/fake"
 	"github.com/xrvo/hearthgate/internal/project"
@@ -54,6 +56,18 @@ func TestActivityShowsEventsByDayWithFilters(t *testing.T) {
 		t.Errorf("day filter\n%s", body)
 	}
 	c.body("/activity?day=garbage&filter=nonsense")
+
+	// The open page follows, with its filter.
+	st.AddEvent(monitor.Event{At: now, Kind: monitor.EventHostnameUp, Hostname: "photos.example.net"})
+	list, _ := activityLiveView().Region("activity-body")
+	html, err := list.Render(context.Background(), c.s, view.Input{Params: map[string]string{"filter": "problems"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantContains(t, "the live list", string(html), "is reachable again", `aria-current="page">Problems`)
+	if strings.Contains(string(html), "was applied") {
+		t.Error("the live list lost its filter")
+	}
 }
 
 func TestActivityWithoutAStore(t *testing.T) {

@@ -1148,15 +1148,15 @@ func TestOpsToasts(t *testing.T) {
 	}
 
 	// After toastTTL elapses, reloading no longer replays the old success toast.
-	// First verify toastRegion() renders the same fresh toast for SSE streams.
-	if frag, err := toastRegion().Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || !strings.Contains(string(frag), `data-toast-id="`+okID+`"`) {
+	// First verify toastRegion("") renders the same fresh toast for SSE streams.
+	if frag, err := toastRegion("").Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || !strings.Contains(string(frag), `data-toast-id="`+okID+`"`) {
 		t.Errorf("toastRegion fresh = %q %v", frag, err)
 	}
 	advance(toastTTL + time.Second)
 	if body := o.get("/password", o.token).Body.String(); !strings.Contains(body, `<div id="ops-toast" aria-live="polite" data-live></div>`) {
 		t.Errorf("success toast replayed after TTL:\n%s", body)
 	}
-	if frag, err := toastRegion().Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || string(frag) != "" {
+	if frag, err := toastRegion("").Render(context.Background(), o.s, view.Input{CSRF: "c"}); err != nil || string(frag) != "" {
 		t.Errorf("toastRegion after TTL = %q %v, want empty", frag, err)
 	}
 
@@ -1188,7 +1188,7 @@ func TestOpsToasts(t *testing.T) {
 
 	// Still sticky even an hour later, on every open post-setup page.
 	advance(time.Hour)
-	for _, path := range []string{"/", "/password", "/changes"} {
+	for _, path := range []string{"/", "/password"} {
 		body := o.get(path, o.token).Body.String()
 		for _, want := range []string{
 			`class="toast toast-fail" role="alert" data-toast-id="` + failID + `"`,
@@ -1200,6 +1200,13 @@ func TestOpsToasts(t *testing.T) {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s failed toast lacks %q:\n%s", path, want, body)
 			}
+		}
+	}
+
+	// /changes and /ops show how it ended themselves.
+	for _, path := range []string{"/changes", "/ops", "/ops?id=" + failID} {
+		if body := o.get(path, o.token).Body.String(); strings.Contains(body, `class="toast`) || !strings.Contains(body, "Ssh: connection refused.") {
+			t.Errorf("%s repeats the failure in a toast, or doesn't show it", path)
 		}
 	}
 
@@ -1299,5 +1306,41 @@ func TestChangesPanelAfterApplyCheckFailure(t *testing.T) {
 	body = o.get("/changes", o.token).Body.String()
 	if !strings.Contains(body, `action="/apply"`) || !strings.Contains(body, `Apply `) {
 		t.Errorf("/changes after new edit did not show pending Apply:\n%s", body)
+	}
+}
+
+// Changes that wait for Apply aren't hidden behind an older operation that
+// failed: the control and the panel show them, the toast still tells of the
+// failure, and once nothing waits the panel shows it again.
+func TestWaitingChangesComeBeforeAFailedCheck(t *testing.T) {
+	o := newOpsHarness(t)
+	id, err := o.s.ops.start(opSpec{Kind: "check", Title: "Running the checks", Done: "All checks passed",
+		Run: func(context.Context, project.Progress) (opResult, error) {
+			return opResult{Failed: true, FailTitle: "2 checks failed", Text: "The first one."}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.s.ops.wg.Wait()
+	was := o.pending.doc
+	if c := o.s.ops.control(); c.State != "fail" {
+		t.Fatalf("control %+v", c)
+	}
+	o.pending.set(opsTestConfig + opsTestAgent)
+	if c := o.s.ops.control(); c.State != "pending" {
+		t.Errorf("control %+v, want the waiting changes", c)
+	}
+	body := o.get("/changes", o.token).Body.String()
+	for _, want := range []string{`action="/apply"`, `data-toast-id="` + id + `"`, "The first one."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/changes lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "See details") {
+		t.Error("the toast's See details leads to a panel without them")
+	}
+	o.pending.set(was)
+	if p := o.s.ops.panel("c", "", false, false, ""); p.Mode != "fail" || p.NothingPending {
+		t.Errorf("panel %s", p.Mode)
 	}
 }
