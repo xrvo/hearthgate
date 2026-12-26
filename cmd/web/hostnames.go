@@ -14,7 +14,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
+	"github.com/xrvo/hearthgate/internal/project"
 )
 
 func init() {
@@ -34,10 +36,19 @@ var hostnameMessages = map[string]string{
 
 type hostnamesData struct {
 	File    *configFile
-	Hosts   []docHost
+	Hosts   []hostRow
+	Locks   bool // show which ones are locked to home
 	Msg     string
 	Refusal string
 	Errs    []string // why a removal was refused
+}
+
+// hostRow is one line of the list. Lock is what its CAA record says, or "" when
+// it isn't known.
+type hostRow struct {
+	docHost
+	Lock     project.CAAState
+	LockHref string
 }
 
 type hostFormData struct {
@@ -59,7 +70,20 @@ func (s *server) renderHostnames(w http.ResponseWriter, r *http.Request, status 
 	if !ok {
 		return
 	}
-	d.File, d.Hosts = f, f.Doc.Publish
+	d.File = f
+	d.Locks = f.Cfg != nil && f.Cfg.TLS.CA == config.CALetsEncrypt
+	var account project.ACMEAccount
+	if d.Locks {
+		account = s.acmeAccount()
+	}
+	for _, h := range f.Doc.Publish {
+		row := hostRow{docHost: h}
+		if d.Locks {
+			name := strings.ToLower(h.Hostname)
+			row.Lock, row.LockHref = s.hostLock(name, account), s.lockHref(name)
+		}
+		d.Hosts = append(d.Hosts, row)
+	}
 	s.render(w, r, status, "hostnames/index", page{Title: "Hostnames", Nav: "hostnames", Data: d})
 }
 

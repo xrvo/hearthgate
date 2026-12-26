@@ -22,12 +22,15 @@
 <section class="card cardp" aria-label="Published hostnames">
 {{- if .Hosts}}
 <table class="tbl stack">
-<thead><tr><th scope="col">Hostname</th><th scope="col">Goes to</th>{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
+<thead><tr><th scope="col">Hostname</th><th scope="col">Goes to</th>{{if .Locks}}<th scope="col">Certificate</th>{{end}}{{if $.Data.File.Managed}}<th scope="col"><span class="sr">Actions</span></th>{{end}}</tr></thead>
 <tbody>
 {{- range .Hosts}}
 <tr>
 <td data-label="Hostname"><a class="mono" href="/hostname?name={{.Hostname}}">{{.Hostname}}</a></td>
 <td class="mono" data-label="Goes to">{{.Target}}</td>
+{{- if $.Data.Locks}}
+<td data-label="Certificate"><a class="{{if eq .Lock "right"}}t-ok{{else if .Lock.Blocks}}t-warn{{else}}ink2{{end}}" href="{{.LockHref}}">{{if eq .Lock "right"}}Locked to home{{else if .Lock.Blocks}}Home’s renewal will be refused{{else if eq .Lock "account-unknown"}}Locked, maybe not to home{{else if .Lock}}Not locked{{else}}Not known yet{{end}}</a></td>
+{{- end}}
 {{- if $.Data.File.Managed}}
 <td class="rowacts"><div class="actions">
 <a class="btn2" href="/hostnames/edit?name={{.Hostname}}">Edit</a>
@@ -38,6 +41,9 @@
 {{- end}}
 </tbody>
 </table>
+{{- if .Locks}}
+<p class="small ink2">“Locked to home” means a DNS record lets only home’s Let’s Encrypt account get certificates for the hostname. Without it, whoever controls the VPS could get one too. Each hostname’s page shows the record to add.</p>
+{{- end}}
 {{- else}}
 <p>Nothing is published yet.</p>
 {{- end}}

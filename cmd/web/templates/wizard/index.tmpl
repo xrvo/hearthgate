@@ -115,6 +115,7 @@ networks:
 <li><strong>{{.Label}}</strong> needs {{.Needs}} Trade-off: {{.Tradeoff}}</li>
 {{- end}}
 </ul></details>
+<p class="hint">With Let’s Encrypt, whoever controls the VPS could still get certificates of their own for your hostnames, because DNS points there. A DNS record prevents it; Hearthgate shows you which one once home has its first certificate from the real Let’s Encrypt.</p>
 {{template "configedit-errors" (.Errs.For "tls.ca")}}
 </fieldset>
 <details{{if .Errs.For "tls.email"}} open{{end}}>
@@ -334,6 +335,9 @@ home. A live region (setup-watch). There is no "I've installed it" button:
 {{- if and .Watch.Done .Watch.Fresh}}
 <div class="note ok" role="status"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg><span><strong>{{.Watch.Host}} is live.</strong> {{.Watch.Body}}</span></div>
 <div class="actions"><a class="btn" href="/" data-go="/">Open the dashboard</a></div>
+{{- with .Watch.LockHref}}
+<p class="hint">Optional: <a href="{{.}}">add a DNS record</a> so that only home can get certificates for {{$.Install.Watch.Host}}.</p>
+{{- end}}
 {{- else if .Watch.Failed}}
 <div class="note bad wcol" role="alert"><strong>Home hasn’t connected to the edge</strong>
 <span>The edge answers on {{.HTTPSPort}}, but home has no WireGuard handshake with it.</span>

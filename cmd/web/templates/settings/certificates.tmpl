@@ -35,6 +35,15 @@ submit button in step with the form. */}}
 <div class="actions"><button class="btn" type="submit" data-switch>Add to the changes</button><a class="btn2" href="/settings">Cancel</a></div>
 </form>
 </section>
+{{- if .Lock}}
+<section class="card cardp" aria-labelledby="lock-t">
+<h2 id="lock-t" class="h2">Lock certificates to home</h2>
+<p class="ink2">Whoever controls the VPS could get certificates for your hostnames too, because DNS points there. A CAA record that names home’s Let’s Encrypt account prevents it. {{if .LockLater}}It needs the real Let’s Encrypt account, so the record to add shows once your certificates come from there.{{else}}Each hostname’s page shows the record to add and whether DNS has it.{{end}}</p>
+{{- if not .LockLater}}
+<div class="actions"><a class="btn2" href="/hostnames">See which hostnames are locked</a></div>
+{{- end}}
+</section>
+{{- end}}
 {{- else if .File.Err}}
 <section class="card cardp"><p>hearthgate.yml can’t be read as it is. See <a href="/config">hearthgate.yml</a>.</p></section>
 {{- end}}

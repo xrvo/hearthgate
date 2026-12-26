@@ -60,9 +60,10 @@ type caaState struct {
 
 	mu      sync.Mutex
 	hosts   map[string]*caaEntry
-	checked time.Time // certSampled's last check
-	busy    bool      // it runs
-	asked   time.Time // its last kick, written or not
+	seen    map[string]caaSeen // the last answers (caalock.go)
+	checked time.Time          // certSampled's last check
+	busy    bool               // it runs
+	asked   time.Time          // its last kick, written or not
 }
 
 // caaEntry is a lookup: done closes when found and err are set.
@@ -125,7 +126,9 @@ func (s *server) lookupCAA(ctx context.Context, host string, fresh, wait time.Du
 			defer close(e.done)
 			ctx, cancel := context.WithTimeout(s.ctx, caaTimeout)
 			defer cancel()
-			e.found, e.err = caaLookup(ctx, host)
+			if e.found, e.err = caaLookup(ctx, host); e.err == nil {
+				c.saw(host, e.at, e.found)
+			}
 		})
 		if !started {
 			c.mu.Unlock()
@@ -292,8 +295,8 @@ func (s *server) hostnameCAAAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // certSampled is the sampler's word of a new sample once setup is done: it
-// keeps the account's address up to date from Caddy's log, and frees retries
-// stuck at the practice service.
+// keeps the account's address up to date from Caddy's log, frees retries
+// stuck at the practice service, and looks up the records that are due.
 func (s *server) certSampled() {
 	c := s.caa()
 	now := s.now()
@@ -311,7 +314,7 @@ func (s *server) certSampled() {
 		c.busy = false
 		c.mu.Unlock()
 	}
-	if !s.goBG(func() { defer free(); s.checkCertAccount() }) {
+	if !s.goBG(func() { defer free(); s.checkCertAccount(); s.refreshLocks() }) {
 		free()
 	}
 }

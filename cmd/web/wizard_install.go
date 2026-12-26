@@ -252,6 +252,9 @@ type wizWatch struct {
 	// Fresh is whether the samples behind Done were taken after the last
 	// Generate finished, so they show its files at work.
 	Fresh bool
+	// LockHref leads to the record that lets only home get certificates, once
+	// home has one from Let's Encrypt; "" when there is nothing to add.
+	LockHref string
 }
 
 // wizItem is one line of the checklist. State is ok, warn, run, wait or fail.
@@ -871,6 +874,10 @@ func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
 			out.Failed = true
 		}
 		certWarn = certWarn || (it.ID == "cert" && it.State == "warn")
+		if it.ID == "cert" && it.State == "ok" && cfg.TLS.CA == config.CALetsEncrypt &&
+			s.hostLock(in.Host, s.acmeAccount()) != project.CAARight {
+			out.LockHref = s.lockHref(in.Host)
+		}
 	}
 	if out.Failed {
 		out.Hints = project.TunnelHints(cfg)

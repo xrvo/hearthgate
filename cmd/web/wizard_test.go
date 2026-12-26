@@ -419,6 +419,9 @@ func TestWizardDNSDrivesTheCertificateRecommendation(t *testing.T) {
 					t.Errorf("hostname step: no %q", want)
 				}
 			}
+			if !strings.Contains(html, "A DNS record prevents it") {
+				t.Error("nothing about certificates for the VPS")
+			}
 			// Each option says what it needs and its trade-off.
 			if n := strings.Count(html, "Trade-off:"); n != 3 {
 				t.Errorf("%d trade-offs, want 3", n)

@@ -1,6 +1,6 @@
-{{/* The Dashboard. Data: dashData. Four live regions of the "dashboard"
-view: dash-tunnel, dash-status, map and dash-body, rendered from the
-"tunnel-status", "dash-status", "map" and "dash-body" templates below (and the
+{{/* The Dashboard. Data: dashData. Five live regions of the "dashboard"
+view: dash-caa (what CAA records are missing or wrong), dash-tunnel, dash-status, map and dash-body, rendered from the
+"dash-caa", "tunnel-status", "dash-status", "map" and "dash-body" templates below (and the
 partials). The range control is
 plain links, so it works
 without JS and the view's parameters follow it. Charts come from
@@ -11,6 +11,7 @@ every minute. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
 {{template "update-notice" $.Update}}
 {{template "route-notice" $.Route}}
+<div id="dash-caa" class="wresult" data-live>{{template "dash-caa" .Lock}}</div>
 <div id="dash-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>
 <div class="dashhead">
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
@@ -23,6 +24,15 @@ every minute. */}}
 
 <div id="dash-body" class="pagecol" data-live>{{template "dash-body" .Body}}</div>
 </div>{{end}}{{end}}
+
+{{define "dash-caa"}}
+{{- with .Broken}}
+<div class="notice warn" role="status"><div><p><strong>{{if eq (len .) 1}}The CAA record for {{(index . 0).Name}} doesn’t allow home’s account{{else}}The CAA records for {{len .}} hostnames don’t allow home’s account{{end}}</strong>, so the next certificate or renewal will be refused. {{if eq (len .) 1}}<a href="{{(index . 0).Href}}">See what to change</a>{{else}}See what to change for {{range $i, $h := .}}{{if $i}}, {{end}}<a class="mono" href="{{.Href}}">{{.Name}}</a>{{end}}.{{end}}</p></div></div>
+{{- end}}
+{{- if .Open}}
+<div class="notice lockline"><p>{{len .Open}} of {{.Total}} hostname{{if ne .Total 1}}s{{end}} {{if eq (len .Open) 1}}isn’t{{else}}aren’t{{end}} locked to home: whoever controls the VPS could get a certificate too. <a href="{{if eq (len .Open) 1}}{{(index .Open 0).Href}}{{else}}/hostnames{{end}}">Lock {{if eq (len .Open) 1}}it{{else}}them{{end}} with a DNS record</a></p>
+<form method="post" action="/hostnames/lock/dismiss">{{template "csrf" .}}<input type="hidden" name="range" value="{{.Range}}"><button class="btnq" type="submit">Dismiss</button></form></div>
+{{- end}}{{end}}
 
 {{define "dash-icon"}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true">
 {{- if eq . "ok"}}<path d="M3 8.5l3 3 7-7"/>

@@ -500,7 +500,8 @@ func TestWizardWatchesFromTheStore(t *testing.T) {
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now, Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
 		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
 	html = w.page("/install/golive")
-	for _, want := range []string{wizHost + " is live.", "issued by Let’s Encrypt, expires in 80 days", `<a class="btn" href="/" data-go="/">Open the dashboard</a>`, "Visitors reach immich-server:2283 through " + wizAddr} {
+	for _, want := range []string{wizHost + " is live.", "issued by Let’s Encrypt, expires in 80 days", `<a class="btn" href="/" data-go="/">Open the dashboard</a>`, "Visitors reach immich-server:2283 through " + wizAddr,
+		`<a href="/hostname?name=` + wizHost + `#caa-t">add a DNS record</a>`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("done: no %q:\n%s", want, html)
 		}

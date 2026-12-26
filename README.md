@@ -153,7 +153,7 @@ The full model, covering what each container may do, the firewalls, the web UI a
 
 Recommended. A certificate authority gives a certificate to whoever answers at the address in DNS, and that is the VPS. A CAA record that names home's Let's Encrypt account makes authorities refuse everyone else.
 
-Each hostname's page in the UI shows the exact record to add under **Who can get its certificate**, and whether DNS has it, lacks it or names another account:
+Each hostname's page in the UI shows the exact record to add under **Who can get its certificate**, and whether DNS has it, lacks it or names another account. **Hostnames** lists which ones are locked to home, and the Dashboard says when some aren't, or when a record will have home's renewal refused:
 
 ```
 app.example.com.  CAA  0 issue "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/1234567890"

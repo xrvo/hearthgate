@@ -860,3 +860,9 @@ details.more > summary { font-size: 13px; }
   .hostpage .srow form { max-width: 100%; }
   .hostpage .srow .btn2 { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; padding-top: 8px; padding-bottom: 8px; }
 }
+
+/* ---- SE13 ---- */
+/* The Dashboard's line about hostnames that aren't locked to home. */
+.lockline { align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.lockline p { flex: 1 1 320px; min-width: 0; margin: 0; }
+.lockline form { flex: none; }
