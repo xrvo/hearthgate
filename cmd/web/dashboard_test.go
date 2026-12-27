@@ -167,7 +167,7 @@ func TestDashboardScenarios(t *testing.T) {
 					`id="map" data-live`, `id="dash-status"`, `id="dash-body"`, `id="dash-tunnel" class="wresult" data-live`,
 					`data-live-view="dashboard"`, `data-live-query="range=`+rg.Key+`"`,
 					`href="/?range=`+rg.Key+`" aria-current="page"`,
-					"Reachable through the edge · "+rg.Label,
+					"Your sites, reachable · "+rg.Label,
 					`href="/hostname?name=docs.example.com"`, `href="/hostname?name=vault.example.com"`,
 					`data-chart="strip"`, "Published hostnames",
 					"Round trip through the edge",
@@ -283,7 +283,7 @@ func TestDashboardLiveRegions(t *testing.T) {
 	}
 	r, _ := v.Region("dash-body")
 	html, _ := r.Render(context.Background(), d.s, view.Input{Params: map[string]string{"range": "nonsense"}})
-	wantAll(t, "bad live range", string(html), "Reachable through the edge · 24 hours")
+	wantAll(t, "bad live range", string(html), "Your sites, reachable · 24 hours")
 	r, _ = v.Region("map")
 	html, _ = r.Render(context.Background(), d.s, view.Input{})
 	wantAll(t, "live map", string(html), "The tunnel is the first broken hop.")

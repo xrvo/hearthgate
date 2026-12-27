@@ -385,7 +385,7 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings, now t
 	if v, ok := average(avail); ok {
 		d.Avail = percent(v)
 	}
-	d.Strip = strip("Reachable through the edge, last "+rg.Label, rg, avail, chart.Size{Width: 600, Height: 36})
+	d.Strip = strip("This site, reachable, last "+rg.Label, rg, avail, chart.Size{Width: 600, Height: 36})
 
 	rt := hostTile{Label: "Round trip", Value: "–", Sub: "no probes in this range yet"}
 	if vs := values(p50); len(vs) > 0 {

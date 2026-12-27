@@ -42,7 +42,7 @@ func TestHostnamePageScenarios(t *testing.T) {
 					}
 				}
 				wantAll(t, sc.Name, body,
-					"How a visitor reaches it, right now", "Reachable through the edge · "+rg.Label,
+					"How a visitor reaches it, right now", "This site, reachable · "+rg.Label,
 					`data-live-view="hostname"`, `data-live-query="name=`+c.host+`&amp;range=`+rg.Key+`"`,
 					`aria-current="page"`, `<noscript><meta http-equiv="refresh"`,
 					"Round trip through the edge", "Certificate", "How to check it", "Stop publishing it",

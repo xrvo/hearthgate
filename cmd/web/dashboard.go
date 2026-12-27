@@ -280,13 +280,20 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings, now time.Time) das
 	}
 
 	// Availability, the one large figure.
-	d.Hero.Strip = strip("Reachable through the edge, last "+rg.Label, rg, availAll, chart.Size{Width: 600, Height: 36})
+	d.Hero.Strip = strip("Your sites, reachable, last "+rg.Label, rg, availAll, chart.Size{Width: 600, Height: 36})
 	if v, ok := average(availAll); ok {
 		d.Hero.Value = percent(v)
 	} else {
 		d.Hero.Value = "–"
 	}
-	d.Hero.Sub = plural(len(hosts), "hostname") + ", probed from home through the edge"
+	switch len(hosts) {
+	case 0:
+		d.Hero.Sub = "0 hostnames"
+	case 1:
+		d.Hero.Sub = "1 hostname, checked the way a visitor opens it"
+	default:
+		d.Hero.Sub = plural(len(hosts), "hostname") + ", checked the way a visitor opens them"
+	}
 	evs := r.Events(now.Add(-historyWindow), now.Add(time.Minute))
 	if d.Hero.Value != "–" {
 		var outs []outage

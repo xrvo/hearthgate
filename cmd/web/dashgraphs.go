@@ -15,13 +15,16 @@ import (
 // graphSize is about a third of the page wide.
 var graphSize = chart.Size{Width: 360, Height: 150}
 
+// linkLabel names the tunnel's uptime, here and on the Edge page.
+const linkLabel = "Link between home and the VPS"
+
 // tunnelTile is the tunnel's uptime and outages over the range.
 func tunnelTile(w window, r monitor.Reader, now time.Time) dashTile {
 	up := w.pts(monitor.MetricTunnelUp, "")
-	t := dashTile{Label: "The tunnel, connected", Value: "–", Sub: "no checks in this range yet",
-		Spark: stripOf("The tunnel, last "+w.rg.Label, w.rg, up, chart.Size{Width: 360, Height: 30}, "connected")}
+	t := dashTile{Label: linkLabel, Value: "–", Sub: "no checks in this range yet",
+		Spark: stripOf(linkLabel+", last "+w.rg.Label, w.rg, up, chart.Size{Width: 360, Height: 30}, "connected")}
 	if v, ok := average(up); ok {
-		t.Value, t.Sub = percent(v), outageText(clip(tunnelOutages(r, now), w.from, now))
+		t.Value, t.Sub = percent(v), outageText(clip(tunnelOutages(r, now), w.from, now))+" · if the tunnel drops, every site does"
 	}
 	return t
 }

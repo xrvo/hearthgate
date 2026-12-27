@@ -95,7 +95,7 @@ func TestTrafficOnTheDashboard(t *testing.T) {
 
 	e.useHistory(t, 11)
 	wantAll(t, "tile", dash(), "Data through the tunnel", `<span class="tv">1.1 GB</span>`, "1 GB to visitors · 100 MB from them · counted since 1 Mar")
-	wantAll(t, "graphs", dash(), "The tunnel, connected", "Data to visitors", "The VPS’s memory", "60% at most", "The VPS’s disk", "The VPS’s load", "data-keep-scroll")
+	wantAll(t, "graphs", dash(), "Link between home and the VPS", "if the tunnel drops, every site does", "Data to visitors", "The VPS’s memory", "60% at most", "The VPS’s disk", "The VPS’s load", "data-keep-scroll")
 
 	set := e.s.control.Settings()
 	set.TrafficAllowance = 2e9
@@ -115,11 +115,11 @@ func TestTrafficNeedsSSH(t *testing.T) {
 	e.useHistory(t, 5)
 	if body := e.get("/", e.token).Body.String(); strings.Contains(body, "Data through the tunnel") {
 		t.Error("the Dashboard has traffic without SSH")
-	} else if strings.Contains(body, `data-chart="line"`) || !strings.Contains(body, "The tunnel, connected") {
+	} else if strings.Contains(body, `data-chart="line"`) || !strings.Contains(body, "Link between home and the VPS") {
 		t.Error("the Dashboard without SSH or counting: want the tunnel's tile and no graphs")
 	}
 	body := e.page("")
-	wantAll(t, "edge", body, "The tunnel, connected · 24 hours", "With SSH access, this also shows", "no outages")
+	wantAll(t, "edge", body, "Link between home and the VPS · 24 hours", "With SSH access, this also shows", "no outages")
 	if strings.Contains(body, "Data to visitors") {
 		t.Error("the Edge page has traffic without SSH")
 	}
@@ -131,7 +131,7 @@ func TestEdgeHistory(t *testing.T) {
 	e.useHistory(t, 11)
 	for _, rg := range rangeSpecs {
 		body := e.page("?range=" + rg.Key)
-		wantAll(t, rg.Key, body, `href="/edge?range=`+rg.Key+`#history" aria-current="page"`, "The tunnel, connected · "+rg.Label,
+		wantAll(t, rg.Key, body, `href="/edge?range=`+rg.Key+`#history" aria-current="page"`, "Link between home and the VPS · "+rg.Label,
 			"Data to visitors", `<strong class="tv">1 GB</strong>`, "in "+rg.Label+", drawn per "+perStep(rg.Step), "Data from visitors", `<strong class="tv">100 MB</strong>`,
 			`<strong class="tv">60%</strong>`, `<strong class="tv">30%</strong>`, "The VPS as a whole sent 1.1 GB and received 1.1 GB.", `range=`+rg.Key)
 	}

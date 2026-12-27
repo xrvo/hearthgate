@@ -211,7 +211,7 @@ func (s *server) edgeHistoryBody(cfg *config.Settings, rg rangeSpec, now time.Ti
 	if v, ok := average(up); ok {
 		b.Up, b.UpSub = percent(v), outageText(clip(tunnelOutages(s.reader(), now), w.from, now))
 	}
-	b.Strip = stripOf("The tunnel, last "+rg.Label, rg, up, chart.Size{Width: 1000, Height: 28}, "connected")
+	b.Strip = stripOf(linkLabel+", last "+rg.Label, rg, up, chart.Size{Width: 1000, Height: 28}, "connected")
 	if !b.SSH {
 		return b
 	}
