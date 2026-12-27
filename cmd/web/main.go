@@ -6,7 +6,9 @@
 // reads no PUID or PGID. It makes or loads its own
 // certificate, prints the
 // certificate's fingerprint and, while nobody has chosen a password, a
-// single-use setup code, and serves the UI on port 8484.
+// single-use setup code, and serves the UI on port 8484. With
+// HEARTHGATE_HTTP_PORT set it also serves it over plain HTTP on that port, for
+// a reverse proxy on a Docker network of its own (httpport.go).
 //
 // At every start it writes "{}" as Caddy's caddy.json when there is none, so
 // Caddy (which waits on Hearthgate's health) can start; it never rewrites a
@@ -112,6 +114,8 @@ type options struct {
 	vol       project.Volumes
 	out, errw io.Writer
 	newUI     func(Startup) (UI, error)
+	// httpPort is HEARTHGATE_HTTP_PORT as set, "" for no plain HTTP port.
+	httpPort string
 	// ready, when set, is told the address the server listens on.
 	ready func(net.Addr)
 }
@@ -121,7 +125,7 @@ func defaultOptions() options {
 		dir: projectDir, state: stateDir, addr: listenAddr,
 		vol: project.DefaultVolumes,
 		out: os.Stdout, errw: os.Stderr,
-		newUI: newUI,
+		newUI: newUI, httpPort: os.Getenv(httpPortEnv),
 	}
 }
 
@@ -214,6 +218,10 @@ func serve(ctx context.Context, o options) int {
 		fmt.Fprintln(o.errw, "hearthgate:", err)
 		return 1
 	}
+	httpAddr, err := httpListenAddr(o.httpPort, o.addr)
+	if err != nil {
+		return fail(err)
+	}
 	state, err := openState(o)
 	if err != nil {
 		return fail(err)
@@ -262,8 +270,20 @@ func serve(ctx context.Context, o options) int {
 	ln = refuseMgmt(ln)        // peers on mgmt, dmz or link-local are reset before TLS
 	ln = redirectPlainHTTP(ln) // plain HTTP on this port gets a redirect to https://
 	srv := newHTTPServer(ui, cert, o.errw)
+	var plainLn net.Listener
+	if httpAddr != "" {
+		if plainLn, err = net.Listen("tcp", httpAddr); err != nil {
+			ln.Close()
+			ui.Close()
+			return fail(fmt.Errorf("%s: %w", httpPortEnv, err))
+		}
+		plainLn = refuseMgmt(plainLn) // the same peers are reset here
+	}
 
 	fmt.Fprintf(o.out, "Hearthgate web UI %s%s: listening for HTTPS on port %s\n", version, monitor.TimingNote(), portOf(ln.Addr()))
+	if plainLn != nil {
+		fmt.Fprintf(o.out, "Also listening for plain HTTP on port %s, for a reverse proxy that serves the UI over HTTPS (%s). Don't publish this port.\n", portOf(plainLn.Addr()), httpPortEnv)
+	}
 	if made {
 		fmt.Fprintln(o.out, "Made a new self-signed certificate for the web UI.")
 	}
@@ -278,14 +298,26 @@ func serve(ctx context.Context, o options) int {
 		o.ready(ln.Addr())
 	}
 
-	served := make(chan error, 1)
+	servers := []*http.Server{srv}
+	served := make(chan error, 2)
 	go func() { served <- srv.ServeTLS(ln, "", "") }()
+	if plainLn != nil {
+		plain := newPlainServer(ui, o.errw)
+		servers = append(servers, plain)
+		go func() { served <- plain.Serve(plainLn) }()
+	}
 	select {
-	case err = <-served:
+	case err = <-served: // one of them failed: the other stops with it
+		stopUI()
+		for _, s := range servers {
+			s.Close()
+		}
 	case <-ctx.Done():
 		stopUI()
 		shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err = srv.Shutdown(shut)
+		for _, s := range servers {
+			err = errors.Join(err, s.Shutdown(shut))
+		}
 		cancel()
 	}
 	if cerr := ui.Close(); cerr != nil {

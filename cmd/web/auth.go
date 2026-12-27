@@ -237,9 +237,9 @@ type limiter struct {
 }
 
 // clientKey names the client of r by the connection's remote address, never
-// by a header: nothing sits in front of the UI (compose publishes its port
-// directly) and X-Forwarded-For would be the attacker's to choose. IPv6
-// addresses count by their /64, which one subscriber controls whole.
+// by a header: compose publishes the UI's port directly, so X-Forwarded-For
+// would be the attacker's to choose. Behind a reverse proxy (httpport.go)
+// everyone who comes through it is therefore one client. IPv6 addresses count by their /64, which one subscriber controls whole.
 func clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

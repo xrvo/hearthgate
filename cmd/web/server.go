@@ -536,8 +536,11 @@ func (s *server) needSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) forbidden(w http.ResponseWriter, r *http.Request) {
-	s.message(w, r, http.StatusForbidden, "That form didn't come from this page",
-		"It may have expired, or another site sent it. Go back, reload the page and try again.")
+	text := "It may have expired, or another site sent it. Go back, reload the page and try again."
+	if hint := proxyHint(r); hint != "" {
+		text += " " + hint
+	}
+	s.message(w, r, http.StatusForbidden, "That form didn't come from this page", text)
 }
 
 // readEdgeSSH reports whether hearthgate.yml sets edge.ssh. It opens the

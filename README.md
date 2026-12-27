@@ -106,6 +106,69 @@ Apps on `hearthgate-dmz` can reach each other directly. Keep an app you don't tr
 
 Monitoring hubs at home, such as [Beszel](https://beszel.dev), can reach agents on the VPS through the tunnel: home pulls, and the VPS never pushes. Run the agent on the VPS on the `hearthgate-edge` network, add it on the **Agents** page with a port for hubs between 45800 and 45898, and point the hub, on `hearthgate-mgmt`, at `gateway:<port>`. Every container on `hearthgate-mgmt` can reach every agent, so join only hubs to it. Agents that dial their hub (Beszel's `HUB_URL`) won't work: that's the direction Hearthgate blocks. See [Monitor the edge](https://hearthgate.io/docs/guides/monitor-the-edge/) for a full example.
 
+## Opening the UI through your reverse proxy
+
+Optional. If you already run Traefik, Caddy or nginx at home, it can serve the UI under a name and certificate of its own, such as `https://hearthgate.home.example`. This is for the UI only; the apps you publish still go through Hearthgate's own Caddy.
+
+`HEARTHGATE_HTTP_PORT` makes the UI answer over plain HTTP too, for the proxy. Give Hearthgate a network it shares with the proxy, in a `docker-compose.override.yml` next to `docker-compose.yml`, so upgrades leave it alone. Here that network is called `proxy` and already exists:
+
+```yaml
+services:
+  hearthgate:
+    environment:
+      HEARTHGATE_HTTP_PORT: 8485
+    networks:
+      proxy: {}
+
+networks:
+  proxy:
+    external: true
+```
+
+Then run `docker compose up -d` and set up the proxy.
+
+**Traefik.** Add labels under `hearthgate:` in the same file, with your own hostname, entry point and, if you use one, `tls.certresolver`:
+
+```yaml
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.hearthgate.rule=Host(`hearthgate.home.example`)
+      - traefik.http.routers.hearthgate.entrypoints=websecure
+      - traefik.http.routers.hearthgate.tls=true
+      - traefik.http.services.hearthgate.loadbalancer.server.port=8485
+```
+
+**Caddy** (your own, not Hearthgate's):
+
+```
+hearthgate.home.example {
+	reverse_proxy hearthgate:8485
+}
+```
+
+**nginx.** In the `server` block that has your certificate:
+
+```nginx
+location / {
+    proxy_pass http://hearthgate:8485;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+}
+```
+
+nginx looks `hearthgate` up when it starts: reload it after Hearthgate is upgraded or recreated.
+
+Any other proxy works if it serves the UI over HTTPS and passes on the `Host` header the browser sent.
+
+**Know what you accept:**
+
+- **Never make this name reachable from the internet,** and don't add `8485` to `ports:`. Whoever signs in controls your tunnel.
+- **Everyone who comes through the proxy counts as one client,** because Hearthgate doesn't trust the address a proxy reports. Wrong passwords by one person can keep a new browser waiting; one that has signed in before isn't affected. A session works for anyone who has its cookie and comes through the proxy.
+- **Containers on the shared network can open the sign-in page,** and between the proxy and Hearthgate the traffic, your password included, isn't encrypted. Keep apps you don't trust off that network.
+
+`https://<home server>:8484` keeps working beside it, so you can still get in when the proxy is down.
+
 ## Status and troubleshooting
 
 The **Dashboard** shows, measured from home, whether a visitor can reach each hostname and, if not, which hop is broken: the tunnel, the edge's files, each agent, or the hostname itself. When something fails it says what to do. See [Troubleshooting](https://hearthgate.io/docs/guides/troubleshooting/) for each message.
@@ -204,7 +267,7 @@ iptables -t mangle -I PREROUTING ! -i eth0 -p tcp --dport 8484 -m addrtype --dst
 ip6tables -t mangle -I PREROUTING ! -i eth0 -p tcp --dport 8484 -m addrtype --dst-type LOCAL ! --src-type LOCAL -m comment --comment hearthgate-ui -j DROP
 ```
 
-Both cover IPv4 and IPv6, either of Docker's firewall backends, and Docker before 28. Your own containers that open the UI, such as a reverse proxy, are kept out too.
+Both cover IPv4 and IPv6, either of Docker's firewall backends, and Docker before 28. Your own containers that open the UI's published port are kept out too; a [reverse proxy on a shared network](#opening-the-ui-through-your-reverse-proxy) isn't affected.
 
 **To remove them,** run `nft delete table inet hearthgate`, or the two `iptables` commands with `-D` in place of `-I`. Running the commands twice adds a second copy, which does no harm; with `iptables`, remove it as many times as you added it.
 
@@ -269,7 +332,7 @@ Yes. Home initiates the tunnel, so its address doesn't matter. If you restrict `
 That needs the Docker socket, which would let whoever controls Hearthgate start any container as root. Hostnames are added in the UI instead.
 
 **Can I use my existing reverse proxy?**
-Not in Caddy's place. You can put it behind Caddy as a published target.
+For the UI, yes: see [Opening the UI through your reverse proxy](#opening-the-ui-through-your-reverse-proxy). For the apps you publish, not in Caddy's place, but you can put it behind Caddy as a published target.
 
 **Can I add login or SSO in front of an app?**
 Run your auth proxy at home on `hearthgate-dmz` and publish that instead of the app.
