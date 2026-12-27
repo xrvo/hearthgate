@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xrvo/hearthgate/cmd/web/view"
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
 	"github.com/xrvo/hearthgate/internal/project"
@@ -114,6 +115,9 @@ type edgeState struct {
 	sentAt  time.Time
 	other   string
 	otherAt time.Time
+	// changedAt is when an operation last changed what the edge runs, and
+	// settledAt when the edge has had time to follow (edge_owner.go).
+	changedAt, settledAt time.Time
 }
 
 // edgeStatus is the edge's last answer to "Ask the edge" or the checks.
@@ -273,6 +277,7 @@ func (s *server) composeSpec(action string) opSpec {
 			if err := s.edge().steps.compose(ctx, c, cfg, p, action); err != nil {
 				return opResult{Link: "/edge"}, err
 			}
+			s.edge().changed(s.now(), tunnelSettle)
 			if action == "down" {
 				return opResult{Text: "Every published hostname is offline until you start the edge again. Nothing was deleted."}, nil
 			}
@@ -323,12 +328,25 @@ func (s *server) installSpec(update bool, answer project.EdgeOwner, from string)
 	}
 	return s.sshSpec(opSpec{Kind: kind, Title: title, Done: done,
 		Steps: []opStep{{Key: stepPush, Title: "Update the edge"}, {Key: stepWaitTunnel, Title: "Wait for home to connect"}}},
-		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (opResult, error) {
+		func(ctx context.Context, cfg *config.Settings, c *remote.Client, p project.Progress) (res opResult, err error) {
 			bundle, err := s.readEdgeFiles()
 			if err != nil {
 				return opResult{}, err
 			}
-			return s.installEdge(ctx, cfg, c, bundle, answer, from, p)
+			// As with an Apply: until a probe has seen the new files, the pages
+			// don't offer this update again.
+			s.ops.beginEdgeUpdate()
+			s.ops.notify(view.TopicProgress)
+			ok := false
+			defer func() {
+				s.ops.endEdgeUpdate(ok)
+				if ok && s.control != nil {
+					s.control.Kick(monitor.SourceGateway)
+				}
+			}()
+			res, err = s.installEdge(ctx, cfg, c, bundle, answer, from, p)
+			ok = err == nil
+			return res, err
 		})
 }
 

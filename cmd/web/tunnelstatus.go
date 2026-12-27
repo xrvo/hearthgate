@@ -53,13 +53,13 @@ type tunnelView struct {
 // tunnelInput is what the messages are read from.
 type tunnelInput struct {
 	Gateway  monitor.GatewaySample
-	Have     bool // a probe round exists and is fresh
+	Have     bool // a probe round exists, is fresh and is about the edge as it is now
 	SSH      bool
-	Edge     *monitor.EdgeSample // the latest edge poll when SSH is on and it is fresh, else nil
+	Edge     *monitor.EdgeSample // the latest edge poll when SSH is on, it is fresh and no operation came after it, else nil
 	WGPort   int
 	Change   *monitor.AddressChange
 	Other    string // the other Hearthgate that has the edge, or ""
-	Updating bool   // an SSH Apply is updating the edge; suppress TunnelOldFiles warning
+	Updating bool   // an operation is updating the edge; suppress TunnelOldFiles warning
 }
 
 // tunnelMessages is the step 4 table, row by row, plus the changed address.
@@ -197,10 +197,10 @@ func (s *server) tunnelView(csrf string) *tunnelView {
 		in.WGPort = cfg.Edge.WireGuardPort
 	}
 	now := s.now()
-	if g, ok := rd.LatestGateway(); ok && !monitor.Stale(g.At, now, monitor.GatewayStatusInterval) {
+	if g, ok := rd.LatestGateway(); ok && !monitor.Stale(g.At, now, monitor.GatewayStatusInterval) && s.gatewayCurrent(g) {
 		in.Gateway, in.Have = g, true
 	}
-	if e, ok := rd.LatestEdge(); in.SSH && ok && now.Sub(e.At) <= tunnelEdgeFresh {
+	if e, ok := rd.LatestEdge(); in.SSH && ok && now.Sub(e.At) <= tunnelEdgeFresh && !s.edge().changedSince(e.At) {
 		in.Edge = &e
 	}
 	in.Other = s.otherHasEdge()

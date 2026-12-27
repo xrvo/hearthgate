@@ -80,6 +80,19 @@ else
 		sleep 2
 	done
 	if [ "$gone" = 1 ]; then pass "the drift notice is gone"; else fail "the drift notice is gone"; fi
+
+	# The edge answers with an older hash. After the update the page doesn't
+	# offer it again while the last probe is still from before.
+	vps_sh 'cd hearthgate && sed "s/files=sha256:[0-9a-f]\{64\}/files=sha256:0000/" nginx/nginx.conf >nginx/.edit && cat nginx/.edit >nginx/nginx.conf && rm nginx/.edit && docker compose exec -T nginx nginx -s reload' >/dev/null 2>&1 || true
+	if ui_wait 60 /edge 'The edge runs older files'; then pass "an older answer from the edge offers the update"; else fail "an older answer from the edge offers the update"; fi
+	rc=$(op_post /edge /edge/push --data-urlencode update=1)
+	again=0
+	for _ in $(seq 1 30); do
+		if grep -q 'edge runs older files' <<<"$(ui_text /edge)"; then again=1; break; fi
+		sleep 0.5
+	done
+	if [ "$rc" = 303 ] && [ "$again" = 0 ] && [ "$(sha256 <"$EDGE_DIR/nginx/nginx.conf")" = "$conf_sum" ]; then pass "once updated, it isn't offered again"; else fail "once updated, it isn't offered again ($rc, again=$again)"; fi
+	if ui_wait 30 /edge 'the edge runs the files Hearthgate generated'; then pass "and a new probe confirms the files"; else fail "and a new probe confirms the files"; fi
 	# shellcheck disable=SC2086
 	if [ "$wg_before" = "$(started $wg_ids)" ]; then pass "still no WireGuard restart"; else fail "still no WireGuard restart"; fi
 fi

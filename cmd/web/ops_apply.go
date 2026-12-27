@@ -260,15 +260,16 @@ func (o *opsState) lookupUncached(ctx context.Context, name string) ([]string, e
 // ---------------------------------------------------------------------------
 // Edge updating window
 
-// edgeUpdateWindow caps how long after an SSH Apply ends the UI treats
+// edgeUpdateWindow caps how long after an SSH Apply, or the Edge page's
+// "Update the edge", ends the UI treats
 // TunnelOldFiles / AgentNotOnEdge as "updating" before a fresh gateway probe
 // lands.
 const edgeUpdateWindow = 60 * time.Second
 
 type edgeUpdateState struct {
 	mu      sync.Mutex
-	running bool      // an Apply sending edge files over SSH is running
-	ended   time.Time // when the last successful SSH-sending Apply ended
+	running bool      // an operation sending edge files over SSH is running
+	ended   time.Time // when the last one that succeeded ended
 }
 
 // edgeUpdate returns o's edge update state, made on first use.
@@ -306,14 +307,16 @@ func (o *opsState) endEdgeUpdate(sent bool) {
 	st.running = false
 	if sent {
 		st.ended = o.now()
+		o.s.edge().changed(st.ended, edgeSettle)
 	} else {
 		st.ended = time.Time{}
 	}
 	st.mu.Unlock()
 }
 
-// edgeUpdating reports whether an Apply that sends edge files over SSH is
-// running, or succeeded recently and no gateway sample has been taken since.
+// edgeUpdating reports whether an operation that sends edge files over SSH is
+// running, or succeeded recently and no gateway sample has seen the edge
+// since (gatewayCurrent).
 func (o *opsState) edgeUpdating() bool {
 	st := o.edgeUpdateIfAny()
 	if st == nil {
@@ -332,7 +335,7 @@ func (o *opsState) edgeUpdating() bool {
 	if now.Before(ended) || !now.Before(ended.Add(edgeUpdateWindow)) {
 		return false
 	}
-	if g, ok := o.s.reader().LatestGateway(); ok && g.At.After(ended) {
+	if g, ok := o.s.reader().LatestGateway(); ok && o.s.gatewayCurrent(g) {
 		return false
 	}
 	return true

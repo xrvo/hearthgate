@@ -31,6 +31,43 @@ func (es *edgeState) foundOther(id string, at time.Time) {
 	es.mu.Unlock()
 }
 
+// How long the edge takes to follow an operation that changed it: nginx's old
+// workers may still answer after a reload, and home's WireGuard tries again
+// every few seconds when the edge starts.
+const (
+	edgeSettle   = 3 * time.Second
+	tunnelSettle = 15 * time.Second
+)
+
+// changed records that an operation changed what the edge runs.
+func (es *edgeState) changed(at time.Time, settle time.Duration) {
+	es.mu.Lock()
+	es.changedAt, es.settledAt = at, at.Add(settle)
+	es.mu.Unlock()
+}
+
+// changedSince reports whether an operation changed what the edge runs after
+// at.
+func (es *edgeState) changedSince(at time.Time) bool {
+	es.mu.Lock()
+	defer es.mu.Unlock()
+	return at.Before(es.changedAt)
+}
+
+// gatewayCurrent reports whether the tunnel's probe g is about the edge as it
+// is now. One from before the last operation isn't; until the edge has had
+// time to follow, only a good answer is.
+func (s *server) gatewayCurrent(g monitor.GatewaySample) bool {
+	es := s.edge()
+	es.mu.Lock()
+	changed, settled := es.changedAt, es.settledAt
+	es.mu.Unlock()
+	if changed.IsZero() || s.now().Before(changed) { // the clock was set back
+		return true
+	}
+	return g.At.After(changed) && (g.Status == monitor.TunnelUp || !g.At.Before(settled))
+}
+
 // latestEdge is the latest edge poll, and whether it came after the last
 // time Hearthgate sent the edge its files.
 func (s *server) latestEdge() (e monitor.EdgeSample, current, ok bool) {
