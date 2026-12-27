@@ -307,7 +307,14 @@ func hopRows(cfg *config.Settings, p monitor.ProbeSample, have, stale, handshake
 	rows[2].Sub = "home answers"
 	rows[3].Sub = "answers"
 	if !p.CertExpiry.IsZero() {
-		rows[3].Sub = "trusted certificate, " + daysLeft(certDays(p.CertExpiry, p.At))
+		left, _ := certLeft(p, p.At)
+		kind := "trusted"
+		if cfg != nil && cfg.TLS.CA == config.CAInternal {
+			kind = "self-signed"
+		} else if cfg != nil && cfg.TLS.CA == config.CALetsEncryptStaging {
+			kind = "practice"
+		}
+		rows[3].Sub = kind + " certificate, " + left
 	}
 	switch {
 	case handshake:
@@ -389,11 +396,11 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings, now t
 	}
 	cert := hostTile{Label: "Certificate", Value: "–", Sub: "not seen yet"}
 	if p, ok := r.LatestProbe(name); ok && !p.CertExpiry.IsZero() {
-		days := certDays(p.CertExpiry, now)
-		cert.Value, cert.Warn = plural(days, "day"), project.CertificateLate(p.CertIssued, p.CertExpiry, now)
+		left := p.CertExpiry.Sub(now)
+		cert.Value, cert.Warn = project.CertificateLeft(left), project.CertificateLate(p.CertIssued, p.CertExpiry, now)
 		cert.Sub = caLabel(cfg.TLS.CA) + " · Caddy renews it with a third of its lifetime left"
 		switch {
-		case days < 0:
+		case left <= 0:
 			cert.Value, cert.Sub = "expired", "and not renewed: `docker compose logs caddy`"
 		case cert.Warn:
 			cert.Sub = "left, and not renewed: `docker compose logs caddy`"

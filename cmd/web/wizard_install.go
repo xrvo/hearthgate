@@ -827,21 +827,14 @@ func askingText(ca, host string) string {
 }
 
 func certText(ca string, expiry, now time.Time) string {
-	days := int(expiry.Sub(now).Hours() / 24)
+	left := project.CertificateLeft(expiry.Sub(now))
 	switch ca {
 	case config.CAInternal:
-		return "self-signed by Caddy’s own certificate authority, expires in " + days2(days)
+		return "self-signed by Caddy’s own certificate authority, expires in " + left
 	case config.CALetsEncryptStaging:
-		return "issued by Let’s Encrypt (practice), expires in " + days2(days)
+		return "issued by Let’s Encrypt (practice), expires in " + left
 	}
-	return "issued by Let’s Encrypt, expires in " + days2(days)
-}
-
-func days2(n int) string {
-	if n == 1 {
-		return "1 day"
-	}
-	return strconv.Itoa(max(0, n)) + " days"
+	return "issued by Let’s Encrypt, expires in " + left
 }
 
 // watch reads the store and works out the checklist for cfg. ssh says

@@ -322,18 +322,7 @@ func TestRoundTripNinetyFivePercentIsTheWorstStepP95(t *testing.T) {
 	wantAll(t, "hostname", d.page("/hostname?name=docs.example.com"), want)
 }
 
-func TestCertificateDaysRoundDownAndExpiredShows(t *testing.T) {
-	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	for expiry, want := range map[time.Time]int{
-		now.Add(-time.Hour):          -1,
-		now.Add(-3 * 24 * time.Hour): -3,
-		now.Add(5 * time.Hour):       0,
-		now.Add(40 * 24 * time.Hour): 40,
-	} {
-		if got := certDays(expiry, now); got != want {
-			t.Errorf("certDays(%v) = %d, want %d", expiry.Sub(now), got, want)
-		}
-	}
+func TestExpiredCertificateShows(t *testing.T) {
 	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	d.store.AddProbe(monitor.ProbeSample{Hostname: "docs.example.com", At: d.now, Up: true, CertExpiry: d.now.Add(-time.Hour)})
 	body := d.page("/hostname?name=docs.example.com")
@@ -352,9 +341,10 @@ func TestCertificateWarnFollowsLifetime(t *testing.T) {
 		name         string
 		issued, left time.Duration
 		warn         bool
+		says         map[string]string
 	}{
-		{"12 hours, 6 left", -6 * time.Hour, 6 * time.Hour, false},
-		{"12 hours, 1 left", -11 * time.Hour, time.Hour, true},
+		{"12 hours, 6 left", -6 * time.Hour, 6 * time.Hour, false, map[string]string{"hostname": "6 hours", "dashboard": "renews by itself"}},
+		{"12 hours, 1 left", -11 * time.Hour, time.Hour, true, map[string]string{"hostname": "1 hour", "dashboard": "1 hour left"}},
 	} {
 		d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 		d.store.AddProbe(monitor.ProbeSample{Hostname: "docs.example.com", At: d.now, Up: true,
@@ -362,6 +352,9 @@ func TestCertificateWarnFollowsLifetime(t *testing.T) {
 		for page, body := range map[string]string{"hostname": d.page("/hostname?name=docs.example.com"), "dashboard": d.page("/")} {
 			if got := strings.Contains(body, "t-warn"); got != c.warn {
 				t.Errorf("%s: %s page warns = %v, want %v", c.name, page, got, c.warn)
+			}
+			if want := c.says[page]; !strings.Contains(body, want) {
+				t.Errorf("%s: no %q on the %s page", c.name, want, page)
 			}
 		}
 	}

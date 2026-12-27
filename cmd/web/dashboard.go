@@ -11,7 +11,6 @@ package main
 import (
 	"context"
 	"html/template"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -362,8 +361,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings, now time.Time) das
 			}
 		}
 		if p, ok := r.LatestProbe(h); ok && !p.CertExpiry.IsZero() {
-			days := certDays(p.CertExpiry, now)
-			row.CertTxt, row.CertWarn = daysLeft(days), project.CertificateLate(p.CertIssued, p.CertExpiry, now)
+			row.CertTxt, row.CertWarn = certLeft(p, now)
 		}
 		if d.Counted {
 			row.Requests = counts[i]
@@ -378,12 +376,6 @@ func capital(s string) string {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-// certDays is the whole days until expiry, rounded down, so a certificate
-// that expired an hour ago is -1, not 0.
-func certDays(expiry, now time.Time) int {
-	return int(math.Floor(expiry.Sub(now).Hours() / 24))
 }
 
 // maxCombine combines several hostnames' series step by step by their
@@ -402,9 +394,17 @@ func maxOf(vs []float64) float64 {
 	return m
 }
 
-func daysLeft(days int) string {
-	if days < 0 {
-		return "expired"
+// certLeft is what is left of the certificate a probe saw. One that lasts less
+// than two days, as Caddy's own do, is always about to expire: until its
+// renewal is late, only that it renews is worth saying.
+func certLeft(p monitor.ProbeSample, now time.Time) (text string, late bool) {
+	left := p.CertExpiry.Sub(now)
+	late = project.CertificateLate(p.CertIssued, p.CertExpiry, now)
+	switch {
+	case left < 0:
+		return "expired", late
+	case !late && !p.CertIssued.IsZero() && p.CertExpiry.Sub(p.CertIssued) < 48*time.Hour:
+		return "renews by itself", late
 	}
-	return plural(days, "day") + " left"
+	return project.CertificateLeft(left) + " left", late
 }

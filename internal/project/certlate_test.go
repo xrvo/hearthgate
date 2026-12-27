@@ -48,3 +48,19 @@ func TestCertificateLate(t *testing.T) {
 		}
 	}
 }
+
+func TestCertificateLeft(t *testing.T) {
+	for left, want := range map[time.Duration]string{
+		-time.Hour:          "no time",
+		59 * time.Minute:    "less than an hour",
+		time.Hour:           "1 hour",
+		11*time.Hour + 1:    "11 hours",
+		48*time.Hour - 1:    "47 hours",
+		48 * time.Hour:      "2 days",
+		90*24*time.Hour - 1: "89 days",
+	} {
+		if got := CertificateLeft(left); got != want {
+			t.Errorf("CertificateLeft(%v) = %q, want %q", left, got, want)
+		}
+	}
+}

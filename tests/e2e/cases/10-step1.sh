@@ -106,6 +106,9 @@ rc=closed
 if [[ "$rc" =~ ^(303|closed)$ ]] && [ "$(ui_code /)" = 200 ]; then pass "the wizard closes onto the dashboard ($rc)"; else fail "the wizard closes onto the dashboard ($rc)"; fi
 host_page=$(ui_text "/hostname?name=app.e2e.test")
 if grep -q "app.e2e.test" <<<"$host_page" && ! grep -qE "Try again now|refusing new tries|couldn&#39;t reach|couldn't reach" <<<"$host_page"; then pass "with the certificate obtained, the hostname page names no certificate problem"; else fail "with the certificate obtained, the hostname page names no certificate problem"; grep -oE ".{0,80}(Try again now|refusing|reach).{0,120}" <<<"$host_page" | head -3 || true; fi
+if ui_wait 60 / 'renews by itself'; then pass "the Dashboard says that the self-signed certificate renews by itself"; else fail "the Dashboard says that the self-signed certificate renews by itself"; fi
+dash=$(ui_text /)
+if grep -q "No outages" <<<"$dash" && ! grep -qE "[0-9]+ outages?" <<<"$dash"; then pass "setting up counts as no outage"; else fail "setting up counts as no outage"; grep -oE ".{0,60}outage.{0,40}" <<<"$dash" | head -3 || true; fi
 edge_hash=$(ui_field /edge hash)
 rc=$(ui_post /edge /edge/copied --data-urlencode "hash=$edge_hash")
 if [ -n "$edge_hash" ] && [ "$rc" = 303 ]; then pass "the Edge page marks the hand-copied files done"; else fail "the Edge page marks the hand-copied files done ($rc, hash '$edge_hash')"; fi

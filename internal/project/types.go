@@ -6,7 +6,10 @@
 // them.
 package project
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Hop is a link on the path from a visitor to a home app. The dashboard's map
 // draws one node per hop, and a failing check names the hop it failed at, so
@@ -150,4 +153,22 @@ func CertificateLate(notBefore, notAfter, now time.Time) bool {
 		return left < CertificateRenewalWarning
 	}
 	return left < life/6
+}
+
+// CertificateLeft is a certificate's remaining time in words, rounded down:
+// days, or hours under two days (Caddy's own certificates last 12 hours).
+func CertificateLeft(left time.Duration) string {
+	n, unit := int(left.Hours()/24), "day"
+	if left < 48*time.Hour {
+		n, unit = int(left.Hours()), "hour"
+	}
+	switch {
+	case left <= 0:
+		return "no time"
+	case n == 0:
+		return "less than an hour"
+	case n == 1:
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
 }

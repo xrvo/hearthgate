@@ -224,7 +224,6 @@ func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x5
 	}
 	verify := cfg.TLS.CA == config.CALetsEncrypt
 	left := leaf.NotAfter.Sub(now)
-	days := int(left.Hours() / 24)
 	notRenewing := []string{"the gateway renews certificates on its own, so something is stopping it", caddyLogs}
 	switch {
 	case left <= 0:
@@ -235,13 +234,13 @@ func CertificateFinding(cfg *config.Settings, hostname, addr string, certs []*x5
 		f.Hints = []string{"the home machine's clock, or this one's, may be wrong", caddyLogs}
 	case !verify:
 		f.Status = StatusOK
-		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %d days", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLS.CA, days)
+		f.Message = fmt.Sprintf("%s: certificate from %q (%s CA, chain not verified), expires in %s", hostname, cleanTLSText(leaf.Issuer.CommonName, maxIssuerCNRunes), cfg.TLS.CA, CertificateLeft(left))
 	case CertificateLate(leaf.NotBefore, leaf.NotAfter, now):
-		f.Message = fmt.Sprintf("%s: certificate expires in %d days and has not been renewed", hostname, days)
+		f.Message = fmt.Sprintf("%s: certificate expires in %s and has not been renewed", hostname, CertificateLeft(left))
 		f.Hints = notRenewing
 	default:
 		f.Status = StatusOK
-		f.Message = fmt.Sprintf("%s: trusted certificate, expires in %d days", hostname, days)
+		f.Message = fmt.Sprintf("%s: trusted certificate, expires in %s", hostname, CertificateLeft(left))
 	}
 	return f
 }
