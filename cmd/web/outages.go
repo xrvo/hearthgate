@@ -44,29 +44,42 @@ func pairOutages(evs []monitor.Event, down, up monitor.EventKind, host string, f
 	return out
 }
 
+// tunnelOutages are the tunnel's.
 func tunnelOutages(r monitor.Reader, now time.Time) []outage {
 	from := now.Add(-historyWindow)
-	return pairOutages(r.Events(from, now.Add(time.Minute)), monitor.EventTunnelDown, monitor.EventTunnelUp, "", from, now)
+	evs := r.Events(from, now.Add(time.Minute))
+	out, _ := sinceGood(r, evs, monitor.MetricTunnelUp, monitor.EventTunnelDown, monitor.EventTunnelUp, "", from, now)
+	return out
 }
 
-// hostOutages are host's. evs are all stored events. Like the availability,
-// they start with the hostname's first good check, so setting it up is no
-// outage.
-func hostOutages(r monitor.Reader, evs []monitor.Event, host string, now time.Time) []outage {
-	from := now.Add(-historyWindow)
-	out := pairOutages(evs, monitor.EventHostnameDown, monitor.EventHostnameUp, host, from, now)
+// sinceGood are the outages of host, or of the tunnel as "", and the hours of
+// its checks. Like the store's count of those checks, the outages start with
+// the first good one, so setting it up is no outage, whether or not the
+// history says when that began.
+func sinceGood(r monitor.Reader, evs []monitor.Event, m monitor.Metric, down, up monitor.EventKind, host string, from, now time.Time) ([]outage, []monitor.Point) {
+	out := pairOutages(evs, down, up, host, from, now)
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	start := from.UTC().Truncate(time.Hour)
-	hours := r.Range(monitor.Series{Metric: monitor.MetricAvailability, Hostname: host}, start, now.Add(time.Hour), time.Hour)
-	first := slices.IndexFunc(hours, func(p monitor.Point) bool { return p.N > 0 })
-	switch {
-	case first < 0: // never reachable
-		return nil
-	case out[0].From.After(from) && out[0].From.Before(hours[first].T.Add(time.Hour)) && !hadEarlier(evs, host, out[0].From):
+	hours := r.Range(monitor.Series{Metric: m, Hostname: host}, from.UTC().Truncate(time.Hour), now.Add(time.Hour), time.Hour)
+	i := slices.IndexFunc(hours, func(p monitor.Point) bool { return p.N > 0 })
+	if i < 0 { // never up
+		return nil, nil
+	}
+	first := hours[i].T
+	switch o := &out[0]; {
+	case o.From.Equal(from) && o.To.Before(first.Add(time.Hour)), // up for the first time
+		o.From.After(from) && o.From.Before(first.Add(time.Hour)) && !hadEarlier(evs, down, up, host, o.From):
 		out = out[1:]
+	case o.From.Equal(from) && first.After(from): // down since before the events kept
+		o.From = first
 	}
+	return out, hours
+}
+
+// hostOutages are host's. evs are all stored events.
+func hostOutages(r monitor.Reader, evs []monitor.Event, host string, now time.Time) []outage {
+	out, hours := sinceGood(r, evs, monitor.MetricAvailability, monitor.EventHostnameDown, monitor.EventHostnameUp, host, now.Add(-historyWindow), now)
 	// Unpublished while it was down and published again later: no event ended
 	// that outage, but the checks since did.
 	if n := len(out); n > 0 && out[n-1].Open {
@@ -84,10 +97,10 @@ func hostOutages(r monitor.Reader, evs []monitor.Event, host string, now time.Ti
 	return out
 }
 
-// hadEarlier reports whether host has an event before at.
-func hadEarlier(evs []monitor.Event, host string, at time.Time) bool {
+// hadEarlier reports whether host has a down or an up before at.
+func hadEarlier(evs []monitor.Event, down, up monitor.EventKind, host string, at time.Time) bool {
 	return slices.ContainsFunc(evs, func(e monitor.Event) bool {
-		return e.Hostname == host && e.At.Before(at) && (e.Kind == monitor.EventHostnameDown || e.Kind == monitor.EventHostnameUp)
+		return e.Hostname == host && e.At.Before(at) && (e.Kind == down || e.Kind == up)
 	})
 }
 

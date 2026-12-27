@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -100,11 +101,16 @@ func (s *server) startWatching() {
 // quietStore is the sampler's store: samples go in as they come, but the
 // events the detector finds are dropped until setup is done (the tunnel and
 // the hostname are down while the wizard builds them; that is no incident).
+// Coming up after such a dropped down is no news either, even once setup is
+// done: "reachable again" with no outage before it would count as one that
+// began before the history does.
 type quietStore struct {
 	*monitor.HistoryStore
 	done func() bool
-	// on, when set, sees each event kept (the tunnel back up kicks
-	// Caddy's certificates). It must not block.
+	// dropped notes the downs dropped; nil keeps every up.
+	dropped *droppedDowns
+	// on, when set, sees each event found once setup is done, kept or not
+	// (the tunnel back up kicks Caddy's certificates). It must not block.
 	on func(monitor.Event)
 	// sampled, when set, is told of each probe or gateway sample before
 	// setup is done (the wizard's certificate hold ends once the path
@@ -117,12 +123,45 @@ type quietStore struct {
 }
 
 func (q quietStore) AddEvent(e monitor.Event) {
-	if q.done() {
-		q.HistoryStore.AddEvent(e)
+	done := q.done()
+	if first := q.dropped.see(e, done); done {
+		if !first {
+			q.HistoryStore.AddEvent(e)
+		}
 		if q.on != nil {
 			q.on(e)
 		}
 	}
+}
+
+// droppedDowns are the hostnames, and the tunnel as "", whose down was
+// dropped and that haven't come up since. A restart forgets them, and with
+// them the detector's states: it then starts from what it finds.
+type droppedDowns struct {
+	mu   sync.Mutex
+	down map[string]bool
+}
+
+// see notes e, kept or not, and reports whether it is the up after a dropped
+// down.
+func (d *droppedDowns) see(e monitor.Event, kept bool) bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch e.Kind {
+	case monitor.EventHostnameDown, monitor.EventTunnelDown:
+		if d.down == nil {
+			d.down = map[string]bool{}
+		}
+		d.down[e.Hostname] = !kept
+	case monitor.EventHostnameUp, monitor.EventTunnelUp:
+		was := d.down[e.Hostname]
+		delete(d.down, e.Hostname)
+		return was
+	}
+	return false
 }
 
 func (q quietStore) AddProbe(p monitor.ProbeSample) {

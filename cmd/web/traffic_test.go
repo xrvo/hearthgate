@@ -191,6 +191,41 @@ func TestOutages(t *testing.T) {
 		t.Errorf("republished = %+v", got)
 	}
 
+	// First reachable just after the setup, whose failed checks made no event:
+	// "reachable again" ends no outage. After good checks it does.
+	const c, d = "c.example.net", "d.example.net"
+	probe(c, 2*time.Hour+time.Minute, false)
+	probe(c, 2*time.Hour, true)
+	ev(up, c, 2*time.Hour)
+	if got := all(c); got != "no outages" {
+		t.Errorf("first reachable = %q", got)
+	}
+	probe(d, 40*time.Hour, true)
+	probe(d, 30*time.Hour, false)
+	ev(up, d, 2*time.Hour)
+	if got := hostOutages(st, st.Events(ago(historyWindow), now), d, now); len(got) != 1 || !got[0].To.Equal(ago(2*time.Hour)) || got[0].From.Before(ago(41*time.Hour)) {
+		t.Errorf("start no longer in the history = %+v", got)
+	}
+	// The tunnel's too: first up two hours ago, then down for half an hour.
+	gate := func(d time.Duration, up bool) {
+		g := monitor.GatewaySample{At: ago(d)}
+		if up {
+			g.Status = monitor.TunnelUp
+		}
+		st.AddGateway(g)
+	}
+	gate(3*time.Hour, false)
+	gate(2*time.Hour, true)
+	ev(monitor.EventTunnelUp, "", 2*time.Hour)
+	if got := tunnelOutages(st, now); len(got) != 0 {
+		t.Errorf("the tunnel's setup = %+v", got)
+	}
+	ev(monitor.EventTunnelDown, "", time.Hour)
+	ev(monitor.EventTunnelUp, "", 30*time.Minute)
+	if got := outageText(tunnelOutages(st, now)); got != "1 outage of 30 minutes" {
+		t.Errorf("tunnel = %q", got)
+	}
+
 	// Hostnames down together are one outage.
 	m := merge([]outage{{From: ago(5 * time.Hour), To: ago(4 * time.Hour)}, {From: ago(5*time.Hour - time.Minute), To: ago(3 * time.Hour)}, {From: ago(time.Hour), To: now, Open: true}})
 	if len(m) != 2 || !m[0].To.Equal(ago(3*time.Hour)) || !m[1].Open {

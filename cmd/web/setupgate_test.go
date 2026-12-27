@@ -138,3 +138,46 @@ func TestNoMonitoringWhileGenerateIsOwed(t *testing.T) {
 		t.Errorf("generate owed: %v", err)
 	}
 }
+
+// What was down while the wizard set it up comes up after the wizard closed:
+// that is not kept as "reachable again", but still told to on. The outages
+// after it are.
+func TestUpAfterSetupIsNoEvent(t *testing.T) {
+	st := monitor.NewHistoryStore(monitor.StoreOptions{Logf: t.Logf})
+	done, seen := false, 0
+	q := quietStore{HistoryStore: st, done: func() bool { return done }, dropped: &droppedDowns{}, on: func(monitor.Event) { seen++ }}
+	d := monitor.NewEventDetector(q)
+	at := time.Now().Add(-time.Hour)
+	feed := func(up bool, host string) {
+		for range monitor.DebounceSamples {
+			at = at.Add(time.Second)
+			d.Probe(nil, monitor.ProbeSample{Hostname: host, At: at, Up: up})
+		}
+	}
+	const a, b = "photos.example.net", "b.example.net"
+	kept := func() (out []string) {
+		for _, e := range st.Events(at.Add(-2*time.Hour), at.Add(time.Hour)) {
+			out = append(out, string(e.Kind)+" "+e.Hostname)
+		}
+		return out
+	}
+	feed(false, a)
+	done = true
+	feed(true, a)
+	if got := kept(); len(got) != 0 || seen != 1 {
+		t.Errorf("the first up: kept %v, on called %d times", got, seen)
+	}
+	feed(false, a)
+	feed(true, a)
+	feed(false, b) // published after the setup, not reachable yet
+	feed(true, b)
+	if got, want := kept(), []string{"hostname.down " + a, "hostname.up " + a, "hostname.down " + b, "hostname.up " + b}; !slices.Equal(got, want) {
+		t.Errorf("after the setup: %v, want %v", got, want)
+	}
+	// The tunnel's own, coming and going within the setup, leaves nothing behind.
+	tun := &droppedDowns{}
+	tun.see(monitor.Event{Kind: monitor.EventTunnelDown}, false)
+	if !tun.see(monitor.Event{Kind: monitor.EventTunnelUp}, false) || tun.see(monitor.Event{Kind: monitor.EventTunnelUp}, true) {
+		t.Error("the tunnel's dropped down outlives its up")
+	}
+}
