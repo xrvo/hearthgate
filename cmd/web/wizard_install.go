@@ -1,11 +1,12 @@
-// The wizard's last step, Install the edge, in three sub-steps with a page
-// each (/setup/install/<sub>).
+// The wizard's install step, in sub-steps with a page each
+// (/setup/install/<sub>); the user sees them as steps of the one list.
 //
 // Over SSH ("recommended"): Connect (the user names the SSH user, authorises
 // Hearthgate's own deploy key and verifies SSH, which pins the host key on
 // first contact, edge_ssh.go), Install ("Install the edge" turns edge.ssh on
 // and pushes the files as an operation, its output shown as it comes), Go
-// live. By hand: Download, Run on the VPS, Go live. There is no "I've
+// live. Connect and Install go on by themselves when the test or the install
+// they started succeeds (GoOn). By hand: Copy the files, Go live. There is no "I've
 // installed it" button on either path: Go live watches from home, through
 // the sampler, for the edge answering on 443, then the tunnel answering from
 // home, then the hostname's certificate, and the wizard closes by itself.
@@ -20,7 +21,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"io/fs"
 	"net"
@@ -65,17 +65,14 @@ type wizInstall struct {
 	// Sub is the sub-step shown (subConnect, ...); "" on Generate's status
 	// page, which the install step shows until Generate is done.
 	Sub string
-	// Rail is the path's sub-steps, Sub current; RailAria and Of name its
-	// place ("part 2 of 3", "2 of 3 · Install"); Back is the sub-step
-	// before it, "" for the first.
-	Rail         []wizStepView
-	RailAria, Of string
-	Back         string
+	// Back is the page before Sub's.
+	Back string
 	// Gen is where Generate stands: "running", "failed" or "done". GenText
-	// says why it failed; GenFresh is set when the page was opened while it
-	// ran, so that "done" can offer to continue.
+	// says why it failed.
 	Gen, GenText string
-	GenFresh     bool
+	// GoOn: what Sub waited for succeeded and its next page hasn't been shown
+	// yet, so the browser goes there by itself.
+	GoOn bool
 
 	HTTPSPort int
 	WG        int // the tunnel's UDP port on the VPS
@@ -93,7 +90,11 @@ type wizInstall struct {
 	VPS    string // the host SSH reaches, for the Install sentence
 	// SSHReady: SSH access is on, or a passed test lets deploy turn it on:
 	// the Install sub-step is open.
-	SSHReady  bool
+	SSHReady bool
+	// SignedIn and HostFPs are what the Install sub-step says about the VPS:
+	// user@host, and the host keys pinned for it.
+	SignedIn  string
+	HostFPs   []string
 	Installed wizInstallState // the edge install, as last seen
 	Out       wizOutput
 
@@ -103,7 +104,8 @@ type wizInstall struct {
 	Watch wizWatch
 }
 
-// The install step's sub-steps, each a page at /setup/install/<sub>.
+// The install step's sub-steps, each a page at /setup/install/<sub>. subRun is
+// an old page, now part of subDownload's, which it redirects to.
 const (
 	subConnect  = "connect"
 	subInstall  = "install"
@@ -115,7 +117,7 @@ const (
 // wizSubs are the sub-steps of each path, in order.
 var wizSubs = map[string][]wizStepKey{
 	"ssh":    {{subConnect, "Connect"}, {subInstall, "Install"}, {subGoLive, "Go live"}},
-	"manual": {{subDownload, "Download"}, {subRun, "Run on the VPS"}, {subGoLive, "Go live"}},
+	"manual": {{subDownload, "Copy the files"}, {subGoLive, "Go live"}},
 }
 
 var wizSubKeys = []string{subConnect, subInstall, subGoLive, subDownload, subRun}
@@ -166,6 +168,33 @@ func (in *wizInstall) current() string {
 	return subConnect
 }
 
+// goOn reports whether what Sub waited for succeeded and wz hasn't shown the
+// page after it yet. t is the last SSH test.
+func (in *wizInstall) goOn(wz *wizard, t *sshTest) bool {
+	wz.mu.Lock()
+	defer wz.mu.Unlock()
+	switch in.Sub {
+	case subConnect:
+		return !in.SSHOn && in.SSHReady && t != nil && t.ID != wz.leftTest
+	case subInstall:
+		return in.installDone() && in.Installed.ID != wz.leftInstall
+	}
+	return false
+}
+
+// shown notes that sub's page was shown, so the page before it doesn't go on
+// to it by itself again.
+func (wz *wizard) shown(sub string, t *sshTest) {
+	wz.mu.Lock()
+	defer wz.mu.Unlock()
+	switch {
+	case sub == subInstall && t != nil:
+		wz.leftTest = t.ID
+	case sub == subGoLive:
+		wz.leftInstall = wz.install.ID
+	}
+}
+
 // allowed reports whether sub may be shown now: Install needs a passed test
 // or SSH access, Go live over SSH a finished install.
 func (in *wizInstall) allowed(sub string) bool {
@@ -178,31 +207,28 @@ func (in *wizInstall) allowed(sub string) bool {
 	return true
 }
 
-// rail fills Rail, RailAria, Of and Back for Sub.
-func (in *wizInstall) rail() {
+// place is Sub's place in its path, 0 for Generate's status page; it fills in
+// Back, the page before Sub's.
+func (in *wizInstall) place() int {
 	subs := wizSubs[in.How]
 	cur := slices.IndexFunc(subs, func(k wizStepKey) bool { return k.Key == in.Sub })
-	if cur < 0 {
-		return
-	}
-	for i, st := range subs {
-		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur || (st.Key == subGoLive && in.Watch.Done && in.Watch.Fresh)}
-		switch {
-		case i < cur:
-			v.Class, v.State = "done", "done"
-		case i == cur && v.Done:
-			v.Class, v.State = "cur", "current, done"
-		case i == cur:
-			v.Class, v.State = "cur", "current"
-		}
-		in.Rail = append(in.Rail, v)
-	}
-	in.RailAria = fmt.Sprintf("Install the edge, part %d of %d", cur+1, len(subs))
-	in.Of = fmt.Sprintf("%d of %d · %s", cur+1, len(subs), subs[cur].Label)
+	in.Back = stepPath(stepCertificates)
 	if cur > 0 {
 		in.Back = subPath(subs[cur-1].Key)
-	} else {
-		in.Back = stepPath(stepCertificates)
+	}
+	return max(cur, 0)
+}
+
+// signedIn fills in SignedIn and HostFPs: the target SSH access is on for, or
+// else the one the test passed with.
+func (in *wizInstall) signedIn(s *server, cfg *config.Settings, t *sshTest) {
+	host, port := cfg.SSHHost(), cfg.SSHPort()
+	in.SignedIn = in.Target
+	if !in.SSHOn {
+		in.SignedIn, host, port = t.Target, hostOf(t.Target), t.Port
+	}
+	if data, err := s.readKnownHosts(); err == nil {
+		in.HostFPs = pinnedFPs(data, host, port)
 	}
 }
 
@@ -264,7 +290,7 @@ type wizItem struct{ ID, Label, Sub, State, More string } // More: the authority
 // regions: sub-step sub, or Generate's status page with "". how is the path
 // asked for when sub doesn't say. It returns an error when there is nothing
 // to install: the wizard is closed, or still at the draft.
-func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool, zone *time.Location) (*wizPage, error) {
+func (s *server) wizardInstallPage(csrf, sub, how, user string, zone *time.Location) (*wizPage, error) {
 	ph, err := s.wizardPhase()
 	if err != nil {
 		return nil, err
@@ -285,11 +311,15 @@ func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool, zone *
 	how = howOf(sub, sshOn, how)
 	dir, sshPort := s.wizard().installOptions(cfg)
 	in := &wizInstall{
-		How: how, Sub: sub, GenFresh: gen, HTTPSPort: config.PublicHTTPSPort, WG: cfg.Edge.WireGuardPort,
+		How: how, Sub: sub, HTTPSPort: config.PublicHTTPSPort, WG: cfg.Edge.WireGuardPort,
 		Dir: dir, DirShown: edgeDirShown(dir), SSHPort: sshPort, Busy: s.ops.running(),
 		SSHOn: sshOn, Target: cfg.SSHTarget(), Cmds: manualCommands(dir, nil), Files: edgeFiles, // an install needs only up -d
 	}
-	pg := &wizPage{CSRF: csrf, Step: "install", Steps: wizStepViews(stepInstall, ph != phaseNone), File: f, Install: in}
+	cur := in.place()
+	pg := &wizPage{CSRF: csrf, Step: "install", Steps: wizStepViews(how, stepInstall+cur, ph != phaseNone), File: f, Install: in}
+	if len(cfg.Publish) > 0 {
+		pg.Host = cfg.Publish[0].Hostname
+	}
 	genOp := s.ops.lastGenerate()
 	genDone := (ph == phaseInstall || (ph == phaseNone && completed)) && !genOp.Running && !genOp.Failed
 	switch {
@@ -322,14 +352,21 @@ func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool, zone *
 		if in.User == "" {
 			in.User = "ubuntu"
 		}
-		in.SSHReady = sshOn || s.edge().getTest().ready(s.now())
+		test := s.edge().getTest()
+		in.SSHReady = sshOn || test.ready(s.now())
 		in.Installed = s.wizard().lastInstall()
 		in.Out = s.ops.output(installKind, wizOutLines)
 		in.VPS = in.SSH.THost
 		if sshOn {
 			in.VPS = cfg.SSHHost()
 		}
-		in.rail()
+		if sub == subInstall && in.SSHReady {
+			in.signedIn(s, cfg, test)
+		}
+		in.GoOn = in.goOn(s.wizard(), test)
+		if last := &pg.Steps[len(pg.Steps)-1]; sub == subGoLive && in.Watch.Done && in.Watch.Fresh {
+			last.Done, last.State = true, "current, done"
+		}
 	}
 	return pg, nil
 }
@@ -353,7 +390,7 @@ func errText(err error) string {
 // the path).
 func (s *server) setupInstall(w http.ResponseWriter, r *http.Request, ph wizPhase, sub string) {
 	q := r.URL.Query()
-	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, q.Get("how"), q.Get("user"), ph == phaseGenerate, zoneOf(r))
+	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, q.Get("how"), q.Get("user"), zoneOf(r))
 	if err != nil {
 		s.log.Printf("setup: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "The setup can't show this step", sentence(err.Error()))
@@ -363,6 +400,9 @@ func (s *server) setupInstall(w http.ResponseWriter, r *http.Request, ph wizPhas
 	switch {
 	case in.Gen != "done" && sub != "":
 		http.Redirect(w, r, stepPath(stepInstall), http.StatusSeeOther)
+		return
+	case sub == subRun:
+		http.Redirect(w, r, withQuery(subPath(subDownload), q), http.StatusSeeOther)
 		return
 	case in.Gen == "done" && (sub == "" || !in.allowed(sub)):
 		q.Del("how")
@@ -388,7 +428,7 @@ func (s *server) setupInstallSub(w http.ResponseWriter, r *http.Request) {
 // renderWizardInstall writes sub-step sub again with errs (a refused save
 // of its Advanced fields).
 func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, status int, sub, user string, errs fieldErrors) {
-	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, "", user, false, zoneOf(r))
+	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, "", user, zoneOf(r))
 	if err != nil {
 		s.log.Printf("setup: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "The setup can't show this step", sentence(err.Error()))
@@ -401,6 +441,7 @@ func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, sta
 func (s *server) showWizardInstall(w http.ResponseWriter, r *http.Request, status int, pg *wizPage, note *wizNote, errs fieldErrors) {
 	pg.Note, pg.Errs = note, errs
 	if pg.Install.Gen == "done" {
+		s.wizard().shown(pg.Install.Sub, s.edge().getTest())
 		if pg.Install.Watch.Done && pg.Install.Watch.Fresh {
 			s.wizard().complete()
 		} else {
@@ -410,14 +451,7 @@ func (s *server) showWizardInstall(w http.ResponseWriter, r *http.Request, statu
 	pg.Install.DirErrs = errs.For("edge.ssh.dir")
 	pg.Install.PortErrs = errs.For("edge.ssh.port")
 	pg.Top = errs.Except("edge.ssh.dir", "edge.ssh.port")
-	s.renderWizard(w, r, status, pg, s.liveOn("setup", map[string]string{"sub": pg.Install.Sub, "gen": genParam(pg.Install.GenFresh)}))
-}
-
-func genParam(gen bool) string {
-	if gen {
-		return "1"
-	}
-	return ""
+	s.renderWizard(w, r, status, pg, s.liveOn("setup", map[string]string{"sub": pg.Install.Sub}))
 }
 
 // wizardPartial renders one of the page's named templates to HTML.
@@ -445,7 +479,7 @@ func wizardLiveView() view.View[*server] {
 				if in.Params["sub"] != sub {
 					return "", nil // not on this page
 				}
-				pg, err := s.wizardInstallPage(in.CSRF, sub, "", "", in.Params["gen"] == "1", in.Zone)
+				pg, err := s.wizardInstallPage(in.CSRF, sub, "", "", in.Zone)
 				if err != nil {
 					return "", nil // closed: nothing to show
 				}
@@ -456,7 +490,7 @@ func wizardLiveView() view.View[*server] {
 			}}
 	}
 	ops := view.TopicProgress | view.TopicPending
-	return view.View[*server]{Name: "setup", Params: []string{"sub", "gen"}, Regions: []view.Region[*server]{
+	return view.View[*server]{Name: "setup", Params: []string{"sub"}, Regions: []view.Region[*server]{
 		region("setup-status", "wizard-status", "", ops),
 		region("setup-ssh", "wizard-ssh", subConnect, ops),
 		region("setup-verify", "wizard-verify", subConnect, ops),
@@ -624,6 +658,7 @@ func (s *server) setupWatch(w http.ResponseWriter, r *http.Request) {
 
 // wizInstallState is the install operation as the checklist last saw it.
 type wizInstallState struct {
+	ID                string // the operation's
 	Seen, Running, OK bool
 	Text              string
 	More              string // the detail behind Text
@@ -639,7 +674,7 @@ func (wz *wizard) installState(o *opsState) wizInstallState {
 	cur := o.cur
 	var st wizInstallState
 	if cur != nil && cur.Kind == installKind {
-		st = wizInstallState{Seen: true, Running: cur.Ended.IsZero(), OK: cur.OK, Text: cur.Result.Text, More: cur.Result.More, Replace: cur.Result.Replace, TakeOver: cur.Result.TakeOver}
+		st = wizInstallState{ID: cur.ID, Seen: true, Running: cur.Ended.IsZero(), OK: cur.OK, Text: cur.Result.Text, More: cur.Result.More, Replace: cur.Result.Replace, TakeOver: cur.Result.TakeOver}
 	}
 	o.mu.Unlock()
 	if st.Seen {

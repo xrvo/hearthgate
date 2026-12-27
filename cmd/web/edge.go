@@ -94,7 +94,7 @@ type edgeAppliedRecord struct {
 var errNoEdgeFiles = errors.New("the edge files haven't been generated yet")
 
 // errEdgeAppliedDamaged: edge-applied.json can't be read back.
-var errEdgeAppliedDamaged = errors.New("the kept edge files (edge-applied.json) are damaged: apply again, or generate again from the setup")
+var errEdgeAppliedDamaged = errors.New("the kept edge files (edge-applied.json) are damaged: apply again, or, during the setup, press Continue on its Certificates step")
 
 // loadEdgeApplied reads edge-applied.json: the four edge files, keyed by path
 // in the edge directory at render.EdgeFileMode, and their edge hash.

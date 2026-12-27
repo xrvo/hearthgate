@@ -34,7 +34,8 @@ if [ "$rc1 $rc2 $rc3" = "303 303 303" ]; then pass "the wizard takes the VPS, ho
 if ui_wait 60 "/setup/install/download" 'href="/edge/bundle"'; then pass "Generate finishes and the install step offers the edge download"; else fail "Generate finishes and the install step offers the edge download"; ui_text "/setup/install/download" | cut -c1-400; fi
 loc=$(_uc -o /dev/null -w '%{http_code} %header{location}' "$UI/setup/install?how=manual" || true)
 if [ "$loc" = "303 /setup/install/download" ]; then pass "an old /setup/install?how=manual link goes to the Download sub-step"; else fail "an old /setup/install?how=manual link goes to the Download sub-step ($loc)"; fi
-refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text /setup/install/download)$(ui_text /setup/install/run)"
+refuse "the UI asks for no restart of home's WireGuard" grep -qF "restart wireguard" <<<"$(ui_text /ops)$(ui_text /setup/install/download)"
+says "the same page has the commands to run on the VPS" "docker compose up -d --remove-orphans" "$(ui_get /setup/install/download)"
 if [ -n "$(vol_cat "$HOME_VOL_WG" wg0.conf 2>/dev/null)" ] && vol_cat "$HOME_VOL_CADDY" caddy.json 2>/dev/null | grep -q app.e2e.test; then
 	pass "home's wg0.conf and caddy.json are in their volumes"
 else

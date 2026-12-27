@@ -1,9 +1,10 @@
-// The setup wizard: four steps (Your VPS, First hostname, Certificates,
-// Install the edge), each a page of its own at /setup/<step>; /setup sends
-// the browser to the step to go on with.
+// The setup wizard: three steps that ask (Your VPS, Hostname, Certificates),
+// each a page of its own at /setup/<step>, then the install step's parts at
+// /setup/install/<sub> (wizard_install.go), shown as steps of the same list;
+// /setup sends the browser to the step to go on with.
 //
 // The first three steps fill in a draft held in memory: nothing is written
-// until Generate on the Certificates step, which saves hearthgate.yml through
+// until the Certificates step's Continue ("Generate" in this code), which saves hearthgate.yml through
 // configedit_store.go (the one save allowed to start from no file), then runs
 // project.Setup as an operation: both key pairs, the VPS address resolved into
 // home's Endpoint, home's files written into the volumes and the edge files
@@ -18,8 +19,7 @@
 // (keeping existing keys) as well as finishing the install step, until Go live
 // passes or "Skip for now" removes it. The install step watches for the edge
 // by itself: it reads the store's latest probe and gateway samples and kicks
-// the sampler while it waits (wizard_install.go). The install step is three
-// sub-steps, each a page of its own.
+// the sampler while it waits (wizard_install.go).
 package main
 
 import (
@@ -81,7 +81,7 @@ type wizStepKey struct{ Key, Label string }
 
 var wizSteps = []wizStepKey{
 	{"vps", "Your VPS"},
-	{"hostname", "First hostname"},
+	{"hostname", "Hostname"},
 	{"certificates", "Certificates"},
 	{"install", "Install the edge"},
 }
@@ -320,6 +320,11 @@ type wizard struct {
 	install                wizInstallState // the edge install operation, as last seen
 	installDir             string          // chosen edge directory before SSH is enabled (or on manual path)
 	installPort            int             // chosen SSH port before SSH is enabled
+	// leftTest and leftInstall are the passed SSH test and the finished
+	// install whose next page was shown: Connect and Install don't go on by
+	// themselves again when the user comes back to them.
+	leftTest    uint64
+	leftInstall string
 }
 
 func (wz *wizard) installOptions(cfg *config.Settings) (dir string, port int) {
@@ -451,28 +456,36 @@ type wizPage struct {
 	CAs          []wizCAView
 	Email        string
 	YAML         string
-	Rerun        bool // already generated: Certificates says "Generate again"
+	Rerun        bool // already generated: Certificates writes the files again
 
 	File    *configFile // the form hash, for saves over an existing hearthgate.yml
 	Install *wizInstall
 }
 
-// wizStepViews lists the steps with cur current: those before it are done,
-// and links back while the draft is still open.
-func wizStepViews(cur int, links bool) []wizStepView {
-	out := make([]wizStepView, len(wizSteps))
-	for i, st := range wizSteps {
-		v := wizStepView{Label: st.Label, Num: i + 1, Done: i < cur}
+// wizStepViews lists the steps with cur current: the three that ask, then the
+// install path's (how: "ssh" or "manual"). Those before cur are done, and link
+// back while the wizard is open.
+func wizStepViews(how string, cur int, links bool) []wizStepView {
+	var out []wizStepView
+	add := func(label, href string) {
+		i := len(out)
+		v := wizStepView{Label: label, Num: i + 1, Done: i < cur}
 		switch {
 		case i < cur:
 			v.Class, v.State = "done", "done"
 			if links {
-				v.Href = stepPath(i)
+				v.Href = href
 			}
 		case i == cur:
 			v.Class, v.State = "cur", "current"
 		}
-		out[i] = v
+		out = append(out, v)
+	}
+	for i, st := range wizSteps[:stepInstall] {
+		add(st.Label, stepPath(i))
+	}
+	for _, st := range wizSubs[how] {
+		add(st.Label, subPath(st.Key))
 	}
 	return out
 }
@@ -595,7 +608,7 @@ func (s *server) renderWizard(w http.ResponseWriter, r *http.Request, status int
 func (wz *wizard) draftPage(csrf string, n int, errs fieldErrors, rerun bool, file *configFile) *wizPage {
 	d := &wz.d
 	pg := &wizPage{
-		CSRF: csrf, Step: wizSteps[n].Key, Steps: wizStepViews(n, true),
+		CSRF: csrf, Step: wizSteps[n].Key, Steps: wizStepViews("ssh", n, true),
 		Addr: d.Addr, WG: d.WG, Host: d.Host, Target: d.Target,
 		Email: d.Email, Errs: errs, Rerun: rerun, File: file,
 	}
@@ -750,7 +763,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 			cur, err = s.configEdit().load()
 			if err != nil {
 				s.log.Printf("setup: %v", err)
-				s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("hearthgate.yml can't be read: "+err.Error()))
+				s.message(w, r, http.StatusInternalServerError, "Nothing was saved", sentence("hearthgate.yml can't be read: "+err.Error()))
 				return
 			}
 		}
@@ -788,7 +801,7 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 		if ph == phaseDraft {
 			if err := writeFileAtomic(s.state, fileWizardRun, []byte("1\n"), 0o600); err != nil {
 				s.log.Printf("setup: %v", err)
-				s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("Hearthgate couldn't write to Hearthgate's data volume: "+err.Error()))
+				s.message(w, r, http.StatusInternalServerError, "Nothing was saved", sentence("Hearthgate couldn't write to Hearthgate's data volume: "+err.Error()))
 				return
 			}
 		}
@@ -830,18 +843,18 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, "/setup", http.StatusSeeOther)
 				return
 			}
-			s.message(w, r, http.StatusConflict, "Nothing was generated", configRefusal(err))
+			s.message(w, r, http.StatusConflict, "Nothing was saved", configRefusal(err))
 			return
 		default:
 			if ph == phaseDraft {
 				s.state.Remove(fileWizardRun)
 			}
 			if text := configRefusal(err); text != "" {
-				s.message(w, r, http.StatusConflict, "Nothing was generated", text)
+				s.message(w, r, http.StatusConflict, "Nothing was saved", text)
 				return
 			}
 			s.log.Printf("setup: saving hearthgate.yml: %v", err)
-			s.message(w, r, http.StatusInternalServerError, "Nothing was generated", sentence("hearthgate.yml couldn't be written: "+err.Error()))
+			s.message(w, r, http.StatusInternalServerError, "Nothing was saved", sentence("hearthgate.yml couldn't be written: "+err.Error()))
 			return
 		}
 		if cur != nil && cur.Cfg != nil && cur.Cfg.Edge.Address != doc.EdgeAddress {
@@ -859,10 +872,32 @@ func (s *server) setupGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.ops.start(s.generateSpec()); err != nil {
 		s.message(w, r, http.StatusConflict, "Another operation is running",
-			"hearthgate.yml is saved. Only one operation runs at a time: wait for the one at the top of the page to finish, then generate again from the setup page.")
+			"hearthgate.yml is saved. Only one operation runs at a time: wait for the one at the top of the page to finish, then try again from the setup page.")
 		return
 	}
+	// It usually takes less than a second: wait for it, so that the browser
+	// lands on the next step instead of on a page that says to wait.
+	s.waitGenerate(r.Context())
 	http.Redirect(w, r, stepPath(stepInstall), http.StatusSeeOther)
+}
+
+// generateWait bounds waitGenerate: after it the install step's page shows how
+// Generate stands, and goes on by itself.
+const generateWait = 3 * time.Second
+
+// waitGenerate waits for a running Generate to end, for at most generateWait.
+func (s *server) waitGenerate(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, generateWait)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for s.ops.lastGenerate().Running {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // dropEdits forgets the saved edits: the wizard's own save isn't a change
@@ -942,7 +977,7 @@ func (s *server) generateProject(ctx context.Context, cfg *config.Settings, prog
 		return err
 	}
 	if err := s.saveEdgeApplied(plan.Files); err != nil {
-		return fmt.Errorf("home's files are written, but the edge files couldn't be kept (%v): generate again", err)
+		return fmt.Errorf("home's files are written, but the edge files couldn't be kept (%v): try again", err)
 	}
 	return nil
 }

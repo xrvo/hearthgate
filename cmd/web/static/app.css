@@ -702,19 +702,7 @@ details.more > summary { font-size: 13px; }
    cursor says it can't be pressed (not a faded accent that reads as active). */
 .btn:disabled, .btn2:disabled, .btnd:disabled, .btnq:disabled { opacity: 1; background: var(--sunk); border-color: var(--line2); color: var(--muted); cursor: not-allowed; filter: none; }
 .seg button:disabled { color: var(--muted); cursor: not-allowed; }
-/* The install step's sub-steps: a rail on its own row under the stepper. */
-.subrail { display: flex; flex-wrap: wrap; align-items: center; list-style: none; margin: -6px 0 0; padding: 0; gap: 6px 0; }
-.subrail li { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
-.subrail li + li::before { content: ""; width: 26px; height: 2px; margin: 0 8px; background: var(--line2); border-radius: 2px; }
-.subrail .sn { width: 22px; height: 22px; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; line-height: 1; border: 1px solid var(--line2); background: var(--raised); color: var(--muted); flex: none; }
-.subrail .sn .si { width: 12px; height: 12px; }
-.subrail li.done { color: var(--ink2); }
-.subrail li.done .sn { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.subrail li.done + li::before { background: var(--accent); }
-.subrail li.cur { color: var(--ink); font-weight: 650; }
-.subrail li.cur .sn { background: var(--accent-wash); border: 2px solid var(--accent); color: var(--accent-ink); }
 .wsubhead { display: flex; flex-direction: column; gap: 4px; }
-.wsubhead .eyebrow { margin-bottom: 0; }
 .wresult { display: flex; flex-direction: column; gap: 8px; }
 .wresult:empty { display: none; }
 .wresult > .actions, .wresult > form { margin: 0; }

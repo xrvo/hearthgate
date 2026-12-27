@@ -201,7 +201,7 @@ document.addEventListener("pointerout", (e) => {
 
 // ---- Fields followed as typed ------------------------------------------
 function followed(el, raw) {
-  const v = raw.trim(), empty = el.getAttribute("data-empty") || "", format = el.getAttribute("data-port");
+  const v = raw.split(el.getAttribute("data-cut") || "\n")[0].trim(), empty = el.getAttribute("data-empty") || "", format = el.getAttribute("data-port");
   if (format === null) return v || empty;
   const n = /^[0-9]{1,5}$/.test(v) ? parseInt(v, 10) : 0;
   if (n < 1 || n > 65535) return empty;

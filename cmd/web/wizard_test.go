@@ -419,6 +419,10 @@ func TestWizardDNSDrivesTheCertificateRecommendation(t *testing.T) {
 					t.Errorf("hostname step: no %q", want)
 				}
 			}
+			// Asking again is offered only while DNS isn't right.
+			if got := strings.Contains(hostPage, `value="check">Check again</button>`); got != (c.kind != dnsOK) {
+				t.Errorf("hostname step offers to check again: %v", got)
+			}
 			if !strings.Contains(html, "A DNS record prevents it") {
 				t.Error("nothing about certificates for the VPS")
 			}
@@ -464,7 +468,7 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 	certs := w.page("/certificates")
 	for _, want := range []string{
 		`action="/setup/generate"`,
-		`>Generate</button>`,
+		`<button class="btn" type="submit">Continue</button>`, "makes the tunnel’s keys",
 		`<details class="more"><summary>See hearthgate.yml</summary>`,
 		"address: " + wizAddr,
 		wizHost + ": immich-server:2283",
@@ -474,9 +478,9 @@ func TestWizardCertificatesAndGenerate(t *testing.T) {
 			t.Errorf("certificates: no %q\n%s", want, certs)
 		}
 	}
-	// 4-step stepper, no Review step.
-	if n := strings.Count(certs, `<span class="sr">Step `); n != 4 {
-		t.Errorf("stepper has %d steps, want 4", n)
+	// One list of steps, the SSH path's until another is chosen; no Review step.
+	if n := strings.Count(certs, `<span class="sr">Step `); n != 6 {
+		t.Errorf("stepper has %d steps, want 6", n)
 	}
 	if strings.Contains(certs, ">Review<") {
 		t.Errorf("stepper still mentions Review:\n%s", certs)
@@ -574,9 +578,9 @@ func TestWizardBackAfterGenerateKeepsKeys(t *testing.T) {
 	w.s.wizard().mu.Unlock()
 
 	// Opening Certificates directly (as Back from Connect/Download does) seeds
-	// from hearthgate.yml and offers "Generate again".
+	// from hearthgate.yml and says what Continue does.
 	certs := w.page("/certificates")
-	for _, want := range []string{`>Generate again</button>`, `name="config-hash"`, "address: " + wizAddr, wizHost + ": immich-server:2283"} {
+	for _, want := range []string{"writes home’s files again with these answers and keeps the tunnel’s keys", `name="config-hash"`, "address: " + wizAddr, wizHost + ": immich-server:2283"} {
 		if !strings.Contains(certs, want) {
 			t.Errorf("certificates after Generate lacks %q:\n%s", want, certs)
 		}
@@ -650,7 +654,7 @@ func TestWizardGenerateAgainAfterAFailure(t *testing.T) {
 		t.Errorf("state.json after a failure: %v", err)
 	}
 	p := w.page("")
-	if !strings.Contains(p, "Generating didn’t finish.") || !strings.Contains(p, "Generate again") {
+	if !strings.Contains(p, "Setting up home didn’t finish.") || !strings.Contains(p, "Try again</button>") || !strings.Contains(p, `href="/setup/vps">Change your answers</a>`) {
 		t.Errorf("no retry:\n%s", p)
 	}
 	// POST /setup/finish is refused while Generate hasn't produced keys/files
@@ -681,7 +685,7 @@ func TestWizardGenerateKeepsExistingKeys(t *testing.T) {
 	if err := w.s.state.Remove(fileEdgeApplied); err != nil {
 		t.Fatal(err)
 	}
-	if p := w.page(""); !strings.Contains(p, "Generating didn’t finish.") {
+	if p := w.page(""); !strings.Contains(p, "Setting up home didn’t finish.") {
 		t.Fatalf("a missing edge file isn't noticed:\n%s", p)
 	}
 	wantRedirect(t, w.post("/setup/generate", nil), "/setup/install")
@@ -834,6 +838,11 @@ func TestWizardStepPages(t *testing.T) {
 		if !strings.Contains(host, want) {
 			t.Errorf("/setup/hostname lacks %s", want)
 		}
+	}
+	// The compose example follows the container as it is typed, and nothing
+	// speaks of DNS before there is a hostname to look up.
+	if !strings.Contains(host, `  <span data-follow="target" data-cut=":" data-empty="your-app">your-app</span>:`) || strings.Contains(host, `value="check"`) {
+		t.Errorf("the hostname step before any answer:\n%s", host)
 	}
 	// A step with an error shows it on the same step.
 	r := w.save("hostname", url.Values{"host": {""}, "target": {""}})

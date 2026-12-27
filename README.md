@@ -58,7 +58,7 @@ docker compose logs hearthgate       # the certificate fingerprint and a one-tim
 
 1. Open `https://<your home server>:8484`. The browser warns once about the UI's self-signed certificate: check that the fingerprint it shows matches the log, then continue. Keep this port on your home network and don't forward it.
 2. Enter the setup code and choose a password.
-3. Run the setup wizard. It asks for the VPS's address, the first hostname and the container it reaches, and the certificate authority, then **Generate** makes the WireGuard keys and writes home's files. Its first step can restore a backup instead. Home's WireGuard picks up its new `wg0.conf` by itself within a few seconds.
+3. Run the setup wizard. It asks for the VPS's address, the first hostname and the container it reaches, and the certificate authority, then makes the WireGuard keys and writes home's files. Its first step can restore a backup instead. Home's WireGuard picks up its new `wg0.conf` by itself within a few seconds.
 4. Install the edge on the VPS (see [Installing the edge](#installing-the-edge)). The wizard moves on once the edge answers.
 
 ## Installing the edge

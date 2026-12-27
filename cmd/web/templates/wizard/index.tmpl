@@ -1,15 +1,16 @@
 {{/* The setup wizard. Data: wizPage. One page per step (/setup/<step>),
-and per sub-step of the install step (/setup/install/<sub>), plain forms,
-POST-redirect-GET; app.js only swaps the live regions, follows data-go once
-Go live passes, and fills the SSH command in as the fields are typed. Steps
-1-3 fill in a draft held by the server; Generate writes hearthgate.yml and
-the keys; Go live watches for the edge by itself. Regions (setup-status,
+and per part of the install step (/setup/install/<sub>), in one list of steps.
+Plain forms, POST-redirect-GET; app.js only swaps the live regions, follows
+data-go once what the page waits for is done, and fills in the commands as the
+fields are typed. The first three steps fill in a draft held by the server;
+Certificates' Continue writes hearthgate.yml, the keys and home's files; Go
+live watches for the edge by itself. Regions (setup-status,
 setup-ssh, setup-verify, setup-run, setup-out, setup-watch) are the install
 step's live view: every button that waits for an operation is inside one.
 Text from the VPS (host key fingerprints, the install's output) is cleaned
 before it gets here and escaped like everything else. "Back" and "Skip for
 now" are quiet text links: a step's primary action is its only button. */}}
-{{define "head"}}{{- if not (and .Ops .Ops.Refresh)}}{{with .Data}}{{with .Install}}{{if and (eq .Sub "golive") (eq .Gen "done") (not (and .Watch.Done .Watch.Fresh))}}
+{{define "head"}}{{- if not (and .Ops .Ops.Refresh)}}{{with .Data}}{{with .Install}}{{if or (eq .Gen "running") (and (eq .Sub "golive") (eq .Gen "done") (not (and .Watch.Done .Watch.Fresh)))}}
 <noscript><meta http-equiv="refresh" content="10"></noscript>
 {{- end}}{{end}}{{end}}{{end}}{{end}}
 {{define "content"}}{{with .Data}}<div class="pagecol wizard">
@@ -22,13 +23,6 @@ now" are quiet text links: a step's primary action is its only button. */}}
 <li class="{{.Class}}">{{if .Href}}<a class="witem" href="{{.Href}}">{{template "wizard-step" .}}</a>{{else}}<span class="witem"{{if eq .Class "cur"}} aria-current="step"{{end}}>{{template "wizard-step" .}}</span>{{end}}</li>
 {{- end}}
 </ol>
-{{- with .Install}}{{with .Rail}}
-<ol class="subrail" aria-label="{{$.Data.Install.RailAria}}">
-{{- range .}}
-<li class="{{.Class}}"{{if eq .Class "cur"}} aria-current="step"{{end}}><span class="sn" aria-hidden="true">{{template "wizard-num" .}}</span><span>{{.Label}}{{with .State}}<span class="sr"> ({{.}})</span>{{end}}</span></li>
-{{- end}}
-</ol>
-{{- end}}{{end}}
 <section class="card cardp wmain">
 {{- if eq .Step "vps"}}{{template "wizard-vps" .}}
 {{- else if eq .Step "hostname"}}{{template "wizard-hostname" .}}
@@ -76,18 +70,22 @@ step and its state spelled out for screen readers. Data: wizStepView. */}}
 {{template "wizard-top" .}}
 <div class="wgrid wide">
 <div class="fld"><label for="host">Public hostname</label><input id="host" class="inp mono" type="text" name="host" spellcheck="false" autocomplete="off" placeholder="photos.example.net" value="{{.Host}}">
-<p class="hint">The name visitors use, in a domain you control. Its DNS has to point at the VPS.</p></div>
+<p class="hint">The name visitors use, in a domain you control. Its DNS has to point at the VPS; Continue checks it.</p></div>
 <div class="fld"><label for="target">Home container and port</label><input id="target" class="inp mono" type="text" name="target" spellcheck="false" autocomplete="off" placeholder="immich:2283" value="{{.Target}}">
 <p class="hint">The container’s name at home and the port it listens on inside it.</p></div>
 </div>
 {{template "configedit-errors" .PubErrs}}
-<div class="note {{.DNS.Class}} wdns">
-<span class="wnote"><strong>{{.DNS.Title}}</strong><span>{{.DNS.Body}}</span></span>
-<button class="btnq" type="submit" name="go" value="check">Check DNS</button>
+{{- with .DNS}}{{if .Title}}
+<div class="note {{.Class}} wdns">
+<span class="wnote"><strong>{{.Title}}</strong><span>{{.Body}}</span></span>
+{{- if ne .Class "ok"}}
+<button class="btnq" type="submit" name="go" value="check">Check again</button>
+{{- end}}
 </div>
+{{- end}}{{end}}
 <div class="wsnip"><p class="hint">The container has to join the <span class="kbd">hearthgate-dmz</span> network. In its own compose file:</p>
 <pre class="term">services:
-  {{.Container}}:
+  <span data-follow="target" data-cut=":" data-empty="your-app">{{or .Container "your-app"}}</span>:
     networks: [default, hearthgate-dmz]
 
 networks:
@@ -130,33 +128,30 @@ networks:
 <pre class="term wrap">{{.}}</pre>
 </details>
 {{- end}}
-<div class="wnav"><button class="btn" type="submit">{{if .Rerun}}Generate again{{else}}Generate{{end}}</button><button class="tlink" type="submit" formaction="/setup/save" name="go" value="back">Back</button></div>
+<p class="hint">{{if .Rerun}}Continue writes home’s files again with these answers and keeps the tunnel’s keys. The edge has to be installed again after it.{{else}}Continue makes the tunnel’s keys and writes home’s files.{{end}}</p>
+<div class="wnav"><button class="btn" type="submit">Continue</button><button class="tlink" type="submit" formaction="/setup/save" name="go" value="back">Back</button></div>
 </form>{{end}}
 
 
 {{/* ---------------------------------------------------------------- 4 */}}
-{{/* wizard-install: the install step. Until Generate is done, how it
+{{/* wizard-install: the install step. Until home's files are written, how that
 stands; then the sub-step's page. Data: wizPage. */}}
 {{define "wizard-install"}}{{with .Install}}
 {{- if eq .Sub "connect"}}{{template "wizard-connect" $}}
 {{- else if eq .Sub "install"}}{{template "wizard-push" $}}
 {{- else if eq .Sub "golive"}}{{template "wizard-golive" $}}
 {{- else if eq .Sub "download"}}{{template "wizard-download" $}}
-{{- else if eq .Sub "run"}}{{template "wizard-run-cmds" $}}
 {{- else}}<div id="setup-status" class="wform" aria-live="polite" data-live>{{template "wizard-status" $}}</div>{{end}}
 {{- end}}{{end}}
 
-{{/* wizard-eyebrow: a sub-step's place, above its title. Data: wizPage. */}}
-{{define "wizard-eyebrow"}}<p class="eyebrow">Install the edge · {{.Install.Of}}</p>{{end}}
-
-{{/* wizard-subnav: Back (to the sub-step before) and Skip for now, as quiet
-text links. Data: wizPage. */}}
-{{define "wizard-subnav"}}<div class="wnav textnav">{{with .Install.Back}}<a class="tlink" href="{{.}}">Back</a>{{end}}<form method="post" action="/setup/finish">{{template "csrf" $}}<button class="tlink" type="submit">Skip for now</button></form></div>{{end}}
+{{/* wizard-subnav: Back (to the step before) and Skip for now, as quiet text
+links. Data: wizPage. */}}
+{{define "wizard-subnav"}}<div class="wnav textnav">{{with .Install.Back}}<a class="tlink" href="{{.}}">Back</a>{{end}}<form method="post" action="/setup/finish">{{template "csrf" $}}<button class="tlink" type="submit">Skip for now</button></form><span class="hint">{{if eq .Install.Sub "golive"}}Skipping opens the Dashboard, which goes on checking.{{else}}Skipping opens the Dashboard. {{.Host}} stays offline until you install the edge from the Edge page.{{end}}</span></div>{{end}}
 
 {{/* SSH 1: Connect. The result and the Verify button are live regions; the
 form's fields are not, so nothing typed is lost when they change. */}}
 {{define "wizard-connect"}}{{with .Install}}
-<div class="wsubhead">{{template "wizard-eyebrow" $}}
+<div class="wsubhead">
 <h2 class="h2 wtitle">Let Hearthgate sign in to your VPS</h2>
 <p class="ink2">Hearthgate installs the edge, and later updates it, over SSH with a key of its own.</p></div>
 {{template "wizard-top" $}}
@@ -211,21 +206,24 @@ test passed, when Continue is the step's action. Data: wizPage. */}}
 field as it is typed (app.js). Data: setupView. */}}
 {{define "wizard-ssh-target"}}<span data-follow="su" data-empty="&lt;user&gt;">{{.TUser}}</span>@<span data-follow="ssh-host" data-empty="{{.DefHost}}">{{.THost}}</span>{{end}}
 
-{{/* wizard-status: how Generate stands. A live region (setup-status). */}}
+{{/* wizard-status: how writing home's files stands, on the way from Certificates
+to the next step. Usually it is over before the page is shown; once it is, the
+page goes on by itself. A live region (setup-status). */}}
 {{define "wizard-status"}}{{with .Install}}
 {{- if eq .Gen "done"}}
-<div class="note ok" role="status"><div><strong>Generated.</strong> Home is set up; the edge files are ready.{{template "more" "hearthgate.yml, both key pairs and home’s files are written, and Caddy has loaded its file. Home’s WireGuard picks up its wg0.conf by itself within a few seconds."}}</div></div>
-<div class="actions"><a class="btn" href="/setup/install">Continue</a></div>
+<div class="note ok" role="status"><span><strong>Home is set up.</strong> Next, the edge on your VPS.</span></div>
+<div class="actions"><a class="btn" href="/setup/install" data-go="/setup/install">Continue</a></div>
 {{- else if eq .Gen "running"}}
-<div class="note info" role="status"><span><strong>Generating.</strong> Both key pairs and home’s files are being written.</span></div>
+<div class="note info" role="status"><span><strong>Setting up home …</strong> Making the tunnel’s keys and writing home’s files.</span></div>
 {{- else}}
-<div class="note bad" role="alert"><span><strong>Generating didn’t finish.</strong> {{if .GenText}}{{.GenText}}{{else}}It stopped before the files were written.{{end}} hearthgate.yml is saved and no key was replaced.</span></div>
-<form method="post" action="/setup/generate">{{template "csrf" $}}<button class="btn" type="submit"{{if .Busy}} disabled{{end}}>Generate again</button></form>
+<div class="note bad" role="alert"><span><strong>Setting up home didn’t finish.</strong> {{if .GenText}}{{.GenText}}{{else}}It stopped before the files were written.{{end}} Your answers are saved and no key was replaced.</span></div>
+<form class="actions" method="post" action="/setup/generate">{{template "csrf" $}}<button class="btn" type="submit"{{if .Busy}} disabled{{end}}>Try again</button><a class="tlink" href="/setup/vps">Change your answers</a></form>
 {{- end}}
 {{- end}}{{end}}
 
-{{/* wizard-ssh: where the SSH setup stands, with Continue once it works. A
-live region (setup-ssh). */}}
+{{/* wizard-ssh: where the SSH setup stands. Once a test passes the page goes on
+to Install by itself, unless the user came back from there: then Continue
+does. A live region (setup-ssh). */}}
 {{define "wizard-ssh"}}{{with .Install}}{{if and (eq .Gen "done") (eq .Sub "connect")}}
 {{- if .SSHOn}}
 <div class="note ok" role="status"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg><span><strong>SSH access is on</strong> as <span class="mono">{{.Target}}</span>.</span></div>
@@ -255,7 +253,7 @@ live region (setup-ssh). */}}
 {{- with .PinnedFP}}
 <p class="hint">Pinned the VPS’s host key <span class="mono wrap">{{.}}</span>.</p>
 {{- end}}
-<div class="actions"><a class="btn" href="/setup/install/install">Continue</a></div>
+<div class="actions"><a class="btn" href="/setup/install/install"{{if $.Install.GoOn}} data-go="/setup/install/install"{{end}}>Continue</a></div>
 {{- else}}
 <div class="note warn" role="status"><span>That check is too old, or for another user. Verify SSH again.</span></div>
 {{- end}}
@@ -265,9 +263,12 @@ live region (setup-ssh). */}}
 {{/* SSH 2: Install. The button and the result (setup-run) and the output
 box (setup-out) are live regions. */}}
 {{define "wizard-push"}}{{with .Install}}
-<div class="wsubhead">{{template "wizard-eyebrow" $}}
+<div class="wsubhead">
 <h2 class="h2 wtitle">Install the edge</h2>
 <p class="ink2">Hearthgate writes four files into <span class="kbd">{{.DirShown}}</span> on {{.VPS}} and starts them with docker compose.</p></div>
+{{- if .SignedIn}}
+<div class="hint">Signed in as <span class="mono">{{.SignedIn}}</span>.{{range .HostFPs}} The VPS’s host key is <span class="mono wrap">{{.}}</span>.{{end}}{{if .HostFPs}}{{template "more" "Hearthgate pinned this key when it first connected, and stops if the VPS ever shows another one. To check it, compare it with the one your provider’s console shows."}}{{end}}</div>
+{{- end}}
 {{template "wizard-top" $}}
 <div id="setup-run" class="wresult" aria-live="polite" data-live>{{template "wizard-run" $}}</div>
 <div id="setup-out" class="termbox" data-live>{{template "wizard-out" $}}</div>
@@ -287,7 +288,7 @@ the button is pressed. A live region (setup-run). Data: wizPage. */}}
 <div class="actions"><button class="btn" type="button" disabled><svg class="ic si spin" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5"/></svg>Installing…</button><span class="hint">Takes about a minute.</span></div>
 {{- else if and .Seen .OK}}
 <div class="note ok" role="status"><svg class="ic si" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg><span><strong>The edge is installed and running.</strong> Next, Hearthgate checks it from the internet.</span></div>
-<div class="actions"><a class="btn" href="/setup/install/golive">Continue</a></div>
+<div class="actions"><a class="btn" href="/setup/install/golive"{{if $.Install.GoOn}} data-go="/setup/install/golive"{{end}}>Continue</a></div>
 {{- else if .Seen}}
 <div class="note bad" role="alert"><div><strong>The edge isn’t installed.</strong> {{with .Text}}{{.}}{{else}}The output says why.{{end}}{{template "more" .More}}</div></div>
 {{- if .Replace}}
@@ -315,7 +316,7 @@ escaped here, never parsed. app.js keeps the newest in view. A live region
 {{/* 3, both paths: Go live. The checklist and the action are a live region
 (setup-watch). */}}
 {{define "wizard-golive"}}{{with .Install}}
-<div class="wsubhead">{{template "wizard-eyebrow" $}}
+<div class="wsubhead">
 <h2 class="h2 wtitle">Go live</h2>
 <p class="ink2">Hearthgate checks the path the way a visitor would.</p></div>
 {{template "wizard-top" $}}
@@ -353,43 +354,36 @@ home. A live region (setup-watch). There is no "I've installed it" button:
 {{- end}}
 {{- end}}{{end}}{{end}}
 
-{{/* By hand 1: Download. */}}
+{{/* By hand: download the archive, then run it on the VPS. */}}
 {{define "wizard-download"}}{{with .Install}}
-<div class="wsubhead">{{template "wizard-eyebrow" $}}
-<h2 class="h2 wtitle">Download the edge files</h2>
-<p class="ink2">You copy one archive to the VPS; Hearthgate never connects to it.</p></div>
+<div class="wsubhead">
+<h2 class="h2 wtitle">Install the edge by hand</h2>
+<p class="ink2">You copy one archive to the VPS and start it there; Hearthgate never connects to it.</p></div>
 {{template "wizard-top" $}}
-<div class="actions"><a class="btn" href="/edge/bundle" download>Download hearthgate-edge.tar.gz</a><span class="hint">Four files. It holds the edge’s WireGuard key: keep it private.</span></div>{{/* The Edge page answers only once setup is done */}}
+<div class="wsnip"><strong>1. Download the archive</strong>
+<div class="actions"><a class="btn2" href="/edge/bundle" download>Download hearthgate-edge.tar.gz</a><span class="hint">Four files. It holds the edge’s WireGuard key: keep it private.</span></div>{{/* The Edge page answers only once setup is done */}}
 <details class="more"><summary>What the archive holds</summary>
 <ul class="wlist">
 {{- range .Files}}
 <li><span class="kbd">{{.Path}}</span>: {{.What}}.{{if .Secret}} It holds the edge’s keys.{{end}}</li>
 {{- end}}
-</ul></details>
+</ul></details></div>
+<div class="wsnip"><strong>2. Copy it to the VPS and run this there</strong>
+<p class="hint">As a user that can run docker:</p>
+<pre class="term">{{.Cmds.Extract}}
+cd {{.Cmds.Dir}}
+{{- range .Cmds.Run}}
+{{.}}{{end}}</pre></div>
 <details{{if .DirErrs}} open{{end}}>
 <summary>Advanced: where on the VPS</summary>
 <form class="wform" method="post" action="/setup/options">{{template "csrf" $}}{{template "configedit-hash" $.File}}
 <div class="fld wnarrow"><label for="dir">Directory on the VPS</label><input id="dir" class="inp mono" type="text" name="dir" spellcheck="false" autocomplete="off" value="{{.Dir}}">
-{{template "configedit-errors" .DirErrs}}<p class="hint">Relative to your home directory there. The next step’s commands follow it.</p></div>
+{{template "configedit-errors" .DirErrs}}<p class="hint">Relative to your home directory there. The commands above follow it once saved.</p></div>
 <div class="actions"><button class="btn2" type="submit">Save</button></div>
 </form>
 </details>
-<p><a href="/setup/install/run">I have it: next, run it on the VPS</a></p>
+<div class="actions"><a class="btn" href="/setup/install/golive">Continue</a><span class="hint">Hearthgate then watches for the edge from home.</span></div>
 <p class="wswitch">Rather let Hearthgate do it? <a href="/setup/install/connect">Install over SSH from here</a></p>
-{{template "wizard-subnav" $}}
-{{- end}}{{end}}
-
-{{/* By hand 2: Run on the VPS. */}}
-{{define "wizard-run-cmds"}}{{with .Install}}
-<div class="wsubhead">{{template "wizard-eyebrow" $}}
-<h2 class="h2 wtitle">Run it on the VPS</h2>
-<p class="ink2">Copy the archive to the VPS and run these there, as a user that can run docker:</p></div>
-{{template "wizard-top" $}}
-<pre class="term">{{.Cmds.Extract}}
-cd {{.Cmds.Dir}}
-{{- range .Cmds.Run}}
-{{.}}{{end}}</pre>
-<div class="actions"><a class="btn" href="/setup/install/golive">Continue</a><span class="hint">Then Hearthgate watches for the edge from home.</span></div>
 {{template "wizard-subnav" $}}
 {{- end}}{{end}}
 

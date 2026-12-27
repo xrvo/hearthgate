@@ -117,17 +117,13 @@ func allProxy(addrs []string) bool {
 // wizDNSView is the note under the hostname fields. Class is a .note class.
 type wizDNSView struct{ Class, Title, Body string }
 
-// view is the note for the check of addr and host; "not checked yet" when d
-// is another check or none.
+// view is the note for the check of addr and host; empty when d is another
+// check or none.
 func (d *wizDNS) view(addr, host string) wizDNSView {
-	name := host
-	if name == "" {
-		name = "your hostname"
-	}
 	if !d.matches(addr, host) {
-		return wizDNSView{Title: "DNS not checked yet",
-			Body: "Continue checks whether " + name + " points at your VPS."}
+		return wizDNSView{}
 	}
+	name := host
 	vps := strings.Join(d.Edge, " or ")
 	switch d.Kind {
 	case dnsOK:

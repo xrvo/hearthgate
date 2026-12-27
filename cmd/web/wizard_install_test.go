@@ -68,7 +68,7 @@ func TestWizardSSHPath(t *testing.T) {
 	// it, for the user's target.
 	p := w.page("/install/connect?user=ubuntu")
 	for _, want := range []string{"authorized_keys", "ssh-ed25519 ", "ubuntu@" + wizAddr, `<button class="btn" type="submit">Verify SSH</button>`, "Fingerprint:", `name="config-hash"`,
-		`aria-label="Install the edge, part 1 of 3"`, "Install the edge · 1 of 3 · Connect", `href="/setup/install/download"`} {
+		"Step 4: Connect (current)", `href="/setup/install/download"`, wizHost + " stays offline until you install the edge"} {
 		if !strings.Contains(withoutSpans(p), want) {
 			t.Errorf("no %q:\n%s", want, p)
 		}
@@ -108,7 +108,8 @@ func TestWizardSSHPath(t *testing.T) {
 	p = w.page("/install/connect?user=ubuntu")
 	// Passed: Continue is the action; Verify SSH is quiet, folded away and
 	// not disabled now that the test has ended.
-	for _, want := range []string{"Signed in as", `<a class="btn" href="/setup/install/install">Continue</a>`, "Pinned the VPS’s host key <span class=\"mono wrap\">" + htmlText(fpOf(t, wizHostKey)),
+	// It goes on to Install by itself.
+	for _, want := range []string{"Signed in as", `<a class="btn" href="/setup/install/install" data-go="/setup/install/install">Continue</a>`, "Pinned the VPS’s host key <span class=\"mono wrap\">" + htmlText(fpOf(t, wizHostKey)),
 		"<summary>Change the user or check again</summary>", `<button class="btn2" type="submit">Verify SSH</button>`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("no %q:\n%s", want, p)
@@ -170,13 +171,23 @@ func TestWizardSSHPath(t *testing.T) {
 	}
 	// /setup/install now goes on with Install, which waits for a click.
 	p = w.page("/install")
-	for _, want := range []string{"Install the edge · 2 of 3 · Install", `action="/setup/ssh/deploy"`, "Install the edge</button>", "The output shows here once the install starts.", `<a class="tlink" href="/setup/install/connect">Back</a>`} {
+	for _, want := range []string{`<span class="sr">Step 5: </span>Install<span class="sr"> (current)</span>`, `<a class="witem" href="/setup/install/connect">`,
+		`Signed in as <span class="mono">ubuntu@` + wizAddr + `</span>.`, `host key is <span class="mono wrap">` + htmlText(fpOf(t, wizHostKey2)) + `</span>.`, `action="/setup/ssh/deploy"`, "Install the edge</button>", "The output shows here once the install starts.", `<a class="tlink" href="/setup/install/connect">Back</a>`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("Install lacks %q:\n%s", want, p)
 		}
 	}
 	if c := w.callList(); slices.Contains(c, "push ubuntu@"+wizAddr) {
 		t.Error("the install started before the click")
+	}
+	// Back on Connect, the test that passed doesn't send the user away again;
+	// a new one does.
+	if p := w.page("/install/connect"); strings.Contains(p, "data-go") || !strings.Contains(p, `<a class="btn" href="/setup/install/install">Continue</a>`) {
+		t.Errorf("Connect goes on by itself after Install was shown:\n%s", p)
+	}
+	w.testSSH("ubuntu", nil)
+	if p := w.page("/install/connect"); !strings.Contains(p, `data-go="/setup/install/install"`) {
+		t.Errorf("Connect doesn't go on after a new test:\n%s", p)
 	}
 
 	// Install: SSH on, the files pushed, the tunnel awaited, the files marked.
@@ -203,7 +214,7 @@ func TestWizardSSHPath(t *testing.T) {
 		t.Errorf("files not marked after the push: %v", stale)
 	}
 	p = w.page("/install/install")
-	for _, want := range []string{"The edge is installed and running.", `href="/setup/install/golive"`, `href="/ops">Full output</a>`, `<pre class="term live" data-scroll-end>`} {
+	for _, want := range []string{"The edge is installed and running.", `<a class="btn" href="/setup/install/golive" data-go="/setup/install/golive">Continue</a>`, `href="/ops">Full output</a>`, `<pre class="term live" data-scroll-end>`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("Install after the install lacks %q:\n%s", want, p)
 		}
@@ -216,8 +227,11 @@ func TestWizardSSHPath(t *testing.T) {
 	}
 	// /setup/install goes on with Go live.
 	wantRedirect(t, w.get("/setup/install", w.token), "/setup/install/golive")
-	if p := w.page("/install/golive"); !strings.Contains(p, `<a class="tlink" href="/setup/install/install">Back</a>`) || !strings.Contains(p, "Install the edge · 3 of 3 · Go live") {
+	if p := w.page("/install/golive"); !strings.Contains(p, `<a class="tlink" href="/setup/install/install">Back</a>`) || !strings.Contains(p, `<span class="sr">Step 6: </span>Go live`) {
 		t.Errorf("Go live over SSH:\n%s", p)
+	}
+	if p := w.page("/install/install"); strings.Contains(p, "data-go") || !strings.Contains(p, `<a class="btn" href="/setup/install/golive">Continue</a>`) {
+		t.Errorf("Install goes on by itself after Go live was shown:\n%s", p)
 	}
 }
 
@@ -315,28 +329,23 @@ func TestWizardManualPath(t *testing.T) {
 	w := newGeneratedHarness(t)
 	wantRedirect(t, w.get("/setup/install?how=manual", w.token), "/setup/install/download")
 	download := w.page("/install/download")
-	for _, want := range []string{`href="/edge/bundle"`, "wireguard/wg0.conf", "Hearthgate never connects to it", `href="/setup/install/run"`,
-		`href="/setup/install/connect"`, `aria-label="Install the edge, part 1 of 3"`, `<span>Download<span class="sr"> (current)</span></span>`} {
+	for _, want := range []string{`href="/edge/bundle"`, "wireguard/wg0.conf", "Hearthgate never connects to it",
+		`href="/setup/install/connect"`, `<span class="sr">Step 4: </span>Copy the files<span class="sr"> (current)</span>`, `<span class="sr">Step 5: </span>Go live`,
+		"mkdir -p ~/hearthgate &amp;&amp; chmod 700 ~/hearthgate &amp;&amp; tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate", "cd ~/hearthgate",
+		"docker compose up -d --remove-orphans", `<a class="btn" href="/setup/install/golive">Continue</a>`} {
 		if !strings.Contains(download, want) {
 			t.Errorf("Download: no %q:\n%s", want, download)
 		}
 	}
-	run := w.page("/install/run")
-	for _, want := range []string{
-		"mkdir -p ~/hearthgate &amp;&amp; chmod 700 ~/hearthgate &amp;&amp; tar -xpzf hearthgate-edge.tar.gz -C ~/hearthgate", "cd ~/hearthgate",
-		"docker compose up -d --remove-orphans", `<a class="tlink" href="/setup/install/download">Back</a>`, `<a class="btn" href="/setup/install/golive">Continue</a>`,
-	} {
-		if !strings.Contains(run, want) {
-			t.Errorf("Run: no %q:\n%s", want, run)
-		}
-	}
+	// The commands had a page of their own once.
+	wantRedirect(t, w.get("/setup/install/run", w.token), "/setup/install/download")
 	golive := w.page("/install/golive")
-	for _, want := range []string{"waiting for the first probe from home", `<a class="tlink" href="/setup/install/run">Back</a>`, `<button class="btn" type="button" disabled>Open the dashboard</button>`} {
+	for _, want := range []string{"waiting for the first probe from home", `<a class="tlink" href="/setup/install/download">Back</a>`, `<button class="btn" type="button" disabled>Open the dashboard</button>`} {
 		if !strings.Contains(golive, want) {
 			t.Errorf("Go live: no %q:\n%s", want, golive)
 		}
 	}
-	p := download + run + golive
+	p := download + golive
 	// There is no "I've installed it" button, and no SSH form.
 	for _, not := range []string{"I’ve installed it", "I've installed it", "I’ve copied", "Verify SSH", "ssh/test", "PUID", ".env"} {
 		if strings.Contains(p, not) {
@@ -356,7 +365,7 @@ func TestWizardManualPath(t *testing.T) {
 	// The directory is an Advanced option, and the commands follow it.
 	wantRedirect(t, w.post("/setup/options", url.Values{"dir": {"edge2"}, configHashField: {w.configHash()}}),
 		"/setup/install/download?msg=saved")
-	if p := w.page("/install/run"); !strings.Contains(p, "mkdir -p ~/edge2 &amp;&amp; chmod 700 ~/edge2") {
+	if p := w.page("/install/download"); !strings.Contains(p, "mkdir -p ~/edge2 &amp;&amp; chmod 700 ~/edge2") {
 		t.Errorf("the commands ignore edge.ssh.dir:\n%s", p)
 	}
 	r := w.post("/setup/options", url.Values{"dir": {"a b"}, configHashField: {w.configHash()}})
@@ -649,7 +658,7 @@ func TestWizardLiveRegions(t *testing.T) {
 		return string(h)
 	}
 	for _, c := range []struct{ id, sub, want string }{
-		{"setup-status", "", "Generated."}, {"setup-watch", subGoLive, "waiting for the first probe from home"},
+		{"setup-status", "", `data-go="/setup/install"`}, {"setup-watch", subGoLive, "waiting for the first probe from home"},
 		{"setup-verify", subConnect, `<button class="btn" type="submit">Verify SSH</button>`},
 		{"setup-run", subInstall, ""}, // Install isn't open before a test: nothing to show
 		{"setup-out", subInstall, ""},
@@ -762,6 +771,30 @@ func TestWizardInstallOutputBox(t *testing.T) {
 	w.lastOp()
 }
 
+// While home's files are written, the install step says so and goes on by itself
+// once they are; the request that started it waits, but not for ever.
+func TestWizardWaitsForGenerate(t *testing.T) {
+	w := newGeneratedHarness(t)
+	release := make(chan struct{})
+	if _, err := w.s.ops.start(opSpec{Kind: "generate", Title: "Setting up Hearthgate", Steps: []opStep{{Key: "x", Title: "x"}},
+		Run: func(context.Context, project.Progress) (opResult, error) { <-release; return opResult{}, nil }}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w.s.waitGenerate(ctx) // the browser went away
+	if p := w.page("/install"); !strings.Contains(p, "Setting up home …") || !strings.Contains(p, `http-equiv="refresh"`) || strings.Contains(p, "data-go") {
+		t.Errorf("while it runs:\n%s", p)
+	}
+	wantRedirect(t, w.get("/setup/install/connect", w.token), "/setup/install")
+	close(release)
+	w.s.waitGenerate(context.Background())
+	if w.s.ops.lastGenerate().Running {
+		t.Error("waitGenerate came back while it runs")
+	}
+	wantRedirect(t, w.get("/setup/install", w.token), "/setup/install/connect")
+}
+
 // The sub-steps' pages and where the server sends the browser.
 func TestWizardInstallSubSteps(t *testing.T) {
 	w := newWizHarness(t)
@@ -775,15 +808,15 @@ func TestWizardInstallSubSteps(t *testing.T) {
 	wantRedirect(t, w.get("/setup/install?how=manual", w.token), "/setup/install/download")
 	// Install needs a passed test; Go live over SSH an install.
 	wantRedirect(t, w.get("/setup/install/install?user=x", w.token), "/setup/install/connect?user=x")
-	for _, sub := range []string{subConnect, subDownload, subRun, subGoLive} {
+	for _, sub := range []string{subConnect, subDownload, subGoLive} {
 		p := w.page("/install/" + sub)
 		for _, bad := range []string{"setup-map", "The path, right now", `class="wmap`} {
 			if strings.Contains(p, bad) {
 				t.Errorf("%s shows the map (%s)", sub, bad)
 			}
 		}
-		if !strings.Contains(p, `<ol class="subrail"`) || !strings.Contains(p, `<button class="tlink" type="submit">Skip for now</button>`) {
-			t.Errorf("%s: no rail or no Skip link:\n%s", sub, p)
+		if strings.Count(p, "<ol class=\"wsteps\"") != 1 || strings.Contains(p, "subrail") || !strings.Contains(p, `<button class="tlink" type="submit">Skip for now</button>`) {
+			t.Errorf("%s: not one list of steps, or no Skip link:\n%s", sub, p)
 		}
 	}
 	// The first sub-step of each path links Back to Certificates.
