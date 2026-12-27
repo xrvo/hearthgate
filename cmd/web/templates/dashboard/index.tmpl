@@ -33,14 +33,6 @@ every minute. */}}
 <div class="lockcheck">{{template "lock-check" .Check}}</div></div>
 {{- end}}{{end}}
 
-{{define "dash-icon"}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true">
-{{- if eq . "ok"}}<path d="M3 8.5l3 3 7-7"/>
-{{- else if eq . "warn"}}<path d="M8 2l6.5 12h-13z"/><path d="M8 7v3M8 12v.5"/>
-{{- else if eq . "bad"}}<circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>
-{{- else if eq . "change"}}<circle cx="8" cy="8" r="2.5"/><path d="M1.5 8h4M10.5 8h4"/>
-{{- else}}<circle cx="8" cy="8" r="6.5"/><path d="M8 7.5v4M8 5v.5"/>{{end}}</svg>
-<span class="sr">{{if eq . "ok"}}Good{{else if eq . "warn"}}Warning{{else if eq . "bad"}}Problem{{else if eq . "change"}}Change{{else}}Note{{end}}: </span>{{end}}
-
 {{define "dash-status"}}<div class="statusline">
 <span class="statusmark {{.State.Class}}">{{template "map-icon" .State}}</span>
 <div><h1 class="h1">{{.Title}}</h1><p class="ink2">{{.Sub}}</p>{{if .Setup}}<p><a class="btn" href="/setup">Set Hearthgate up</a></p>{{end}}</div>
@@ -108,17 +100,5 @@ every minute. */}}
 </div>
 {{- end}}
 </div></div>
-{{- end}}
-</section>
-
-<section class="card cardp" aria-labelledby="ac-t">
-<div class="sechead"><h2 id="ac-t" class="h2">Activity</h2><a class="btnq" href="/activity">See all</a></div>
-{{- range .Events}}
-<div class="ev">
-<span class="evi {{.Kind}}">{{template "dash-icon" .Kind}}</span>
-<span class="evtext"><span class="evt">{{.Title}}</span>{{with .Body}}<span class="evb">{{.}}</span>{{end}}<span class="evm">{{.When}}</span></span>
-</div>
-{{- else}}
-<p class="muted">Nothing has happened yet.</p>
 {{- end}}
 </section>{{end}}

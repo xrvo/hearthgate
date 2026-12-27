@@ -161,6 +161,7 @@ func TestDashboardScenarios(t *testing.T) {
 				d := newDashHarness(t, sc, true)
 				body := d.page("/?range=" + rg.Key)
 				wantAll(t, sc.Name, body, want[sc.Name]...)
+				wantNone(t, sc.Name, body, "docs.example.com stopped answering", "See all") // that is Activity's
 				wantAll(t, sc.Name, body,
 					`<noscript><meta http-equiv="refresh" content="60"></noscript>`,
 					`id="map" data-live`, `id="dash-status"`, `id="dash-body"`, `id="dash-tunnel" class="wresult" data-live`,
@@ -168,7 +169,7 @@ func TestDashboardScenarios(t *testing.T) {
 					`href="/?range=`+rg.Key+`" aria-current="page"`,
 					"Reachable through the edge · "+rg.Label,
 					`href="/hostname?name=docs.example.com"`, `href="/hostname?name=vault.example.com"`,
-					`data-chart="strip"`, "Published hostnames", "Activity", "docs.example.com stopped answering",
+					`data-chart="strip"`, "Published hostnames",
 					"Round trip through the edge",
 				)
 			})

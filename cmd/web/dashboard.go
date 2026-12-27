@@ -1,6 +1,6 @@
 // The Dashboard: GET / shows the status sentence, the map, availability with
 // its strip, the tiles (the tunnel, round trip and, with SSH, the data that went
-// through), the graphs (dashgraphs.go), the hostname table and recent activity. One
+// through), the graphs (dashgraphs.go), and the hostname table. One
 // range control (24 h / 7 d / 30 d, ?range=) scopes everything below it.
 //
 // The page is live: the status, the map and the body are regions of the
@@ -14,7 +14,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -113,7 +112,6 @@ type dashBodyData struct {
 	Hosts   []dashHost
 	Counted bool // the table has the Requests column
 	NoHosts bool
-	Events  []dashEvent
 }
 
 type dashHero struct {
@@ -367,15 +365,6 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 		}
 		d.Hosts = append(d.Hosts, row)
 	}
-
-	// Recent activity.
-	sort.SliceStable(evs, func(i, j int) bool { return evs[i].At.After(evs[j].At) })
-	for _, e := range evs {
-		if len(d.Events) == 6 {
-			break
-		}
-		d.Events = append(d.Events, eventView(e, now))
-	}
 	return d
 }
 
@@ -413,59 +402,4 @@ func daysLeft(days int) string {
 		return "expired"
 	}
 	return plural(days, "day") + " left"
-}
-
-// dashEvent is a line of recent activity.
-type dashEvent struct {
-	Kind        string // ok, warn, bad, info, change: the icon
-	Title, Body string
-	When        string
-}
-
-func eventView(e monitor.Event, now time.Time) dashEvent {
-	v := dashEvent{Kind: "info", When: agoSince(now, e.At), Body: e.Message}
-	host := e.Hostname
-	switch e.Kind {
-	case monitor.EventHostnameDown:
-		v.Kind, v.Title = "bad", host+" stopped answering"
-	case monitor.EventHostnameUp:
-		v.Kind, v.Title = "ok", host+" is answering again"
-	case monitor.EventTunnelDown:
-		v.Kind, v.Title = "bad", "Home lost the tunnel"
-	case monitor.EventTunnelUp:
-		v.Kind, v.Title = "ok", "The tunnel is back up"
-	case monitor.EventCertRenewed:
-		v.Kind, v.Title = "ok", host+"’s certificate renewed"
-		if !e.Expiry.IsZero() {
-			v.Body = "Now valid until " + e.Expiry.Format("2 Jan 2006") + "."
-		}
-	case monitor.EventCertNotRenewing:
-		v.Kind, v.Title = "warn", host+"’s certificate isn’t renewing"
-		if !e.Expiry.IsZero() {
-			v.Body = "It expires on " + e.Expiry.Format("2 Jan 2006") + "."
-		}
-	case monitor.EventDNSChanged:
-		v.Kind, v.Title = "warn", "DNS for "+host+" changed"
-		if len(e.Addrs) > 0 {
-			v.Body = "It now resolves to " + strings.Join(e.Addrs, ", ") + "."
-		} else {
-			v.Body = "It no longer resolves."
-		}
-	case monitor.EventEdgeFilesChanged:
-		v.Kind, v.Title = "change", plural(len(e.Files), "edge file")+" changed"
-		v.Body = strings.Join(e.Files, ", ")
-	case monitor.EventEdgeFilesCopied, monitor.EventEdgeFilesSeen:
-		v.Kind, v.Title = "ok", plural(len(e.Files), "edge file")+" in place on the VPS"
-		v.Body = strings.Join(e.Files, ", ")
-	case monitor.EventOperation:
-		v.Kind, v.Title = "bad", capital(e.Operation)+" failed"
-		if e.OK {
-			v.Kind, v.Title = "ok", capital(e.Operation)+" finished"
-		}
-	case monitor.EventApplied:
-		v.Kind, v.Title = "change", "A change was applied"
-	default:
-		v.Title = string(e.Kind)
-	}
-	return v
 }
