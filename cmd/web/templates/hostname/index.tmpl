@@ -158,5 +158,16 @@ the probe method posts to /hostname/method, "Try again now" to
 {{- end}}
 </div>
 {{- end}}
+{{- with .Errors}}
+<h3 class="h3 rsub">Errors by status</h3>
+<table class="tbl stack">
+<thead><tr><th scope="col">Status</th><th scope="col">What it usually means</th><th scope="col">Requests</th></tr></thead>
+<tbody>
+{{- range .}}
+<tr><td class="mono" data-label="Status">{{.Status}}</td><td data-label="Usually means">{{.Means}}</td><td data-label="Requests">{{.Count}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+{{- end}}
 </section>
 {{- end}}{{end}}

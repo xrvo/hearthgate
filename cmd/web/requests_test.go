@@ -123,10 +123,15 @@ func TestRequestSwitch(t *testing.T) {
 func fillRequests(st *fake.Store, host string, now time.Time) {
 	at := now.Truncate(15 * time.Minute)
 	for m, vs := range map[monitor.Metric][]float64{
-		monitor.MetricRequests:    {1200, 0, 34, 0},
-		monitor.MetricRequests4xx: {20, 0, 0, 0},
-		monitor.MetricRequests5xx: {3, 0, 0, 0},
-		monitor.MetricBytesSent:   {5e6, 0, 1e6, 0},
+		monitor.MetricRequests:      {1200, 0, 34, 0},
+		monitor.MetricRequests4xx:   {20, 0, 0, 0},
+		monitor.MetricRequests5xx:   {3, 0, 0, 0},
+		monitor.MetricBytesSent:     {5e6, 0, 1e6, 0},
+		monitor.MetricBytesReceived: {0, 0, 4e6, 0},
+		monitor.MetricRequestsSlow:  {14, 0, 0, 0},
+		monitor.MetricStatus(404):   {12, 0, 0, 0},
+		monitor.MetricStatus(401):   {5, 0, 0, 0},
+		monitor.MetricStatus(502):   {3, 0, 0, 0},
 	} {
 		var p []monitor.Point
 		for i, v := range vs {
@@ -153,7 +158,11 @@ func TestRequestsOnThePages(t *testing.T) {
 
 	fillRequests(d.store, "photos.example.com", d.now)
 	wantAll(t, "hostname", d.page(host), ">1,234<", ">23<", "3 failed (5xx) · 20 refused or not found (4xx)",
-		">20 ms<", "95% under 300 ms", ">6 MB<", "counted since")
+		">20 ms<", "95% under 300 ms", ">6 MB<", "counted since",
+		">4 MB<", ">14<", "took over a second · 1% of all",
+		`<td class="mono" data-label="Status">404</td><td data-label="Usually means">No such page.</td><td data-label="Requests">12</td>`,
+		`data-label="Status">Other</td>`, `data-label="Requests">3</td></tr>
+</tbody>`)
 	wantAll(t, "dashboard", d.page("/"), `hgrid hreq hrow`, "1,234 · ", "3 failed", "Requests to photos.example.com",
 		"to all hostnames", "Time to answer", "20 refused or not found (4xx)")
 	fillRequests(d.store, "docs.example.com", d.now)

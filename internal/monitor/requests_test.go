@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +109,24 @@ func TestRequestsCounted(t *testing.T) {
 	if p95, _ := r.sum(monitor.MetricAnswerP95, "app.test", 1); p95 > 0.128 {
 		t.Errorf("a WebSocket counts as a slow answer: 95%% = %v", p95)
 	}
+	r.want("one read", monitor.MetricRequestsSlow, "app.test", 0)
+	r.want("one read", monitor.MetricStatus(404), "app.test", 1)
+	r.want("one read", monitor.MetricStatus(502), "app.test", 1)
+	r.want("one read", monitor.MetricStatus(500), "app.test", 0)
+	// A slow one, an upload and a status without a count of its own.
+	r.log.append(strings.Replace(line(float64(r.clock.Now().UnixNano())/1e9, "app.test", 418, 0, 1.5), `"bytes_read":0`, `"bytes_read":7000`, 1))
+	r.read(15 * time.Second)
+	r.want("two reads", monitor.MetricRequestsSlow, "app.test", 1)
+	r.want("two reads", monitor.MetricBytesReceived, "app.test", 7000)
+	r.want("two reads", monitor.MetricRequests4xx, "app.test", 2)
+	r.want("two reads", monitor.MetricStatus(404), "app.test", 1)
+	if v, known := r.sum(monitor.MetricStatus(418), "app.test", 24); v != 0 || known != 0 {
+		t.Errorf("a status that isn't counted: %v in %d hours", v, known)
+	}
+	r.stop()
+	r.start()
+	r.want("after a restart", monitor.MetricStatus(502), "app.test", 1)
+	r.want("after a restart", monitor.MetricBytesReceived, "app.test", 7000)
 	// A hostname nobody asked for has none; that is known.
 	if v, known := r.sum(monitor.MetricRequests, "blog.test", 24); v != 0 || known != 1 {
 		t.Errorf("blog.test: %v in %d known hours, want 0 in 1", v, known)

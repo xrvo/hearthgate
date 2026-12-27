@@ -24,6 +24,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -335,13 +338,38 @@ const (
 	// (Settings → Monitoring). Series.Hostname is required. N is 0 where
 	// nothing was counted, so a 0 with an N is a step without requests.
 
-	MetricRequests    Metric = "requests"     // how many
-	MetricRequests4xx Metric = "requests_4xx" // answered 400 to 499
-	MetricRequests5xx Metric = "requests_5xx" // answered 500 to 599
-	MetricBytesSent   Metric = "bytes_sent"   // bytes of the answers' bodies
-	MetricAnswerP50   Metric = "answer_p50"   // seconds, median time Caddy took to answer
-	MetricAnswerP95   Metric = "answer_p95"   // seconds, the 95th percentile
+	MetricRequests      Metric = "requests"       // how many
+	MetricRequests4xx   Metric = "requests_4xx"   // answered 400 to 499
+	MetricRequests5xx   Metric = "requests_5xx"   // answered 500 to 599
+	MetricRequestsSlow  Metric = "requests_slow"  // that took SlowAnswer or longer
+	MetricBytesSent     Metric = "bytes_sent"     // bytes of the answers' bodies
+	MetricBytesReceived Metric = "bytes_received" // bytes of the requests' bodies
+	MetricAnswerP50     Metric = "answer_p50"     // seconds, median time Caddy took to answer
+	MetricAnswerP95     Metric = "answer_p95"     // seconds, the 95th percentile
 )
+
+// SlowAnswer is the bound of a latency bucket closest to a second.
+const SlowAnswer = 1024 * time.Millisecond
+
+// StatusCodes are the statuses counted one by one (MetricStatus); the others
+// are only in their class. Their place is what the history stores: add new
+// ones at the end.
+var StatusCodes = [...]int{400, 401, 403, 404, 405, 413, 429, 499, 500, 502, 503, 504}
+
+// MetricStatus is how many requests were answered with code, which must be in
+// StatusCodes.
+func MetricStatus(code int) Metric { return Metric("status_" + strconv.Itoa(code)) }
+
+// statusIndex is m's code's place in StatusCodes.
+func statusIndex(m Metric) (int, bool) {
+	s, ok := strings.CutPrefix(string(m), "status_")
+	if !ok {
+		return 0, false
+	}
+	code, err := strconv.Atoi(s)
+	i := slices.Index(StatusCodes[:], code)
+	return i, err == nil && i >= 0
+}
 
 // Series names one stored series.
 type Series struct {

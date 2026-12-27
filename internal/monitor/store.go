@@ -574,10 +574,8 @@ func (s *HistoryStore) combine(sr Series, minute bool, lo, hi int64) (float64, i
 			return combineTraffic(sr.Metric, s.traffic.Min.span(lo, hi))
 		}
 		return combineTraffic(sr.Metric, s.traffic.Hour.span(lo, hi))
-	case MetricRequests, MetricRequests4xx, MetricRequests5xx, MetricBytesSent, MetricAnswerP50, MetricAnswerP95:
-		if sr.Hostname == "" {
-			return 0, 0
-		}
+	}
+	if isRequests(sr.Metric) && sr.Hostname != "" {
 		t := s.requests[sr.Hostname]
 		if t == nil {
 			t = &tier[requestSlot]{}

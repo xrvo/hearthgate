@@ -11,9 +11,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"html/template"
 	"net/http"
+	"slices"
+	"strconv"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -113,6 +116,51 @@ func (w window) requests(host string) requestNumbers {
 type hostRequests struct {
 	Note   string // instead of the charts
 	Charts []histChart
+	Errors []statusRow // by status, the most first
+}
+
+type statusRow struct{ Status, Means, Count string }
+
+// statusMeans is what each of monitor.StatusCodes usually says about the
+// request; an app may use them its own way.
+var statusMeans = map[int]string{
+	400: "The app couldn’t read the request.",
+	401: "Not signed in, or a wrong password.",
+	403: "Not allowed.",
+	404: "No such page.",
+	405: "The page doesn’t take this kind of request.",
+	413: "The upload is over the app’s limit.",
+	429: "Too many requests from one visitor.",
+	499: "The visitor left before the answer.",
+	500: "The app failed.",
+	502: "Caddy couldn’t reach the app.",
+	503: "The app isn’t available for now.",
+	504: "The app took too long to answer.",
+}
+
+// statusRows splits the errors by status; what was counted before the
+// history kept them apart, or has a rarer status, is one line.
+func (w window) statusRows(host string, errors float64) []statusRow {
+	type tally struct {
+		code int
+		n    float64
+	}
+	var ts []tally
+	for _, code := range monitor.StatusCodes {
+		if n, _, _ := total(w.pts(monitor.MetricStatus(code), host)); n > 0 {
+			ts = append(ts, tally{code, n})
+			errors -= n
+		}
+	}
+	slices.SortStableFunc(ts, func(a, b tally) int { return cmp.Compare(b.n, a.n) })
+	var out []statusRow
+	for _, t := range ts {
+		out = append(out, statusRow{strconv.Itoa(t.code), statusMeans[t.code], count(t.n)})
+	}
+	if errors > 0 {
+		out = append(out, statusRow{"Other", "Rarer ones, and those from before Hearthgate told them apart.", count(errors)})
+	}
+	return out
 }
 
 const countingStarts = "Counting has started. The first numbers show within a minute."
@@ -145,8 +193,18 @@ func (s *server) hostRequests(w window, cfg *config.Settings, host string) *host
 	if vs := values(p50); len(vs) > 0 {
 		ans.Value, ans.Sub = ms(quantile(vs, 0.5)), "median, from Caddy at home · 95% under "+ms(maxOf(values(p95)))
 	}
-	d.Charts = append(d.Charts, ans, histChart{Label: "Sent", Value: bytesOf(n.Bytes), Sub: "in answers, before what TLS and the tunnel add",
-		Chart: line("Sent", chart.UnitBytes, n.bytes)})
+	slow, recv := w.pts(monitor.MetricRequestsSlow, host), w.pts(monitor.MetricBytesReceived, host)
+	slowN, _, _ := total(slow)
+	recvN, _, _ := total(recv)
+	slowSub := "took over a second"
+	if slowN > 0 {
+		slowSub += " · " + wholePercent(slowN/n.All) + " of all"
+	}
+	d.Charts = append(d.Charts, ans,
+		histChart{Label: "Slow requests", Value: count(slowN), Sub: slowSub, Chart: line("Slow requests", chart.UnitCount, slow)},
+		histChart{Label: "Sent", Value: bytesOf(n.Bytes), Sub: "in answers, before what TLS and the tunnel add", Chart: line("Sent", chart.UnitBytes, n.bytes)},
+		histChart{Label: "Received", Value: bytesOf(recvN), Sub: "in uploads and forms", Chart: line("Received", chart.UnitBytes, recv)})
+	d.Errors = w.statusRows(host, n.Bad4+n.Bad5)
 	return d
 }
 

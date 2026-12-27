@@ -10,13 +10,15 @@ import (
 // requests from nothing known.
 
 type requestSlot struct {
-	N uint16                 `json:"n,omitempty"` // reads of the log
-	C [5]uint32              `json:"c,omitzero"`  // requests by status, 1xx to 5xx
-	B uint64                 `json:"b,omitempty"` // bytes of the answers
-	H [LatencyBuckets]uint32 `json:"h,omitzero"`  // answer times
+	N uint16                   `json:"n,omitempty"` // reads of the log
+	C [5]uint32                `json:"c,omitzero"`  // requests by status, 1xx to 5xx
+	S [len(StatusCodes)]uint32 `json:"s,omitzero"`  // requests by status, for StatusCodes
+	B uint64                   `json:"b,omitempty"` // bytes of the answers
+	U uint64                   `json:"u,omitempty"` // bytes of the requests
+	H [LatencyBuckets]uint32   `json:"h,omitzero"`  // answer times
 }
 
-func (sl requestSlot) ok() bool { return sl.B <= maxSlotBytes }
+func (sl requestSlot) ok() bool { return sl.B <= maxSlotBytes && sl.U <= maxSlotBytes }
 
 func add32(p *uint32, n uint64) {
 	*p = uint32(min(uint64(*p)+min(n, math.MaxUint32), math.MaxUint32))
@@ -67,9 +69,13 @@ func (s *HistoryStore) AddRequests(from, to time.Time, hosts []string, samples [
 			for i, n := range x.ByClass {
 				add32(&sl.C[i], n)
 			}
+			for i, n := range x.ByCode {
+				add32(&sl.S[i], n)
+			}
 			for i, n := range x.Latency {
 				add32(&sl.H[i], n)
 			}
+			sl.U = addBytes(sl.U, min(x.Received, maxSlotBytes))
 			sl.B = addBytes(sl.B, min(x.Bytes, maxSlotBytes))
 		})
 	}
@@ -101,10 +107,21 @@ func (s *HistoryStore) RequestsReadTo() time.Time {
 	return s.readTo
 }
 
+// isRequests reports whether m is one of the request series.
+func isRequests(m Metric) bool {
+	switch m {
+	case MetricRequests, MetricRequests4xx, MetricRequests5xx, MetricRequestsSlow, MetricBytesSent, MetricBytesReceived, MetricAnswerP50, MetricAnswerP95:
+		return true
+	}
+	_, ok := statusIndex(m)
+	return ok
+}
+
 func combineRequests(m Metric, slots []requestSlot) (float64, int) {
 	var c [5]uint64
 	var hist [LatencyBuckets]uint64
-	var bytes float64
+	var codes [len(StatusCodes)]uint64
+	var bytes, received float64
 	var all, timed uint64
 	n := 0
 	for _, sl := range slots {
@@ -117,10 +134,17 @@ func combineRequests(m Metric, slots []requestSlot) (float64, int) {
 			hist[i] += uint64(n)
 			timed += uint64(n)
 		}
+		for i, n := range sl.S {
+			codes[i] += uint64(n)
+		}
 		bytes += float64(sl.B)
+		received += float64(sl.U)
 	}
 	if n == 0 && all > 0 {
 		n = 1 // lines from before the first read
+	}
+	if i, ok := statusIndex(m); ok {
+		return float64(codes[i]), n
 	}
 	switch m {
 	case MetricRequests:
@@ -129,8 +153,16 @@ func combineRequests(m Metric, slots []requestSlot) (float64, int) {
 		return float64(c[3]), n
 	case MetricRequests5xx:
 		return float64(c[4]), n
+	case MetricRequestsSlow:
+		var slow uint64
+		for _, x := range hist[LatencyBucket(SlowAnswer):] {
+			slow += x
+		}
+		return float64(slow), n
 	case MetricBytesSent:
 		return bytes, n
+	case MetricBytesReceived:
+		return received, n
 	case MetricAnswerP50, MetricAnswerP95:
 		q := 0.5
 		if m == MetricAnswerP95 {

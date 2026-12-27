@@ -28,6 +28,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -99,7 +100,9 @@ type RequestSample struct {
 	Hostname string
 	Minute   time.Time // the minute's start, UTC
 	ByClass  [5]uint64 // by status: 1xx to 5xx
-	Bytes    uint64    // of the answers' bodies
+	ByCode   [len(StatusCodes)]uint64
+	Bytes    uint64 // of the answers' bodies
+	Received uint64 // of the requests' bodies
 	// Latency counts how long Caddy took to answer, by LatencyBucket. A 1xx
 	// answer isn't in it: a WebSocket lasts as long as the page is open.
 	Latency [LatencyBuckets]uint64
@@ -120,8 +123,9 @@ type requestLine struct {
 		Host string `json:"host"`
 	} `json:"request"`
 	Status   int     `json:"status"`
-	Size     int64   `json:"size"`     // bytes of the answer's body
-	Duration float64 `json:"duration"` // seconds
+	Size     int64   `json:"size"`       // bytes of the answer's body
+	Read     int64   `json:"bytes_read"` // bytes of the request's body
+	Duration float64 `json:"duration"`   // seconds
 }
 
 // RequestLogTailer is the RequestLog. Make one with NewRequestLogTailer.
@@ -376,7 +380,11 @@ func (t *RequestLogTailer) count(line []byte) bool {
 	}
 	d := time.Duration(e.Duration * float64(time.Second))
 	s.ByClass[e.Status/100-1]++
+	if i := slices.Index(StatusCodes[:], e.Status); i >= 0 {
+		s.ByCode[i]++
+	}
 	s.Bytes = satAdd(s.Bytes, uint64(e.Size))
+	s.Received = satAdd(s.Received, uint64(e.Read))
 	if e.Status >= 200 {
 		s.Latency[LatencyBucket(d)]++
 	}
@@ -397,7 +405,7 @@ func (t *RequestLogTailer) parse(line []byte) (host string, minute int64, e requ
 	if !t.hosts[host] {
 		return "", 0, e, false
 	}
-	if e.Status < 100 || e.Status > 599 || e.Size < 0 {
+	if e.Status < 100 || e.Status > 599 || e.Size < 0 || e.Read < 0 {
 		return "", 0, e, false
 	}
 	if math.IsNaN(e.Duration) || e.Duration < 0 || e.Duration > requestLogMaxDuration {
