@@ -176,15 +176,18 @@ func TestDashboardScenarios(t *testing.T) {
 	}
 }
 
-// Requests aren't counted: no request tiles, column, chart or table, and
-// nothing says they are off.
+// Requests aren't counted: no request tiles, column or chart, and nothing says
+// they are off. The harness has SSH, so the VPS's graphs are there.
 func TestDashboardHasNoRequests(t *testing.T) {
 	d := newDashHarness(t, scenarioNamed(t, "healthy"), true)
 	body := d.page("/")
-	for _, gone := range []string{"Requests", "requests", "Traffic statistics", "stats off", "5xx", `data-chart="line"`, "Show as a table"} {
+	for _, gone := range []string{"Requests", "requests", "Traffic statistics", "stats off", "5xx", "Time to answer"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("the dashboard still shows %q", gone)
 		}
+	}
+	if n := strings.Count(body, `data-chart="line"`); n != 6 {
+		t.Errorf("%d graphs, want the round trip and the VPS's five", n)
 	}
 }
 

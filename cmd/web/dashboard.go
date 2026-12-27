@@ -1,6 +1,6 @@
 // The Dashboard: GET / shows the status sentence, the map, availability with
-// its strip, the tiles (round trip and, with SSH, the data that went through),
-// the hostname table and recent activity. One
+// its strip, the tiles (the tunnel, round trip and, with SSH, the data that went
+// through), the graphs (dashgraphs.go), the hostname table and recent activity. One
 // range control (24 h / 7 d / 30 d, ?range=) scopes everything below it.
 //
 // The page is live: the status, the map and the body are regions of the
@@ -109,6 +109,7 @@ type dashBodyData struct {
 	Range   rangeSpec
 	Hero    dashHero
 	Tiles   []dashTile
+	Graphs  []histChart // dashgraphs.go
 	Hosts   []dashHost
 	Counted bool // the table has the Requests column
 	NoHosts bool
@@ -309,11 +310,24 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
 			rt.Sub += " · 95% under " + ms(maxOf(p))
 		}
 	}
-	d.Tiles = append([]dashTile{rt}, s.trafficTiles(w, cfg, now)...)
+	d.Tiles = append([]dashTile{tunnelTile(w, r, now), rt}, s.trafficTiles(w, cfg, now)...)
+
+	var nums []requestNumbers
+	for _, h := range hosts {
+		nums = append(nums, w.requests(h))
+	}
+	counts := s.requestCells(w, cfg, nums)
+	d.Counted = counts != nil
+	d.Graphs = requestGraphs(w, hosts, nums)
+	if ssh := cfg != nil && cfg.Edge.SSH != nil; ssh || d.Graphs != nil {
+		trip := histChart{Label: rt.Label, Value: rt.Value, Sub: rt.Sub, Chart: w.line("Round trip", chart.UnitSeconds, rttAll, graphSize)}
+		d.Graphs = append(d.Graphs, trip)
+		if ssh {
+			d.Graphs = append(d.Graphs, edgeGraphs(w)...)
+		}
+	}
 
 	// The hostname table.
-	counts := s.requestCells(w, cfg)
-	d.Counted = counts != nil
 	for i, h := range hosts {
 		row := dashHost{Name: h, Href: s.hostHref(h), State: monitor.MapUnknown, Short: "Waiting for the first probe"}
 		if cfg != nil {

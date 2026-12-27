@@ -2,7 +2,7 @@
 // totals, from the counters the edge poll reads (monitor/traffic.go). The
 // Dashboard has a tile for each while SSH access is on, and the Edge page's
 // History section draws them, with the tunnel's uptime and the VPS's memory
-// and disk.
+// and disk, as the Dashboard's graphs do (dashgraphs.go).
 package main
 
 import (
@@ -217,36 +217,48 @@ func (s *server) edgeHistoryBody(cfg *config.Settings, rg rangeSpec) edgeHistory
 		return b
 	}
 
-	step := perStep(rg.Step)
-	line := func(label string, u chart.Unit, p []monitor.Point) template.HTML {
-		return chart.Line(chartSeries(label, u, rg.Step, p), chart.LineOptions{
-			Size: chart.Size{Width: 480, Height: 170}, Title: label + ", last " + rg.Label})
+	size := chart.Size{Width: 480, Height: 170}
+	b.Charts = []histChart{
+		w.dataChart("Data to visitors", monitor.MetricDataOut, size),
+		w.dataChart("Data from visitors", monitor.MetricDataIn, size),
+		w.shareChart("Memory", monitor.MetricEdgeMemUsed, size),
+		w.shareChart("Disk", monitor.MetricEdgeDiskUsed, size),
 	}
-	data := func(label string, m monitor.Metric) {
-		p := w.pts(m, "")
-		c := histChart{Label: label, Value: "–", Sub: noTraffic, Chart: line(label, chart.UnitBytes, p)}
-		if sum, first, ok := total(p); ok {
-			c.Value, c.Sub = bytesOf(sum), "in "+rg.Label+", drawn per "+step+countedSince(w.from, first, rg.Step)
-		}
-		b.Charts = append(b.Charts, c)
-	}
-	ratio := func(label string, m monitor.Metric) {
-		p := w.pts(m, "")
-		c := histChart{Label: label, Value: "–", Sub: "no reading in this range yet", Chart: line(label, chart.UnitRatio, p)}
-		if vs := values(p); len(vs) > 0 {
-			c.Value, c.Sub = wholePercent(vs[len(vs)-1]), "in use at the last reading · "+wholePercent(maxOf(vs))+" at most"
-		}
-		b.Charts = append(b.Charts, c)
-	}
-	data("Data to visitors", monitor.MetricDataOut)
-	data("Data from visitors", monitor.MetricDataIn)
-	ratio("Memory", monitor.MetricEdgeMemUsed)
-	ratio("Disk", monitor.MetricEdgeDiskUsed)
 	if sent, _, ok := total(w.pts(monitor.MetricVPSSent, "")); ok {
 		got, _, _ := total(w.pts(monitor.MetricVPSReceived, ""))
 		b.VPS = "The VPS as a whole sent " + bytesOf(sent) + " and received " + bytesOf(got) + "."
 	}
 	return b
+}
+
+// line draws p over the window.
+func (w window) line(label string, u chart.Unit, p []monitor.Point, size chart.Size) template.HTML {
+	return chart.Line(chartSeries(label, u, w.rg.Step, p), chart.LineOptions{Size: size, Title: label + ", last " + w.rg.Label})
+}
+
+// dataChart draws a count of bytes.
+func (w window) dataChart(label string, m monitor.Metric, size chart.Size) histChart {
+	p := w.pts(m, "")
+	c := histChart{Label: label, Value: "–", Sub: noTraffic, Chart: w.line(label, chart.UnitBytes, p, size)}
+	if sum, first, ok := total(p); ok {
+		c.Value, c.Sub = bytesOf(sum), "in "+w.rg.Label+", drawn per "+perStep(w.rg.Step)+countedSince(w.from, first, w.rg.Step)
+	}
+	return c
+}
+
+// shareChart draws how full something of the VPS's is.
+func (w window) shareChart(label string, m monitor.Metric, size chart.Size) histChart {
+	return w.levelChart(label, m, chart.UnitRatio, size, "in use at the last reading", wholePercent)
+}
+
+// levelChart draws a reading: the last one, what it is, and the highest.
+func (w window) levelChart(label string, m monitor.Metric, u chart.Unit, size chart.Size, what string, write func(float64) string) histChart {
+	p := w.pts(m, "")
+	c := histChart{Label: label, Value: "–", Sub: "no reading in this range yet", Chart: w.line(label, u, p, size)}
+	if vs := values(p); len(vs) > 0 {
+		c.Value, c.Sub = write(vs[len(vs)-1]), what+" · "+write(maxOf(vs))+" at most"
+	}
+	return c
 }
 
 // perStep writes a chart's step: "15 minutes", "hour", "6 hours".

@@ -158,14 +158,14 @@ type requestCell struct {
 
 // requestCells are the Dashboard's, one per hostname of cfg; nil without the
 // column.
-func (s *server) requestCells(w window, cfg *config.Settings) []requestCell {
+func (s *server) requestCells(w window, cfg *config.Settings, nums []requestNumbers) []requestCell {
 	if cfg == nil {
 		return nil
 	}
 	cells := make([]requestCell, len(cfg.Publish))
 	any := false
 	for i, p := range cfg.Publish {
-		n := w.requests(p.Hostname)
+		n := nums[i]
 		if !n.Any {
 			cells[i].Text = "–"
 			continue

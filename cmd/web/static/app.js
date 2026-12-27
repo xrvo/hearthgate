@@ -7,18 +7,15 @@
 // ---- Region swaps -------------------------------------------------------
 const toHTML = (() => {
   const tt = window.trustedTypes;
-  if (tt && tt.createPolicy) {
-    const p = tt.createPolicy("hg-swap", { createHTML: (s) => s });
-    return (s) => p.createHTML(s);
-  }
-  return (s) => s;
+  const p = tt && tt.createPolicy && tt.createPolicy("hg-swap", { createHTML: (s) => s });
+  return (s) => (p ? p.createHTML(s) : s);
 })();
 
 // controlKey finds a control again after a swap.
 const controlKey = (c) => [c.tagName, c.id, c.name, c.getAttribute("href"), c.form && c.form.getAttribute("action"), c.textContent.trim()].join("|");
 
 // swap is the only HTML sink: parses server-rendered HTML via hg-swap. New
-// ages alone are no change (tick keeps them), so buttons and scroll stay put.
+// ages alone are no change (tick keeps them), so buttons stay put.
 function swap(el, html) {
   const key = html.replace(/(data-since="[^"]*"[^>]*>)[^<]*/g, "$1");
   if (el._hgHtml === key) return false;
@@ -35,7 +32,9 @@ function swap(el, html) {
   }
   const ct = el.querySelector("[data-toast-id]"), nt = t.content.querySelector("[data-toast-id]");
   if (ct && nt && ct.getAttribute("data-toast-id") === nt.getAttribute("data-toast-id") && ct.className === nt.className) return false;
+  const left = [...el.querySelectorAll("[data-keep-scroll]")].map((s) => s.scrollLeft);
   el.replaceChildren(t.content);
+  el.querySelectorAll("[data-keep-scroll]").forEach((s, i) => { s.scrollLeft = left[i] || 0; });
   const again = focused && [...el.querySelectorAll("a, button, input, summary")].find((c) => controlKey(c) === focused);
   if (again) again.focus({ preventScroll: true });
   return true;

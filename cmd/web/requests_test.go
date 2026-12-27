@@ -154,7 +154,11 @@ func TestRequestsOnThePages(t *testing.T) {
 	fillRequests(d.store, "photos.example.com", d.now)
 	wantAll(t, "hostname", d.page(host), ">1,234<", ">23<", "3 failed (5xx) · 20 refused or not found (4xx)",
 		">20 ms<", "95% under 300 ms", ">6 MB<", "counted since")
-	wantAll(t, "dashboard", d.page("/"), `hgrid hreq hrow`, "1,234 · ", "3 failed", "Requests to photos.example.com")
+	wantAll(t, "dashboard", d.page("/"), `hgrid hreq hrow`, "1,234 · ", "3 failed", "Requests to photos.example.com",
+		"to all hostnames", "Time to answer", "20 refused or not found (4xx)")
+	fillRequests(d.store, "docs.example.com", d.now)
+	wantAll(t, "two hostnames", d.page("/"), `<strong class="tv">2,468</strong>`, `<strong class="tv">46</strong>`)
+	d.store.SetSeries(monitor.Series{Metric: monitor.MetricRequests, Hostname: "docs.example.com"}, nil)
 
 	// Off: the numbers stay while they are in the range.
 	if err := os.Remove(filepath.Join(d.s.dir, project.CaddyRequestsFile)); err != nil {

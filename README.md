@@ -110,7 +110,7 @@ Monitoring hubs at home, such as [Beszel](https://beszel.dev), can reach agents 
 
 The **Dashboard** shows, measured from home, whether a visitor can reach each hostname and, if not, which hop is broken: the tunnel, the edge's files, each agent, or the hostname itself. When something fails it says what to do. See [Troubleshooting](https://hearthgate.io/docs/guides/troubleshooting/) for each message.
 
-It also keeps a history of outages and, with SSH access, of the data that goes through the tunnel. The **Edge** page adds the tunnel's uptime and the VPS's memory and disk. If your provider includes a monthly amount of traffic, enter it under **Settings → Monitoring** to see how much is used. These are totals that the VPS counts, and a taken-over VPS could report wrong ones.
+It also keeps a history of outages and of the tunnel's uptime, and with SSH access it draws the data that goes through the tunnel and the VPS's memory, disk and load. If your provider includes a monthly amount of traffic, enter it under **Settings → Monitoring** to see how much is used. These are totals that the VPS counts, and a taken-over VPS could report wrong ones.
 
 **Settings → Monitoring** can also count requests: how many each hostname gets, how many fail, how long the answers take and how much they send. It is off until you turn it on. Caddy at home then writes a line for each request with the time, the hostname, the status, the sizes and the duration, and Hearthgate counts the lines. The visitor's address, the page and the headers are left out before a line is written, and at most 20 MB of lines are kept. On or off, Caddy's own log (`docker compose logs caddy`) names the address and the page of a request whose app didn't answer.
 

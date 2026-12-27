@@ -974,3 +974,13 @@ form.fld > .hint + fieldset, form.fld > .hint + label { margin-top: 12px; }
 .lockcheck { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; }
 .lockcheck p { margin: 0; }
 .lockline .lockcheck { flex: 1 1 100%; margin-top: 0; }
+
+/* ---- UX27 ---- */
+/* The Dashboard's graphs: three a row, and on a phone one row to swipe. */
+.histgrid.graphs { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); margin-top: 0; }
+.graphs > .hist > .gline { flex: 1; align-content: flex-start; }
+@media (max-width: 600px) {
+  .histgrid.graphs { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 86%; gap: 20px; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 6px; }
+  .graphs > .hist { scroll-snap-align: start; }
+  .graphs .chart-axis { font-size: 13px; }
+}
