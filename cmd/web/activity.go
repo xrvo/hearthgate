@@ -3,7 +3,7 @@
 //
 //	GET /activity            ?filter=problems|changes|operations|certificates  ?day=2006-01-02
 //
-// Days are UTC days, like every time in the UI. The strip always covers the
+// Days are days in the browser's time zone, like every time in the UI (zone.go). The strip always covers the
 // last 30 days and ignores the filter: a day is broken when a hostname or the
 // tunnel went down in it, a warning when a certificate wasn't renewing, and
 // good otherwise. The list is a live region: new events appear as they
@@ -36,7 +36,7 @@ func activityLiveView() view.View[*server] {
 	return view.View[*server]{Name: activityLiveName, Params: []string{"filter", "day"}, Regions: []view.Region[*server]{
 		{ID: "activity-body", On: monitor.ChangeEvents,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-				return s.fragment("activity/index", "activity-body", s.activityData(in.Params["filter"], in.Params["day"]))
+				return s.fragment("activity/index", "activity-body", s.activityData(in.Params["filter"], in.Params["day"], s.nowIn(in.Zone)))
 			}},
 	}}
 }
@@ -81,17 +81,18 @@ type activityData struct {
 	DayText string
 	Days    []activityDay
 	Strip   template.HTML
-	Stored  bool // the store is wired
-	Total   int  // events in the 30 days, before the filter
+	Stored  bool   // the store is wired
+	Zone    string // which zone the times are in
+	Total   int    // events in the 30 days, before the filter
 }
 
 func (s *server) activityPage(w http.ResponseWriter, r *http.Request) {
-	d := s.activityData(r.URL.Query().Get("filter"), r.URL.Query().Get("day"))
+	d := s.activityData(r.URL.Query().Get("filter"), r.URL.Query().Get("day"), s.nowFor(r))
 	s.render(w, r, http.StatusOK, "activity/index", page{Title: "Activity", Nav: "activity", Data: d,
 		Live: s.liveOn(activityLiveName, map[string]string{"filter": d.Filter, "day": d.Day})})
 }
 
-func (s *server) activityData(filter, only string) *activityData {
+func (s *server) activityData(filter, only string, now time.Time) *activityData {
 	d := &activityData{Filters: make([]activityFilter, len(activityFilters)), Stored: s.store != nil}
 	copy(d.Filters, activityFilters)
 	cur := 0
@@ -103,8 +104,8 @@ func (s *server) activityData(filter, only string) *activityData {
 	d.Filters[cur].Current = true
 	d.Filter = d.Filters[cur].Key
 
-	now := s.now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	d.Zone = zoneNote(now.Location())
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	first := today.AddDate(0, 0, -(activityDays - 1))
 	var events []monitor.Event
 	if s.store != nil {
@@ -112,25 +113,25 @@ func (s *server) activityData(filter, only string) *activityData {
 	}
 	d.Total = len(events)
 
-	if day, err := time.Parse(activityDayLayout, only); err == nil && !day.Before(first) && !day.After(today) {
+	if day, err := time.ParseInLocation(activityDayLayout, only, now.Location()); err == nil && !day.Before(first) && !day.After(today) {
 		d.Day, d.DayText = day.Format(activityDayLayout), day.Format("Monday 2 January")
 	}
 
 	d.Strip = activityStrip(events, first)
-	d.Days = groupEvents(events, d.Filters[cur].Cat, d.Day)
+	d.Days = groupEvents(events, d.Filters[cur].Cat, d.Day, now.Location())
 	return d
 }
 
 // groupEvents puts the events that pass the filter into days, newest first,
 // keeping only day when it is set.
-func groupEvents(events []monitor.Event, cat monitor.Category, only string) []activityDay {
+func groupEvents(events []monitor.Event, cat monitor.Category, only string, loc *time.Location) []activityDay {
 	var out []activityDay
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
 		if cat != "" && e.Kind.Category() != cat {
 			continue
 		}
-		at := e.At.UTC()
+		at := e.At.In(loc)
 		date := at.Format(activityDayLayout)
 		if only != "" && date != only {
 			continue
@@ -138,11 +139,17 @@ func groupEvents(events []monitor.Event, cat monitor.Category, only string) []ac
 		if len(out) == 0 || out[len(out)-1].Date != date {
 			out = append(out, activityDay{Date: date, Label: at.Format("Monday 2 January")})
 		}
-		title, detail, st := describeEvent(e)
+		title, detail, st := describeEvent(e, loc)
 		last := &out[len(out)-1]
 		last.Events = append(last.Events, activityEvent{Time: at.Format("15:04"), Title: title, Detail: detail, Class: st.Class(), Word: eventWord(st)})
 	}
 	return out
+}
+
+// dayNumber counts the days in t's own zone, where one may have 23 or 25 hours.
+func dayNumber(t time.Time) int {
+	y, m, d := t.Date()
+	return int(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / 86400)
 }
 
 // activityStrip is the 30-day strip, one slot per day from first.
@@ -150,7 +157,7 @@ func activityStrip(events []monitor.Event, first time.Time) template.HTML {
 	type tally struct{ n, down, warn, surge int }
 	days := make([]tally, activityDays)
 	for _, e := range events {
-		i := int(e.At.UTC().Sub(first) / (24 * time.Hour))
+		i := dayNumber(e.At.In(first.Location())) - dayNumber(first)
 		if i < 0 || i >= activityDays {
 			continue
 		}
@@ -205,7 +212,7 @@ var hopWords = map[project.Hop]string{
 // describeEvent is an event as a title, a detail line and a status. The
 // Message of an event is trusted wording from its producer; the template
 // escapes it anyway.
-func describeEvent(e monitor.Event) (title, detail string, st chart.Status) {
+func describeEvent(e monitor.Event, loc *time.Location) (title, detail string, st chart.Status) {
 	files := func() string {
 		switch n := len(e.Files); {
 		case n == 1:
@@ -229,9 +236,9 @@ func describeEvent(e monitor.Event) (title, detail string, st chart.Status) {
 	case monitor.EventTunnelUp:
 		return "The tunnel is up again", "", chart.StatusGood
 	case monitor.EventCertRenewed:
-		return "Certificate renewed for " + e.Hostname, "Now valid until " + e.Expiry.UTC().Format("2 Jan 2006"), chart.StatusGood
+		return "Certificate renewed for " + e.Hostname, "Now valid until " + e.Expiry.In(loc).Format("2 Jan 2006"), chart.StatusGood
 	case monitor.EventCertNotRenewing:
-		return "Certificate for " + e.Hostname + " isn't renewing", "It expires " + e.Expiry.UTC().Format("2 Jan 2006"), chart.StatusWarning
+		return "Certificate for " + e.Hostname + " isn't renewing", "It expires " + e.Expiry.In(loc).Format("2 Jan 2006"), chart.StatusWarning
 	case monitor.EventDNSChanged:
 		if len(e.Addrs) == 0 {
 			return e.Hostname + " no longer resolves", "", chart.StatusWarning

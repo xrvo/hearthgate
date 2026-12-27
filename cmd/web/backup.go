@@ -206,7 +206,7 @@ func (s *server) backupDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Disposition", `attachment; filename="hearthgate-`+now.Format("20060102-1504")+backup.FileExt+`"`)
+	h.Set("Content-Disposition", `attachment; filename="hearthgate-`+now.In(zoneOf(r)).Format("20060102-1504")+backup.FileExt+`"`)
 	h.Set("Cache-Control", "no-store")
 	w.Write(out)
 	s.log.Printf("backup: made a backup of %d files", len(files))
@@ -489,7 +489,7 @@ func summarize(c *config.Settings) settingsSummary {
 // madeText is when a backup was made and how long ago. The date comes from
 // the backup.
 func madeText(made, now time.Time) string {
-	text := made.UTC().Format("2 Jan 2006, 15:04") + " UTC"
+	text := stamp(made.In(now.Location()))
 	switch d := now.Sub(made); {
 	case d < -5*time.Minute:
 		return text + " (later than the clock here)"
@@ -512,9 +512,9 @@ func (h *heldBackup) fingerprint(files map[string][]byte, errs map[string]error)
 }
 
 // confirmView describes h and what it replaces, from the files as they are.
-func (s *server) confirmView(h *heldBackup) *restoreConfirm {
+func (s *server) confirmView(h *heldBackup, now time.Time) *restoreConfirm {
 	files, errs := s.readBackupFiles()
-	c := &restoreConfirm{ID: h.ID, Current: h.fingerprint(files, errs), Made: madeText(h.rs.Created, s.now()), Backup: summarize(h.rs.parsed)}
+	c := &restoreConfirm{ID: h.ID, Current: h.fingerprint(files, errs), Made: madeText(h.rs.Created, now), Backup: summarize(h.rs.parsed)}
 	// change says what happens to the file here called name when the backup
 	// has want (nil: it has none).
 	change := func(name string, want []byte, replaced string) string {
@@ -556,7 +556,7 @@ func (s *server) confirmView(h *heldBackup) *restoreConfirm {
 }
 
 func (s *server) renderConfirm(w http.ResponseWriter, r *http.Request, status int, h *heldBackup, problem string) {
-	s.renderRestoreView(w, r, status, &restoreView{Err: problem, Confirm: s.confirmView(h)})
+	s.renderRestoreView(w, r, status, &restoreView{Err: problem, Confirm: s.confirmView(h, s.nowFor(r))})
 }
 
 // restoreGone answers when the session has no opened backup.
@@ -631,8 +631,8 @@ func (s *server) restoreConfirmed(w http.ResponseWriter, r *http.Request) {
 	}
 	topics.Notify(monitorChanges)
 
-	text := "The settings and keys of the backup made " + rs.Created.Format("2 Jan 2006, 15:04") +
-		" UTC are back, and the home files were written again from them. Home’s WireGuard and Caddy pick them up by themselves within a few seconds."
+	text := "The settings and keys of the backup made " + stamp(rs.Created.In(zoneOf(r))) +
+		" are back, and the home files were written again from them. Home’s WireGuard and Caddy pick them up by themselves within a few seconds."
 	s.message(w, r, http.StatusOK, "Restored", text)
 }
 

@@ -879,12 +879,12 @@ func TestWizardStaysOpenOnSamplesFromBeforeGenerate(t *testing.T) {
 	wz.genEnd = time.Time{}
 	wz.mu.Unlock()
 	cfg := parseOK(t, w.configText())
-	if watch := wz.watch(cfg, false); !watch.Done || !watch.Fresh {
+	if watch := wz.watch(cfg, false, nil); !watch.Done || !watch.Fresh {
 		t.Errorf("after restart with zero genEnd, fresh samples not recognised: Done=%v Fresh=%v", watch.Done, watch.Fresh)
 	}
 	w.store.AddProbe(monitor.ProbeSample{Hostname: wizHost, At: now.Add(-time.Second), Up: true, Connect: 40 * time.Millisecond, TLS: 80 * time.Millisecond,
 		CertExpiry: now.Add(80 * 24 * time.Hour), DNS: monitor.DNSEdge})
-	if watch := wz.watch(cfg, false); !watch.Done || watch.Fresh {
+	if watch := wz.watch(cfg, false, nil); !watch.Done || watch.Fresh {
 		t.Errorf("after restart with zero genEnd, pre-edge-applied sample counted as fresh: Done=%v Fresh=%v", watch.Done, watch.Fresh)
 	}
 }
@@ -995,7 +995,7 @@ func TestTimedOutInstallSettlesOnceHomeConnects(t *testing.T) {
 	// watch read the store (which settles the wait when home connected).
 	install := func() wizInstallState {
 		t.Helper()
-		w.s.wizard().watch(cfg, true)
+		w.s.wizard().watch(cfg, true, nil)
 		return w.s.wizard().lastInstall()
 	}
 

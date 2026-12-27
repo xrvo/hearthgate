@@ -34,20 +34,25 @@ func TestLineTinySizeHasNoNegativeExtent(t *testing.T) {
 	}
 }
 
-// TestChartTimesAreUTC: the same instants in another zone draw the same.
-func TestChartTimesAreUTC(t *testing.T) {
+// TestChartTimesFollowTheirZone: times are written in the zone they come in,
+// the browser's (cmd/web/zone.go); the drawing is the same.
+func TestChartTimesFollowTheirZone(t *testing.T) {
 	s := series("Round trip", UnitSeconds, time.Hour, 0.04, 0.05, 0.06)
-	z := s
-	z.Points = append([]Point(nil), s.Points...)
 	zone := time.FixedZone("X", 5*3600+1800)
-	for i := range z.Points {
-		z.Points[i].T = z.Points[i].T.In(zone)
+	utc, there := t0.UTC().Format("15:04"), t0.In(zone).Format("15:04")
+	a := string(Line(s, LineOptions{}))
+	for i := range s.Points {
+		s.Points[i].T = s.Points[i].T.In(zone)
 	}
-	if a, b := Line(s, LineOptions{}), Line(z, LineOptions{}); a != b {
-		t.Error("Line depends on the points' zone")
+	b := string(Line(s, LineOptions{}))
+	if !strings.Contains(a, utc) || strings.Contains(a, there) || !strings.Contains(b, there) || strings.Contains(b, utc) {
+		t.Errorf("Line's times: UTC %s, zone %s\n%s\n%s", utc, there, a, b)
 	}
-	slots := []Slot{{From: t0.In(zone), Status: StatusGood, Label: "x"}}
-	if a, b := UptimeStrip("u", slots, Size{}), UptimeStrip("u", []Slot{{From: t0, Status: StatusGood, Label: "x"}}, Size{}); a != b {
-		t.Error("UptimeStrip depends on the slots' zone")
+	if strings.Count(a, "<path") != strings.Count(b, "<path") {
+		t.Error("the line depends on the zone")
+	}
+	strip := string(UptimeStrip("u", []Slot{{From: t0.In(zone), Status: StatusGood, Label: "x"}}, Size{}))
+	if !strings.Contains(strip, t0.In(zone).Format("2 Jan 2006 15:04")) {
+		t.Errorf("UptimeStrip's time: %s", strip)
 	}
 }

@@ -92,7 +92,7 @@ func TestNoMonitoringBeforeSetup(t *testing.T) {
 	if m := w.s.dashMap(nil); m.Caption != "Not set up yet" || m.Broken != nil || m.Tunnel.State == monitor.MapBad {
 		t.Errorf("map before setup: %q, broken %+v, tunnel %v", m.Caption, m.Broken, m.Tunnel.State)
 	}
-	if d := w.s.dashStatus(nil, ""); d.Title != "Not set up yet" || d.State != monitor.MapUnknown || !d.Setup {
+	if d := w.s.dashStatus(nil, "", w.s.now()); d.Title != "Not set up yet" || d.State != monitor.MapUnknown || !d.Setup {
 		t.Errorf("status before setup: %+v", d)
 	}
 	q := quietStore{HistoryStore: monitor.NewHistoryStore(monitor.StoreOptions{}), done: w.s.setupDone}

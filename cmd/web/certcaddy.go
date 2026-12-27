@@ -67,11 +67,11 @@ func publishedNames(cfg *config.Settings) []string {
 
 // certCause is Caddy's reason host has no certificate, in a sentence, and
 // the problem as the authority put it; ok is false when the log has none.
-func (s *server) certCause(cfg *config.Settings, host string) (text, raw string, ok bool) {
+func (s *server) certCause(cfg *config.Settings, host string, now time.Time) (text, raw string, ok bool) {
 	if cfg == nil {
 		return "", "", false
 	}
-	return project.CertCause(certLogs(cfg)[host], host, cfg.TLS.CA, s.now())
+	return project.CertCause(certLogs(cfg)[host], host, cfg.TLS.CA, now)
 }
 
 // withCertCause adds Caddy's reason to a failing endpoint finding: the
@@ -215,8 +215,7 @@ func (s *server) autoKicked(cfg *config.Settings) {
 
 // kickRefusal says why a kick can't happen now, or ""; limited says the
 // reason is Let's Encrypt's rate limit.
-func (s *server) kickRefusal(cfg *config.Settings, auto bool) (why string, limited bool) {
-	now := s.now()
+func (s *server) kickRefusal(cfg *config.Settings, auto bool, now time.Time) (why string, limited bool) {
 	if !s.setupDone() {
 		return "The setup isn’t finished: Caddy asks for certificates once the wizard sees the path.", false
 	}
@@ -241,14 +240,14 @@ func (s *server) kickRefusal(cfg *config.Settings, auto bool) (why string, limit
 // false when caddy.json has changes waiting for Apply (Caddy tries again
 // when Apply writes them).
 func (s *server) kickCaddy(ctx context.Context, cfg *config.Settings, auto bool) (written bool, err error) {
-	if why, _ := s.kickRefusal(cfg, auto); why != "" {
+	if why, _ := s.kickRefusal(cfg, auto, s.now()); why != "" {
 		return false, errKick{why}
 	}
 	if !s.opLock.TryLock() {
 		return false, errKick{"Another operation is running. Try again once it has finished."}
 	}
 	defer s.opLock.Unlock()
-	if why, _ := s.kickRefusal(cfg, auto); why != "" {
+	if why, _ := s.kickRefusal(cfg, auto, s.now()); why != "" {
 		return false, errKick{why}
 	}
 	written, err = s.ops.project().KickCaddy(ctx, cfg, s.now())
@@ -311,18 +310,18 @@ type hostRetry struct {
 	More string // the authority's own words
 }
 
-func (s *server) hostRetry(cfg *config.Settings, host string) hostRetry {
+func (s *server) hostRetry(cfg *config.Settings, host string, now time.Time) hostRetry {
 	logs := certLogs(cfg)
 	if cfg == nil || !s.certFailing(logs, host) {
 		return hostRetry{}
 	}
 	r := hostRetry{Show: true, Can: true, Text: "The last check found no valid certificate."}
-	if text, raw, ok := project.CertCause(logs[host], host, cfg.TLS.CA, s.now()); ok {
+	if text, raw, ok := project.CertCause(logs[host], host, cfg.TLS.CA, now); ok {
 		r.Text, r.More = text, raw
 	}
-	if why, limited := s.kickRefusal(cfg, false); why != "" {
+	if why, limited := s.kickRefusal(cfg, false, now); why != "" {
 		r.Can = false
-		if !limited || !logs[host].RateLimited(s.now()) { // the cause says it already
+		if !limited || !logs[host].RateLimited(now) { // the cause says it already
 			r.Text += " " + why
 		}
 	}

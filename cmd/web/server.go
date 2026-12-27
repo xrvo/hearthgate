@@ -567,7 +567,8 @@ func (s *server) readEdgeSSH() bool {
 type liveRequest struct {
 	View view.View[*server]
 	// Input.Params holds only the view's declared parameters, first value
-	// each; Input.CSRF is the session's token.
+	// each; Input.CSRF is the session's token,
+	// Input.Zone the browser's time zone.
 	Input   view.Input
 	Session view.SessionID
 }
@@ -597,7 +598,7 @@ func (s *server) live(w http.ResponseWriter, r *http.Request) {
 	r2.RequestURI = r2.URL.RequestURI()
 	r2.Form, r2.PostForm = nil, nil
 	sess := mustSession(r)
-	serveLive(s, w, r2, liveRequest{View: v, Input: view.Input{Params: params, CSRF: sess.csrf}, Session: sess.id})
+	serveLive(s, w, r2, liveRequest{View: v, Input: view.Input{Params: params, CSRF: sess.csrf, Zone: zoneOf(r)}, Session: sess.id})
 }
 
 // sessionAlive reports whether the session id is still signed in.
@@ -764,7 +765,9 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 		p.CSRF, p.SignedIn = sess.csrf, true
 		p.NotSetUp = !s.setupDone()
 		s.decorate(r, &p)
-		p.Update = s.updates.view()
+		if p.Update = s.updates.view(); p.Update != nil {
+			p.Update.Checked = p.Update.Checked.In(zoneOf(r))
+		}
 		p.Route = s.route
 		if name == dashPage || name == "edge/index" {
 			p.Tunnel = s.tunnelView(p.CSRF)

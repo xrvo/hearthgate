@@ -252,7 +252,7 @@ func TestDashboardAndChecksNameCaddysReason(t *testing.T) {
 	useTLSLog(t, connReset(wizHost, w.s.now())...)
 	w.pathUp()
 	cfg, _ := w.s.dashConfig()
-	d := w.s.dashStatus(cfg, "")
+	d := w.s.dashStatus(cfg, "", w.s.now())
 	if !strings.Contains(d.Sub, "Let's Encrypt couldn't reach "+wizHost+" through the edge (connection reset).") {
 		t.Errorf("status line %q / %q", d.Title, d.Sub)
 	}
@@ -404,7 +404,7 @@ func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
 
 	// kickRefusal does not mutate auto-kick state.
 	for i := range 2 {
-		if why, limited := w.s.kickRefusal(cfg, true); why != "" || limited {
+		if why, limited := w.s.kickRefusal(cfg, true, w.s.now()); why != "" || limited {
 			t.Fatalf("call %d: kickRefusal = %q, %v", i+1, why, limited)
 		}
 	}
@@ -428,7 +428,7 @@ func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
 		t.Fatalf("kick right after opLock released = %v, %v", written, err)
 	}
 	// Now the cooldown IS active.
-	if why, _ := w.s.kickRefusal(cfg, true); why == "" {
+	if why, _ := w.s.kickRefusal(cfg, true, w.s.now()); why == "" {
 		t.Error("auto-kick cooldown not active after successful kick")
 	}
 
@@ -444,7 +444,7 @@ func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
 	if err != nil || written {
 		t.Fatalf("kick with pending changes = %v, %v; want false, nil", written, err)
 	}
-	if why, _ := w.s.kickRefusal(cfg, true); why != "" {
+	if why, _ := w.s.kickRefusal(cfg, true, w.s.now()); why != "" {
 		t.Errorf("auto-kick cooldown burned when KickCaddy didn't write: %q", why)
 	}
 
@@ -466,7 +466,7 @@ func TestAutoKickCooldownNotBurnedOnRefusalOrFailure(t *testing.T) {
 	if err == nil || written {
 		t.Fatalf("kick against symlinked caddy dir = %v, %v; want error", written, err)
 	}
-	if why, _ := wErr.s.kickRefusal(cfgErr, true); why != "" {
+	if why, _ := wErr.s.kickRefusal(cfgErr, true, wErr.s.now()); why != "" {
 		t.Errorf("auto-kick cooldown burned after KickCaddy error: %q", why)
 	}
 }
@@ -510,10 +510,10 @@ func TestAutoKickGapGrows(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := w.s.now()
-	if why, _ := w.s.kickRefusal(cfg, true); !strings.Contains(why, "the next automatic try waits until") {
+	if why, _ := w.s.kickRefusal(cfg, true, w.s.now()); !strings.Contains(why, "the next automatic try waits until") {
 		t.Errorf("refusal = %q", why)
 	}
-	if why, _ := w.s.kickRefusal(cfg, false); why != "" {
+	if why, _ := w.s.kickRefusal(cfg, false, w.s.now()); why != "" {
 		t.Errorf("the button waits too: %q", why)
 	}
 
@@ -524,7 +524,7 @@ func TestAutoKickGapGrows(t *testing.T) {
 		c := *cfg
 		c.Publish = slices.Clone(cfg.Publish)
 		change(&c)
-		why, _ := w.s.kickRefusal(&c, true)
+		why, _ := w.s.kickRefusal(&c, true, w.s.now())
 		return why == ""
 	}
 	for name, c := range map[string]struct {

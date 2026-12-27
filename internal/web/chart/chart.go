@@ -30,7 +30,7 @@ const (
 	UnitCount               // how many: "1,234"
 )
 
-// Point is one value of a Series.
+// Point is one value of a Series. Its time is written in T's own zone.
 type Point struct {
 	T     time.Time // the start of the step it stands for
 	V     float64   // ignored when Valid is false
@@ -140,7 +140,7 @@ type LineOptions struct {
 	Title string // the figure's caption, and what the table twin's summary names
 }
 
-// Slot is one cell of an UptimeStrip.
+// Slot is one cell of an UptimeStrip. Its time is written in From's own zone.
 type Slot struct {
 	From   time.Time
 	Status Status

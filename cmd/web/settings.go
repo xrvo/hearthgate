@@ -102,6 +102,7 @@ func (s *server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 		d.Email = f.Doc.TLSEmail
 	}
 	d.Account = s.accountOf(mustSession(r))
+	d.Account.Since, d.Account.Expires = d.Account.Since.In(zoneOf(r)), d.Account.Expires.In(zoneOf(r))
 	s.render(w, r, status, "settings/index", page{Title: "Settings", Nav: "settings", Data: d})
 }
 

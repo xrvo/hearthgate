@@ -46,6 +46,7 @@ import (
 	"regexp"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/xrvo/hearthgate/internal/monitor"
 )
@@ -82,6 +83,9 @@ type Input struct {
 	// CSRF is the session's CSRF token, for forms inside the region, so a
 	// pushed region's forms post like the page's.
 	CSRF string
+	// Zone is the time zone the browser is in, for times written out; nil is
+	// UTC.
+	Zone *time.Location
 }
 
 // Region is one live piece of a page.

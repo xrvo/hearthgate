@@ -43,7 +43,7 @@
 <dt>Password</dt>
 <dd><a href="/password">Change password</a>. It signs out every other session.</dd>
 <dt>This session</dt>
-<dd>Signed in {{.Account.Since.Format "2 Jan 2006, 15:04"}} UTC; it ends by {{.Account.Expires.Format "2 Jan 2006, 15:04"}} UTC at the latest, or after an hour without activity.</dd>
+<dd>Signed in {{stamp .Account.Since}}; it ends by {{stamp .Account.Expires}} at the latest, or after an hour without activity.</dd>
 <dt>Other sessions</dt>
 <dd>{{if .Account.Others}}{{.Account.Others}} signed in elsewhere.{{else}}None.{{end}}</dd>
 </dl>

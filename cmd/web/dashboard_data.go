@@ -91,7 +91,7 @@ func (s *server) monitorSettings() monitor.Settings {
 }
 
 // window is a range laid out on the store's grid, ending with the step that
-// holds now.
+// holds now. Its times are in now's zone.
 type window struct {
 	rg   rangeSpec
 	from time.Time
@@ -99,7 +99,7 @@ type window struct {
 }
 
 func newWindow(r monitor.Reader, rg rangeSpec, now time.Time) window {
-	to := now.UTC().Truncate(rg.Step).Add(rg.Step)
+	to := now.Truncate(rg.Step).Add(rg.Step)
 	return window{rg: rg, from: to.Add(-time.Duration(rg.N) * rg.Step), r: r}
 }
 

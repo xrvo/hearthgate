@@ -351,7 +351,7 @@ func (s *server) checkCertAccount() {
 		if !logs[h].StuckAtPractice(cfg.TLS.CA) {
 			continue
 		}
-		if why, _ := s.kickRefusal(cfg, true); why != "" {
+		if why, _ := s.kickRefusal(cfg, true, s.now()); why != "" {
 			return
 		}
 		found, ready, err := s.lookupCAA(s.ctx, h, caaRetry, caaTimeout)

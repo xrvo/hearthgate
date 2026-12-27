@@ -52,7 +52,7 @@ func countedSince(from, first time.Time, step time.Duration) string {
 	if !first.After(from.Add(step)) {
 		return ""
 	}
-	return " · counted since " + first.UTC().Format("2 Jan")
+	return " · counted since " + first.In(from.Location()).Format("2 Jan")
 }
 
 // noTraffic is what stands for a number before two polls have been compared.
@@ -203,8 +203,7 @@ type histChart struct {
 	Chart             template.HTML
 }
 
-func (s *server) edgeHistoryBody(cfg *config.Settings, rg rangeSpec) edgeHistoryBody {
-	now := s.now()
+func (s *server) edgeHistoryBody(cfg *config.Settings, rg rangeSpec, now time.Time) edgeHistoryBody {
 	w := newWindow(s.reader(), rg, now)
 	b := edgeHistoryBody{Range: rg, Up: "–", UpSub: "no checks in this range yet", SSH: cfg.Edge.SSH != nil}
 

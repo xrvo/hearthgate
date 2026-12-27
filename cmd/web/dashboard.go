@@ -59,7 +59,7 @@ func dashboardView() view.View[*server] {
 			}},
 		region("dash-status", dashStore|view.TopicPending|view.TopicProgress, "dash-status", func(s *server, in view.Input) any {
 			cfg, why := s.dashConfig()
-			return s.dashStatus(cfg, why)
+			return s.dashStatus(cfg, why, s.nowIn(in.Zone))
 		}),
 		region("map", dashStore|view.TopicProgress, "map", func(s *server, in view.Input) any {
 			cfg, _ := s.dashConfig()
@@ -67,7 +67,7 @@ func dashboardView() view.View[*server] {
 		}),
 		region("dash-body", dashStore|monitor.ChangeEvents|monitor.ChangeRequests, "dash-body", func(s *server, in view.Input) any {
 			cfg, _ := s.dashConfig()
-			return s.dashBody(parseRange(in.Params["range"]), cfg)
+			return s.dashBody(parseRange(in.Params["range"]), cfg, s.nowIn(in.Zone))
 		}),
 	}}
 }
@@ -149,7 +149,7 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 		Surge:  s.surgeNotice(cfg, mustSession(r).csrf, rg.Key),
 		Lock:   s.lockView(cfg, mustSession(r).csrf, rg.Key),
 		Ranges: rangeLinks(rg),
-		Status: s.dashStatus(cfg, why), Map: s.dashMap(cfg), Body: s.dashBody(rg, cfg),
+		Status: s.dashStatus(cfg, why, s.nowFor(r)), Map: s.dashMap(cfg), Body: s.dashBody(rg, cfg, s.nowFor(r)),
 	}
 	s.render(w, r, http.StatusOK, dashPage, page{
 		Title: "Dashboard", Nav: "dashboard", Data: d,
@@ -191,7 +191,7 @@ func (s *server) dashMapWith(cfg *config.Settings, updating bool) monitor.MapSta
 	return m
 }
 
-func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
+func (s *server) dashStatus(cfg *config.Settings, why string, now time.Time) dashStatusData {
 	updating := s.setupDone() && s.edgeUpdating()
 	m := s.dashMapWith(cfg, updating)
 	d := dashStatusData{ConfigErr: why}
@@ -219,16 +219,16 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 	case m.Stalled:
 		d.State, d.Title, d.Sub = monitor.MapWarn, "No recent samples", "The numbers on this page are old. The monitor may have stopped."
 	case m.Broken != nil:
-		d.State, d.Title, d.Sub = monitor.MapBad, m.Broken.Where+" isn’t working", m.Broken.Message+s.noticeCause(cfg, m.Broken)
+		d.State, d.Title, d.Sub = monitor.MapBad, m.Broken.Where+" isn’t working", m.Broken.Message+s.noticeCause(cfg, m.Broken, now)
 	case m.Warning != nil:
-		d.State, d.Title, d.Sub = monitor.MapWarn, m.Warning.Where+" needs a look", m.Warning.Message+s.noticeCause(cfg, m.Warning)
+		d.State, d.Title, d.Sub = monitor.MapWarn, m.Warning.Where+" needs a look", m.Warning.Message+s.noticeCause(cfg, m.Warning, now)
 	case updating:
 		d.State, d.Title, d.Sub = monitor.MapUnknown, "Updating the edge", "Hearthgate is updating the edge and waiting for the next probe."
 	default:
 		d.State, d.Title = monitor.MapOK, "Everything is reachable"
 		d.Sub = plural(published, "hostname") + " answering through " + cfg.Edge.Address
 		if !latest.IsZero() {
-			d.Sub += " · probed " + agoSince(s.now(), latest)
+			d.Sub += " · probed " + agoSince(now, latest)
 		}
 	}
 	return d
@@ -236,18 +236,17 @@ func (s *server) dashStatus(cfg *config.Settings, why string) dashStatusData {
 
 // noticeCause is Caddy's reason, after a space, when the notice is a
 // hostname's certificate (or its gateway answer) and Caddy's TLS log has one.
-func (s *server) noticeCause(cfg *config.Settings, n *monitor.MapNotice) string {
+func (s *server) noticeCause(cfg *config.Settings, n *monitor.MapNotice, now time.Time) string {
 	if n.Hostname == "" || (n.Hop != project.HopCertificate && n.Hop != project.HopGateway) {
 		return ""
 	}
-	if text, _, ok := s.certCause(cfg, n.Hostname); ok {
+	if text, _, ok := s.certCause(cfg, n.Hostname, now); ok {
 		return " " + text
 	}
 	return ""
 }
 
-func (s *server) dashBody(rg rangeSpec, cfg *config.Settings) dashBodyData {
-	now := s.now()
+func (s *server) dashBody(rg rangeSpec, cfg *config.Settings, now time.Time) dashBodyData {
 	r := s.reader()
 	w := newWindow(r, rg, now)
 	d := dashBodyData{Range: rg, NoHosts: cfg == nil || len(cfg.Publish) == 0}

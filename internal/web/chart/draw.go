@@ -309,7 +309,7 @@ func yTicks(b *buf, sc scale, unit Unit, left, right float64) {
 func xLabels(b *buf, ax taxis, points []Point, y float64) {
 	layout := ax.axisLayout()
 	for _, i := range tickIndexes(ax.n) {
-		text(b, classAxis, ax.x(i), y, "middle", points[i].T.UTC().Format(layout))
+		text(b, classAxis, ax.x(i), y, "middle", points[i].T.Format(layout))
 	}
 }
 
@@ -420,7 +420,7 @@ func lineChart(s Series, opt LineOptions) template.HTML {
 	if n > 0 {
 		layout := ax.readoutLayout()
 		for i, p := range s.Points {
-			r := p.T.UTC().Format(layout) + " · " + formatPoint(p, s.Unit)
+			r := p.T.Format(layout) + " · " + formatPoint(p, s.Unit)
 			hit(&b, padLeft+float64(i)*ax.slot(), padTop, ax.slot(), axisBot-padTop, ax.x(i), r)
 		}
 	}
@@ -432,7 +432,7 @@ func lineChart(s Series, opt LineOptions) template.HTML {
 	tl := tableLayout(ax.step)
 	rows := make([][]string, 0, n)
 	for _, p := range s.Points {
-		rows = append(rows, []string{p.T.UTC().Format(tl), formatPoint(p, s.Unit)})
+		rows = append(rows, []string{p.T.Format(tl), formatPoint(p, s.Unit)})
 	}
 	table(&b, title, []string{"Time", s.Label}, rows)
 	b.w(`</figure>`)
@@ -472,13 +472,13 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 
 	layout := "2 Jan 2006"
 	for _, s := range slots {
-		if !s.From.IsZero() && s.From != s.From.Truncate(day) {
+		if h, m, _ := s.From.Clock(); h != 0 || m != 0 {
 			layout = "2 Jan 2006 15:04"
 		}
 	}
 	rows := make([][]string, 0, n)
 	for _, s := range slots {
-		rows = append(rows, []string{s.From.UTC().Format(layout), s.Status.Word(), s.Label})
+		rows = append(rows, []string{s.From.Format(layout), s.Status.Word(), s.Label})
 	}
 	table(&b, title, []string{"From", "Status", "Detail"}, rows)
 	b.w(`</figure>`)

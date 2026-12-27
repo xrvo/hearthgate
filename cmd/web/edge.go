@@ -473,7 +473,7 @@ func (s *server) edgePage(w http.ResponseWriter, r *http.Request) {
 	// Monitoring slots and live view.
 	v.Mon = s.edgeMon(cfg, v.CSRF)
 	rg := parseRange(q.Get("range"))
-	v.History = &edgeHistory{Ranges: rangeLinks(rg), Body: s.edgeHistoryBody(cfg, rg)}
+	v.History = &edgeHistory{Ranges: rangeLinks(rg), Body: s.edgeHistoryBody(cfg, rg, s.nowFor(r))}
 	s.render(w, r, http.StatusOK, "edge/index", page{Title: "Edge", Nav: "edge", Data: v, Live: s.liveOn(edgeLiveName, edgeLiveParams(q))})
 }
 

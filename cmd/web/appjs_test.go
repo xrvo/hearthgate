@@ -56,6 +56,13 @@ func TestAppJSHasOneHTMLSink(t *testing.T) {
 	}
 	rest := code[:i] + code[i+j:]
 
+	// The one cookie the script writes is the time zone (zone.go); it reads none.
+	const zone = `document.cookie = "` + zoneCookie + `=" + Intl.`
+	if n := strings.Count(rest, zone); n != 1 {
+		t.Errorf("app.js names the time zone %d times, want once", n)
+	}
+	rest = strings.Replace(rest, zone, "", 1)
+
 	for _, bad := range []string{
 		"innerHTML", "outerHTML", "insertAdjacentHTML", "insertAdjacentElement", "DOMParser",
 		"document.write", "createContextualFragment", "srcdoc", "setHTMLUnsafe", "parseHTMLUnsafe",

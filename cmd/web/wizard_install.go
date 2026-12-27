@@ -264,7 +264,7 @@ type wizItem struct{ ID, Label, Sub, State, More string } // More: the authority
 // regions: sub-step sub, or Generate's status page with "". how is the path
 // asked for when sub doesn't say. It returns an error when there is nothing
 // to install: the wizard is closed, or still at the draft.
-func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool) (*wizPage, error) {
+func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool, zone *time.Location) (*wizPage, error) {
 	ph, err := s.wizardPhase()
 	if err != nil {
 		return nil, err
@@ -303,7 +303,7 @@ func (s *server) wizardInstallPage(csrf, sub, how, user string, gen bool) (*wizP
 		in.Gen, in.GenText = "failed", genOp.Text
 	}
 	if genDone {
-		in.Watch = s.wizard().watch(cfg, how == "ssh")
+		in.Watch = s.wizard().watch(cfg, how == "ssh", zone)
 		q := url.Values{"setup": {"1"}}
 		if user == "" && s.edge().getTest() == nil {
 			user = "ubuntu" // the field's first value, so the command names it too
@@ -353,7 +353,7 @@ func errText(err error) string {
 // the path).
 func (s *server) setupInstall(w http.ResponseWriter, r *http.Request, ph wizPhase, sub string) {
 	q := r.URL.Query()
-	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, q.Get("how"), q.Get("user"), ph == phaseGenerate)
+	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, q.Get("how"), q.Get("user"), ph == phaseGenerate, zoneOf(r))
 	if err != nil {
 		s.log.Printf("setup: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "The setup can't show this step", sentence(err.Error()))
@@ -388,7 +388,7 @@ func (s *server) setupInstallSub(w http.ResponseWriter, r *http.Request) {
 // renderWizardInstall writes sub-step sub again with errs (a refused save
 // of its Advanced fields).
 func (s *server) renderWizardInstall(w http.ResponseWriter, r *http.Request, status int, sub, user string, errs fieldErrors) {
-	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, "", user, false)
+	pg, err := s.wizardInstallPage(mustSession(r).csrf, sub, "", user, false, zoneOf(r))
 	if err != nil {
 		s.log.Printf("setup: %v", err)
 		s.message(w, r, http.StatusInternalServerError, "The setup can't show this step", sentence(err.Error()))
@@ -445,7 +445,7 @@ func wizardLiveView() view.View[*server] {
 				if in.Params["sub"] != sub {
 					return "", nil // not on this page
 				}
-				pg, err := s.wizardInstallPage(in.CSRF, sub, "", "", in.Params["gen"] == "1")
+				pg, err := s.wizardInstallPage(in.CSRF, sub, "", "", in.Params["gen"] == "1", in.Zone)
 				if err != nil {
 					return "", nil // closed: nothing to show
 				}
@@ -812,9 +812,9 @@ func days2(n int) string {
 // watch reads the store and works out the checklist for cfg. ssh says
 // whether the user chose the SSH path. It also keeps the times the edge and
 // the tunnel were first seen, which decide when waiting turns into a problem.
-func (wz *wizard) watch(cfg *config.Settings, ssh bool) wizWatch {
+func (wz *wizard) watch(cfg *config.Settings, ssh bool, zone *time.Location) wizWatch {
 	s := wz.s
-	now := s.now()
+	now := s.nowIn(zone)
 	in := watchInput{Cfg: cfg, SSH: ssh, Now: now}
 	if len(cfg.Publish) > 0 {
 		in.Host = cfg.Publish[0].Hostname
@@ -948,7 +948,7 @@ func (wz *wizard) keepWatching() bool {
 			// Done counts only from samples taken after Generate, as in
 			// settle: an edge already answering (another stack on the same
 			// host, reused keys) must not close the wizard before its install.
-			if w := wz.watch(cfg, cfg.Edge.SSH != nil); !w.Done || !w.Fresh {
+			if w := wz.watch(cfg, cfg.Edge.SSH != nil, nil); !w.Done || !w.Fresh {
 				return true
 			}
 			wz.complete()
@@ -979,7 +979,7 @@ func (wz *wizard) settle() {
 	}
 	// Done must come from samples taken after Generate finished: a live edge
 	// with reused keys answers the same before the files were copied.
-	if w := wz.watch(cfg, false); !w.Done || !w.Fresh {
+	if w := wz.watch(cfg, false, nil); !w.Done || !w.Fresh {
 		return
 	}
 	wz.mu.Lock()

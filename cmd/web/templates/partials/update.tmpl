@@ -18,7 +18,7 @@ updatecheck.go has checked and cut them first. */}}
 <dt>This version</dt><dd class="mono">{{.Current}}</dd>
 <dt>Update check</dt><dd>{{if .On}}On{{else}}Off{{end}}</dd>
 {{- if .On}}
-<dt>Latest release</dt><dd>{{if .Latest}}<span class="mono">{{.Latest}}</span>{{with .Name}} ({{.}}){{end}}, checked {{.Checked.UTC.Format "2 Jan 2006, 15:04"}} UTC{{if .Dev}}: this build has no version to compare{{else if not .Newer}}: nothing newer{{end}}{{else}}Not checked yet{{end}}</dd>
+<dt>Latest release</dt><dd>{{if .Latest}}<span class="mono">{{.Latest}}</span>{{with .Name}} ({{.}}){{end}}, checked {{stamp .Checked}}{{if .Dev}}: this build has no version to compare{{else if not .Newer}}: nothing newer{{end}}{{else}}Not checked yet{{end}}</dd>
 {{- end}}
 </dl>
 {{- with .Problem}}

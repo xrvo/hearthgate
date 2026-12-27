@@ -107,7 +107,7 @@ func edgeLiveView() view.View[*server] {
 				if err != nil {
 					return "", nil
 				}
-				return s.partial("edge-history", s.edgeHistoryBody(cfg, parseRange(in.Params["range"])))
+				return s.partial("edge-history", s.edgeHistoryBody(cfg, parseRange(in.Params["range"]), s.nowIn(in.Zone)))
 			}},
 		{ID: "edge-tunnel", On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {

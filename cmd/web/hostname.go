@@ -37,20 +37,20 @@ func init() {
 }
 
 func hostnameView() view.View[*server] {
-	region := func(id string, on view.Topic, part string, data func(*server, string, rangeSpec) any) view.Region[*server] {
+	region := func(id string, on view.Topic, part string, data func(*server, string, rangeSpec, time.Time) any) view.Region[*server] {
 		return view.Region[*server]{ID: id, On: on,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
-				return s.fragment(hostPage, part, data(s, in.Params["name"], parseRange(in.Params["range"])))
+				return s.fragment(hostPage, part, data(s, in.Params["name"], parseRange(in.Params["range"]), s.nowIn(in.Zone)))
 			}}
 	}
 	return view.View[*server]{Name: hostViewName, Params: []string{"name", "range"}, Regions: []view.Region[*server]{
-		region("host-status", dashStore, "host-status", func(s *server, name string, rg rangeSpec) any {
+		region("host-status", dashStore, "host-status", func(s *server, name string, rg rangeSpec, now time.Time) any {
 			cfg, _ := s.dashConfig()
-			return s.hostStatus(name, cfg)
+			return s.hostStatus(name, cfg, now)
 		}),
-		region("host-body", dashStore|monitor.ChangeEvents|monitor.ChangeRequests, "host-body", func(s *server, name string, rg rangeSpec) any {
+		region("host-body", dashStore|monitor.ChangeEvents|monitor.ChangeRequests, "host-body", func(s *server, name string, rg rangeSpec, now time.Time) any {
 			cfg, _ := s.dashConfig()
-			return s.hostBody(name, rg, cfg)
+			return s.hostBody(name, rg, cfg, now)
 		}),
 	}}
 }
@@ -137,7 +137,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	cfg, _ := s.dashConfig()
 	d := hostData{Name: name, CSRF: mustSession(r).csrf, Msg: hostMessages[q.Get("msg")]}
 	d.Ranges = rangeLinks(rg)
-	d.Status, d.Body = s.hostStatus(name, cfg), s.hostBody(name, rg, cfg)
+	d.Status, d.Body = s.hostStatus(name, cfg, s.nowFor(r)), s.hostBody(name, rg, cfg, s.nowFor(r))
 	if !d.Status.Known {
 		s.render(w, r, http.StatusNotFound, hostPage, page{Title: "Hostname", Nav: "hostnames", Data: d})
 		return
@@ -146,7 +146,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	d.Name = name
 	d.Method = hostMethod{HandshakeOnly: slices.Contains(s.monitorSettings().HandshakeOnly, name), Can: s.control != nil}
 	d.Remove = s.hostRemove()
-	d.Retry = s.hostRetry(cfg, name)
+	d.Retry = s.hostRetry(cfg, name, s.nowFor(r))
 	d.CAA = s.hostCAA(r.Context(), cfg, name, mustSession(r).csrf)
 	s.render(w, r, http.StatusOK, hostPage, page{
 		Title: name, Nav: "hostnames", Data: d,
@@ -210,14 +210,13 @@ func hostEntry(cfg *config.Settings, name string) int {
 
 // hostStatus is the status region: the pill and the hop checklist, from the
 // latest probe.
-func (s *server) hostStatus(name string, cfg *config.Settings) hostStatusData {
+func (s *server) hostStatus(name string, cfg *config.Settings, now time.Time) hostStatusData {
 	d := hostStatusData{Name: name}
 	if cfg == nil || hostEntry(cfg, name) < 0 {
 		return d
 	}
 	d.Name = cfg.Publish[hostEntry(cfg, name)].Hostname
 	d.Known, d.Target = true, cfg.Publish[hostEntry(cfg, name)].Target.String()
-	now := s.now()
 	set := s.monitorSettings()
 	for _, a := range s.dashMap(cfg).Apps {
 		if a.Hostname == d.Name {
@@ -237,7 +236,7 @@ func (s *server) hostStatus(name string, cfg *config.Settings) hostStatusData {
 	d.Hops = hopRows(cfg, p, ok, set.Stale(monitor.SourceProbe, p.At, now), handshake)
 	// Where the certificate fails, Caddy's own reason first.
 	if row := &d.Hops[3]; row.State == monitor.MapBad || row.State == monitor.MapWarn {
-		if text, raw, ok := s.certCause(cfg, d.Name); ok {
+		if text, raw, ok := s.certCause(cfg, d.Name, now); ok {
 			row.Hints = append([]string{text}, row.Hints...)
 			row.More = strings.TrimSpace(raw + " " + row.More)
 		}
@@ -358,7 +357,7 @@ func hopRows(cfg *config.Settings, p monitor.ProbeSample, have, stale, handshake
 }
 
 // hostBody is the body region: availability, the tiles and the charts.
-func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostBodyData {
+func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings, now time.Time) hostBodyData {
 	d := hostBodyData{Range: rg}
 	i := -1
 	if cfg != nil {
@@ -368,7 +367,6 @@ func (s *server) hostBody(name string, rg rangeSpec, cfg *config.Settings) hostB
 		return d
 	}
 	name = cfg.Publish[i].Hostname
-	now := s.now()
 	r := s.reader()
 	w := newWindow(r, rg, now)
 	step := rg.Step

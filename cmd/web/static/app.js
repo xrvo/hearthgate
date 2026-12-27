@@ -40,6 +40,7 @@ function swap(el, html) {
   return true;
 }
 
+try { document.cookie = "hg-tz=" + Intl.DateTimeFormat().resolvedOptions().timeZone + "; Path=/; Max-Age=31536000; SameSite=Strict; Secure"; } catch (e) {} // zone.go: before the stream opens
 // ---- Live stream --------------------------------------------------------
 const main = document.querySelector("main[data-live-view]");
 let es = null, timer = 0, delay = 5000, went = false;
