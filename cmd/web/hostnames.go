@@ -38,6 +38,7 @@ var hostnameMessages = map[string]string{
 	"added":   "Added. It waits with the changes to apply, at the top of the page.",
 	"saved":   "Saved. It waits with the changes to apply, at the top of the page.",
 	"removed": "Removed. It waits with the changes to apply, at the top of the page.",
+	"checked": "Hearthgate asked DNS again. The Certificate column shows what it says.",
 }
 
 // hostnamesLiveView keeps the list's certificate column current: DNS is
@@ -62,16 +63,18 @@ type hostnamesData struct {
 	Hosts   []hostRow
 	CSRF    string
 	Locks   bool // show which ones are locked to home
+	Check   lockCheck
 	Msg     string
 	Refusal string
 	Errs    []string // why a removal was refused
 }
 
 // hostRow is one line of the list. Lock is what its CAA record says, or "" when
-// it isn't known.
+// it isn't known, for NoAnswer because DNS didn't answer.
 type hostRow struct {
 	docHost
 	Lock     project.CAAState
+	NoAnswer bool
 	LockHref string
 }
 
@@ -107,13 +110,18 @@ func (s *server) hostRows(d *hostnamesData) {
 	if d.Locks {
 		account = s.acmeAccount()
 	}
+	var names []string
 	for _, h := range f.Doc.Publish {
 		row := hostRow{docHost: h}
 		if d.Locks {
 			name := strings.ToLower(h.Hostname)
-			row.Lock, row.LockHref = s.hostLock(name, account), s.lockHref(name)
+			names = append(names, name)
+			row.Lock, row.LockHref, row.NoAnswer = s.hostLock(name, account), s.lockHref(name), s.caa().noAnswer(name)
 		}
 		d.Hosts = append(d.Hosts, row)
+	}
+	if d.Locks {
+		d.Check = s.lockCheck(names, account, d.CSRF)
 	}
 }
 

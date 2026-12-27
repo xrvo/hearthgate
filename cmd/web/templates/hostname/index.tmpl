@@ -79,6 +79,12 @@ the probe method posts to /hostname/method, "Try again now" to
 <p class="small muted">DNS shows{{with .At}} on <span class="mono">{{.}}</span>{{end}}:</p>
 <ul class="hints small ink2">{{range .Found}}<li><code>{{.}}</code></li>{{end}}</ul>
 {{- end}}
+{{- with .Others}}
+<p class="ink2 small">{{.}}</p>
+{{- end}}
+{{- if .Check.CSRF}}
+<div class="lockcheck">{{template "lock-check" .Check}}</div>
+{{- end}}
 {{- if .Record}}
 <p>{{.Put}}</p>
 <pre class="term wrap">{{.Record}}</pre>

@@ -37,7 +37,7 @@ the background. Data: *hostnamesData. */}}
 <td data-label="Hostname"><a class="mono" href="/hostname?name={{.Hostname}}">{{.Hostname}}</a></td>
 <td class="mono" data-label="Goes to">{{.Target}}</td>
 {{- if $.Locks}}
-<td data-label="Certificate"><a class="{{if eq .Lock "right"}}t-ok{{else if .Lock.Blocks}}t-warn{{else}}ink2{{end}}" href="{{.LockHref}}">{{if eq .Lock "right"}}Locked to home{{else if .Lock.Blocks}}Home’s renewal will be refused{{else if eq .Lock "account-unknown"}}Locked, maybe not to home{{else if .Lock}}Not locked{{else}}Not known yet{{end}}</a></td>
+<td data-label="Certificate"><a class="{{if eq .Lock "right"}}t-ok{{else if .Lock.Blocks}}t-warn{{else}}ink2{{end}}" href="{{.LockHref}}">{{if eq .Lock "right"}}Locked to home{{else if .Lock.Blocks}}Home’s renewal will be refused{{else if eq .Lock "account-unknown"}}Locked, maybe not to home{{else if eq .Lock "loose"}}Not locked: the record allows others too{{else if .Lock}}Not locked{{else if .NoAnswer}}DNS didn’t answer{{else}}Not known yet{{end}}</a></td>
 {{- end}}
 {{- if $.File.Managed}}
 <td class="rowacts"><div class="actions">
@@ -51,6 +51,7 @@ the background. Data: *hostnamesData. */}}
 </table>
 {{- if .Locks}}
 <p class="small ink2">“Locked to home” means a DNS record lets only home’s Let’s Encrypt account get certificates for the hostname. Without it, whoever controls the VPS could get one too. Each hostname’s page shows the record to add.</p>
+<div class="lockcheck">{{template "lock-check" .Check}}</div>
 {{- end}}
 {{- else}}
 <p>Nothing is published yet.</p>

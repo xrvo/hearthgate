@@ -227,6 +227,9 @@ func FuzzParseCAAAnswer(f *testing.F) {
 	f.Add(caaMsg(2, append(caaRR([]byte{0xc0, 12}, dnsTypeCNAME, []byte{0xc0, 16}), caaRR([]byte{0xc0, 16}, dnsTypeCAA, caa)...)...))
 	f.Add(caaMsg(1, caaRR([]byte{1, 'a', 0xc0, 33}, dnsTypeCAA, caa)...))
 	f.Fuzz(func(t *testing.T, data []byte) {
+		if k := answerKeep(data); k < 0 || k > caaMaxKeep {
+			t.Fatalf("keep %v", k)
+		}
 		recs, end, _, err := parseCAAAnswer(data, 7, "app.example.com")
 		if err != nil {
 			if len(recs) > 0 {

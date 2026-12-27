@@ -25,11 +25,12 @@ every minute. */}}
 
 {{define "dash-caa"}}
 {{- with .Broken}}
-<div class="notice warn" role="status"><div><p><strong>{{if eq (len .) 1}}The CAA record for {{(index . 0).Name}} doesn’t allow home’s account{{else}}The CAA records for {{len .}} hostnames don’t allow home’s account{{end}}</strong>, so the next certificate or renewal will be refused. {{if eq (len .) 1}}<a href="{{(index . 0).Href}}">See what to change</a>{{else}}See what to change for {{range $i, $h := .}}{{if $i}}, {{end}}<a class="mono" href="{{.Href}}">{{.Name}}</a>{{end}}.{{end}}</p></div></div>
+<div class="notice warn" role="status"><div><p><strong>{{if eq (len .) 1}}The CAA record for {{(index . 0).Name}} doesn’t allow home’s account{{else}}The CAA records for {{len .}} hostnames don’t allow home’s account{{end}}</strong>, so the next certificate or renewal will be refused. {{if eq (len .) 1}}<a href="{{(index . 0).Href}}">See what to change</a>{{else}}See what to change for {{range $i, $h := .}}{{if $i}}, {{end}}<a class="mono" href="{{.Href}}">{{.Name}}</a>{{end}}.{{end}}</p>{{if not $.Open}}<div class="lockcheck">{{template "lock-check" $.Check}}</div>{{end}}</div></div>
 {{- end}}
 {{- if .Open}}
-<div class="notice lockline"><p>{{len .Open}} of {{.Total}} hostname{{if ne .Total 1}}s{{end}} {{if eq (len .Open) 1}}isn’t{{else}}aren’t{{end}} locked to home: whoever controls the VPS could get a certificate too. <a href="{{if eq (len .Open) 1}}{{(index .Open 0).Href}}{{else}}/hostnames{{end}}">Lock {{if eq (len .Open) 1}}it{{else}}them{{end}} with a DNS record</a></p>
-<form method="post" action="/hostnames/lock/dismiss">{{template "csrf" .}}<input type="hidden" name="range" value="{{.Range}}"><button class="btnq" type="submit">Dismiss</button></form></div>
+<div class="notice lockline"><p>{{len .Open}} of {{.Total}} hostname{{if ne .Total 1}}s{{end}} {{if eq (len .Open) 1}}isn’t{{else}}aren’t{{end}} locked to home: whoever controls the VPS could get a certificate too. <a href="{{if eq (len .Open) 1}}{{(index .Open 0).Href}}{{else}}/hostnames{{end}}">Lock {{if eq (len .Open) 1}}it{{else}}them{{end}} with a DNS record</a>{{if .Loose}} {{if eq .Loose (len .Open)}}DNS has a CAA record already, but it allows others too.{{else}}For {{.Loose}} of them, DNS has a CAA record that allows others too.{{end}}{{end}}</p>
+<form method="post" action="/hostnames/lock/dismiss">{{template "csrf" .}}<input type="hidden" name="range" value="{{.Range}}"><button class="btnq" type="submit">Dismiss</button></form>
+<div class="lockcheck">{{template "lock-check" .Check}}</div></div>
 {{- end}}{{end}}
 
 {{define "dash-icon"}}<svg class="ic si" viewBox="0 0 16 16" aria-hidden="true">

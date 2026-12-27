@@ -968,3 +968,9 @@ form.fld > .hint + fieldset, form.fld > .hint + label { margin-top: 12px; }
 /* ---- ST2 ---- */
 /* The hostname table with the Requests column. */
 .hgrid.hreq { grid-template-columns: minmax(180px, 1.4fr) 1.2fr 1fr 1fr 110px; }
+
+/* ---- UX26 ---- */
+/* How old DNS's answer is, with the button that asks again. */
+.lockcheck { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; }
+.lockcheck p { margin: 0; }
+.lockline .lockcheck { flex: 1 1 100%; margin-top: 0; }

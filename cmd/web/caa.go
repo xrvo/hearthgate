@@ -58,12 +58,13 @@ var (
 type caaState struct {
 	acct sync.Mutex // the saved account's reads and writes
 
-	mu      sync.Mutex
-	hosts   map[string]*caaEntry
-	seen    map[string]caaSeen // the last answers (caalock.go)
-	checked time.Time          // certSampled's last check
-	busy    bool               // it runs
-	asked   time.Time          // its last kick, written or not
+	mu       sync.Mutex
+	hosts    map[string]*caaEntry
+	seen     map[string]caaSeen // the last answers (caalock.go)
+	checking chan struct{}      // "Check DNS again" runs; closes when it ends
+	checked  time.Time          // certSampled's last check
+	busy     bool               // it runs
+	asked    time.Time          // its last kick, written or not
 }
 
 // caaEntry is a lookup: done closes when found and err are set.
@@ -157,17 +158,19 @@ type hostCAA struct {
 	State   project.CAAState // "" when DNS wasn't asked or didn't answer
 	Warn    bool             // the next renewal will be refused
 	Text    string
-	Found   []string // the records DNS shows, as text
-	At      string   // the name that has them
-	Put     string   // what to do with Record
-	Record  string   // the record to add
-	Form    string   // the same, field by field
-	Account string   // about the account's address
-	Paste   bool     // offer Command and the field
+	Others  string    // why others may be allowed without the user's doing
+	Check   lockCheck // only when DNS was asked
+	Found   []string  // the records DNS shows, as text
+	At      string    // the name that has them
+	Put     string    // what to do with Record
+	Record  string    // the record to add
+	Form    string    // the same, field by field
+	Account string    // about the account's address
+	Paste   bool      // offer Command and the field
 	Command string
 }
 
-func (s *server) hostCAA(ctx context.Context, cfg *config.Settings, host string) hostCAA {
+func (s *server) hostCAA(ctx context.Context, cfg *config.Settings, host, csrf string) hostCAA {
 	if cfg == nil {
 		return hostCAA{}
 	}
@@ -180,8 +183,15 @@ func (s *server) hostCAA(ctx context.Context, cfg *config.Settings, host string)
 		return hostCAA{}
 	}
 	account := s.acmeAccount()
-	found, ready, err := s.lookupCAA(ctx, host, caaFresh, caaPageWait)
-	return caaView(host, cfg.TLS.Email, account, found, ready, err)
+	fresh := caaFresh
+	if s.hostLock(host, account) != project.CAARight {
+		fresh = caaRetry // somebody may be waiting for the record to show
+	}
+	found, ready, err := s.lookupCAA(ctx, host, fresh, caaPageWait)
+	d := caaView(host, cfg.TLS.Email, account, found, ready, err)
+	d.Check = s.lockCheck([]string{host}, account, csrf)
+	d.Check.Host, d.Check.Failed = host, 0 // Text says it
+	return d
 }
 
 // caaView puts a lookup into words.
@@ -218,6 +228,10 @@ func caaView(host, email string, account project.ACMEAccount, found project.CAAF
 		d.Text = "Optional: let only home get certificates for " + host + ". Whoever controls the VPS could get one today, because DNS points there. A CAA record prevents it."
 	case project.CAALoose:
 		d.Text = "DNS lets home get certificates for " + host + ", and others too."
+		if len(found.Records) > 1 {
+			d.Others = "If you didn’t add all of these, your DNS provider did. Cloudflare adds its own to every domain with a CAA record while Universal SSL is on, and doesn’t show them in its dashboard. " +
+				"If Cloudflare proxies none of the domain’s names, turn Universal SSL off there, under SSL/TLS → Edge Certificates, and check again."
+		}
 	case project.CAAOtherAccount:
 		d.Text = "The CAA record on " + d.At + " names another Let’s Encrypt account" + fails
 		for _, uri := range named {

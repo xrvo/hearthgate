@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -135,6 +136,58 @@ func TestLocksOnPages(t *testing.T) {
 		t.Errorf("%d lookups after caaFresh, want one", n.Load()-before)
 	}
 	wantNone(t, "all locked", d.page("/"), line, warning)
+
+	// "Check DNS again" asks at once, for every hostname or for one; a second
+	// press within seconds takes the same answers.
+	post := func(path string, v url.Values) *httptest.ResponseRecorder {
+		v.Set("csrf", d.csrfToken)
+		return d.request("POST", path, d.token, v)
+	}
+	dns.set(names[0]) // the record was removed
+	later(time.Minute)
+	before = n.Load()
+	wantRedirect(t, post("/hostnames/lock/check", url.Values{"back": {"dashboard"}, "range": {"7d"}}), "/?range=7d")
+	if int(n.Load()-before) != len(names) {
+		t.Errorf("%d lookups for a check of %d hostnames", n.Load()-before, len(names))
+	}
+	wantRedirect(t, post("/hostnames/lock/check", url.Values{}), "/hostnames?msg=checked")
+	wantRedirect(t, post("/hostnames/lock/check", url.Values{"hostname": {names[0]}}), "/hostname?name="+names[0]+"#caa-t")
+	if int(n.Load()-before) != len(names) {
+		t.Errorf("a second press asked again")
+	}
+	if c := post("/hostnames/lock/check", url.Values{"hostname": {"other.example.net"}}).Code; c != http.StatusNotFound {
+		t.Errorf("a hostname that isn't published: %d", c)
+	}
+	if c := d.request("POST", "/hostnames/lock/check", d.token, url.Values{}).Code; c != http.StatusForbidden {
+		t.Errorf("a check without a CSRF token: %d", c)
+	}
+
+	// An open hostname is asked for again when DNS may have a new answer, and
+	// the pages say how long that can take. A provider's own records show.
+	dns.hosts[names[0]] = project.CAAFound{Keep: 20 * time.Minute}
+	later(caaOpen)
+	useACMELog(t, accountLine(testAccount, "", d.s.now()))
+	d.s.refreshLocks()
+	d.s.state.Remove(lockFile)
+	wantAll(t, "open again", d.page("/"), line, "Check DNS again", "for up to 20 minutes more", `name="back" value="dashboard"`)
+	wantAll(t, "open again", d.page("/hostnames"), "for up to 20 minutes more", "Check DNS again")
+	dns.set(names[0], right, "letsencrypt.org", "pki.goog")
+	before = n.Load()
+	later(20*time.Minute - time.Second)
+	if d.s.refreshLocks(); n.Load() != before {
+		t.Error("asked before DNS may have a new answer")
+	}
+	later(time.Second)
+	if d.s.refreshLocks(); n.Load() != before+1 {
+		t.Error("not asked once DNS may have a new answer")
+	}
+	wantAll(t, "a provider's records", d.page("/"), "allows others too")
+	wantAll(t, "a provider's records", d.page("/hostnames"), "Not locked: the record allows others too")
+	wantAll(t, "a provider's records", d.page("/hostname?name="+names[0]), "Universal SSL", `name="hostname" value="`+names[0]+`"`, "Check DNS again")
+	dns.set(names[0], right)
+	later(caaRetry)
+	wantAll(t, "the record shows", d.page("/hostname?name="+names[0]), "only home’s Let’s Encrypt account")
+	wantNone(t, "the record shows", d.page("/"), line)
 
 	// A failing DNS keeps the last answer for caaKept, and is asked again
 	// after caaFresh, not at every sample.

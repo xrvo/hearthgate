@@ -171,6 +171,10 @@ The UI reads the account's address from Caddy's log at the next certificate or r
 docker compose exec caddy sh -c 'grep -ho "https://[^\"]*/acct/[0-9]*" "$(ls -t /data/caddy/acme/acme-v02*/users/*/*.json | head -1)"'
 ```
 
+A new record can take a while to show: your DNS server at home may repeat its last answer for up to half an hour, sometimes longer. Hearthgate looks again every 10 to 30 minutes until a hostname is locked, and **Check DNS again** on those pages asks at once.
+
+**If your DNS is at Cloudflare,** it adds [CAA records of its own](https://developers.cloudflare.com/ssl/edge-certificates/caa-records/) to a domain that has one while Universal SSL is on, and its dashboard doesn't show them. They let any Let's Encrypt account get certificates, so the hostname stays "not locked". If Cloudflare proxies none of the domain's names, turn Universal SSL off under **SSL/TLS → Edge Certificates**.
+
 A hostname that is a CNAME can't have a record of its own. Put it on the parent domain, where it applies to every name below that has none, so check that nothing else there needs another authority or account.
 
 **Update the record if the account changes, or renewals fail.** That happens when the `caddy-data` volume is lost or left behind in a move to another machine, and at the next renewal after you set another contact email. Caddy's log names the new account even when the CAA record refuses it, so the page then shows the new record. The record doesn't revoke certificates already issued. DNS answers aren't authenticated, so take what the page says as a check, not as proof. Keep the DNS account itself out of the VPS's reach.

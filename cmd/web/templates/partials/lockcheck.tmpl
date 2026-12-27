@@ -1,0 +1,10 @@
+{{/* How old DNS's answers about CAA records are, and "Check DNS again".
+Data: lockCheck (caalock.go). */}}
+{{define "lock-check"}}<p class="small muted">
+{{- if .Running}}Asking DNS now. {{else if .Since}}DNS was asked <span data-since="{{.Since}}">{{.Text}}</span>. {{end}}
+{{- if .Failed}}It didn’t answer for {{.Failed}} hostname{{if ne .Failed 1}}s{{end}}. {{end}}
+{{- with .Keep}}After a change, your DNS server can repeat the old answer for up to {{.}} more.{{end}}</p>
+<form method="post" action="/hostnames/lock/check">{{template "csrf" .}}
+{{- if .Host}}<input type="hidden" name="hostname" value="{{.Host}}">{{end}}
+{{- if .Dashboard}}<input type="hidden" name="back" value="dashboard"><input type="hidden" name="range" value="{{.Range}}">{{end -}}
+<button class="btnq" type="submit">Check DNS again</button></form>{{end}}

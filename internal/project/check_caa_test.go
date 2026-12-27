@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const testAccount = "https://acme-v02.api.letsencrypt.org/acme/acct/1234567890"
@@ -214,6 +215,45 @@ func caaServer(t *testing.T, zone map[string][]string) (server netip.AddrPort, a
 	}
 }
 
+// How long an answer may be repeated: its records' time to live, or the SOA's
+// limit for "no record".
+func TestAnswerKeep(t *testing.T) {
+	ptr := []byte{0xc0, 12}
+	rr := func(typ uint16, ttl uint32, data []byte) []byte {
+		b := caaRR(ptr, typ, data)
+		binary.BigEndian.PutUint32(b[6:], ttl)
+		return b
+	}
+	caa := rr(dnsTypeCAA, 300, append([]byte{0, 5}, "issueletsencrypt.org"...))
+	soa := func(ttl, minimum uint32) []byte {
+		return rr(dnsTypeSOA, ttl, binary.BigEndian.AppendUint32(append([]byte{0xc0, 16, 0xc0, 16}, make([]byte, 16)...), minimum))
+	}
+	authority := func(tail []byte) []byte {
+		m := caaMsg(0, tail...)
+		m[9] = 1
+		return m
+	}
+	for name, c := range map[string]struct {
+		msg  []byte
+		want time.Duration
+	}{
+		"a record":            {caaMsg(1, caa...), 5 * time.Minute},
+		"an alias and one":    {caaMsg(2, append(rr(dnsTypeCNAME, 600, []byte{0xc0, 16}), caa...)...), 10 * time.Minute},
+		"none, cached before": {authority(soa(1200, 1800)), 20 * time.Minute},
+		"none, new":           {authority(soa(3600, 1800)), 30 * time.Minute},
+		"a week":              {authority(soa(604800, 604800)), caaMaxKeep},
+		"not a time":          {authority(soa(1<<31, 1<<31)), 0},
+		"cut SOA":             {authority(soa(3600, 1800)[:30]), 0},
+		"short SOA":           {authority(rr(dnsTypeSOA, 3600, []byte{1, 2, 3})), 0},
+		"nothing":             {caaMsg(0), 0},
+		"empty":               {nil, 0},
+	} {
+		if got := answerKeep(c.msg); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestLookupCAA(t *testing.T) {
 	right := CAAValue(testAccount)
 	big := make([]string, 6)
@@ -257,7 +297,7 @@ func TestLookupCAA(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || f.Name != c.name || f.Alias != c.alias || f.HostAlias != c.hostAlias || len(f.Records) != c.n {
+		if err != nil || f.Name != c.name || f.Alias != c.alias || f.HostAlias != c.hostAlias || len(f.Records) != c.n || (f.Keep > 0) != (c.n > 0) {
 			t.Errorf("%s: %+v, %v", c.host, f, err)
 		}
 	}

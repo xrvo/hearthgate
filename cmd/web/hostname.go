@@ -147,7 +147,7 @@ func (s *server) hostnamePage(w http.ResponseWriter, r *http.Request) {
 	d.Method = hostMethod{HandshakeOnly: slices.Contains(s.monitorSettings().HandshakeOnly, name), Can: s.control != nil}
 	d.Remove = s.hostRemove()
 	d.Retry = s.hostRetry(cfg, name)
-	d.CAA = s.hostCAA(r.Context(), cfg, name)
+	d.CAA = s.hostCAA(r.Context(), cfg, name, mustSession(r).csrf)
 	s.render(w, r, http.StatusOK, hostPage, page{
 		Title: name, Nav: "hostnames", Data: d,
 		Live: s.liveOn(hostViewName, map[string]string{"name": name, "range": rg.Key}),

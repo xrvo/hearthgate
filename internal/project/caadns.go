@@ -24,6 +24,7 @@ import (
 
 const (
 	dnsTypeCNAME = 5
+	dnsTypeSOA   = 6
 	dnsTypeCAA   = 257
 	dnsClassIN   = 1
 
@@ -34,6 +35,7 @@ const (
 	caaTryTimeout = 2 * time.Second
 	caaRounds     = 2 // times each server is asked: a datagram can get lost
 	caaMaxServers = 3
+	caaMaxKeep    = 24 * time.Hour // the longest Keep
 )
 
 // CAARecord is one CAA record. Tag is lower case; Value is untrusted bytes.
@@ -53,6 +55,10 @@ type CAAFound struct {
 	// HostAlias is what the hostname itself is a CNAME for, or "": such a
 	// name can't have a record of its own.
 	HostAlias string
+	// Keep is how long the DNS server may go on giving this answer: the
+	// longest time to live of what it was made from. A record added or
+	// changed since may show only then.
+	Keep time.Duration
 }
 
 // At is the name that owns the records.
@@ -87,7 +93,7 @@ func LookupCAA(ctx context.Context, host string) (CAAFound, error) {
 // there may be records behind it.
 func lookupCAA(ctx context.Context, servers []netip.AddrPort, host string) (CAAFound, error) {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	hostAlias := ""
+	hostAlias, keep := "", time.Duration(0)
 	for name := host; name != ""; {
 		f, err := lookupCAAAt(ctx, servers, name)
 		if err != nil {
@@ -96,62 +102,76 @@ func lookupCAA(ctx context.Context, servers []netip.AddrPort, host string) (CAAF
 		if name == host {
 			hostAlias = f.Alias
 		}
+		_, parent, more := strings.Cut(name, ".")
+		if more { // nobody here adds a record to a top-level domain
+			keep = max(keep, f.Keep)
+		}
 		if len(f.Records) > 0 {
-			f.HostAlias = hostAlias
+			f.HostAlias, f.Keep = hostAlias, keep
 			return f, nil
 		}
-		_, name, _ = strings.Cut(name, ".")
+		name = parent
 	}
-	return CAAFound{HostAlias: hostAlias}, nil
+	return CAAFound{HostAlias: hostAlias, Keep: keep}, nil
 }
 
 func lookupCAAAt(ctx context.Context, servers []netip.AddrPort, name string) (CAAFound, error) {
-	at := name
+	at, keep := name, time.Duration(0)
 	for range caaMaxAliases {
-		recs, end, err := queryCAA(ctx, servers, at)
+		a, err := queryCAA(ctx, servers, at)
 		if err != nil {
 			return CAAFound{}, err
 		}
-		if len(recs) > 0 || end == at { // the answer, or none here
-			f := CAAFound{Name: name, Records: recs}
-			if end != name {
-				f.Alias = end
+		keep = max(keep, a.keep)
+		if len(a.recs) > 0 || a.end == at { // the answer, or none here
+			f := CAAFound{Name: name, Records: a.recs, Keep: keep}
+			if a.end != name {
+				f.Alias = a.end
 			}
 			return f, nil
 		}
-		at = end // an alias with no records in the same answer: ask for its target
+		at = a.end // an alias with no records in the same answer: ask for its target
 	}
 	return CAAFound{}, errors.New("too many CNAMEs")
 }
 
+// caaAnswer is one answer: the records at end, the name the CNAMEs in it lead
+// to, and how long it may be repeated.
+type caaAnswer struct {
+	recs  []CAARecord
+	end   string
+	trunc bool
+	keep  time.Duration
+}
+
 // queryCAA asks the servers in turn and returns the first usable answer.
-func queryCAA(ctx context.Context, servers []netip.AddrPort, name string) (recs []CAARecord, end string, err error) {
+func queryCAA(ctx context.Context, servers []netip.AddrPort, name string) (a caaAnswer, err error) {
 	err = errDNSNoAnswer
 	for range caaRounds {
 		for _, s := range servers {
 			if ctx.Err() != nil {
-				return nil, "", err
+				return caaAnswer{}, err
 			}
-			if recs, end, err = askCAA(ctx, s, name); err == nil {
-				return recs, end, nil
+			if a, err = askCAA(ctx, s, name); err == nil {
+				return a, nil
 			}
 		}
 	}
-	return nil, "", err
+	return caaAnswer{}, err
 }
 
-func askCAA(ctx context.Context, server netip.AddrPort, name string) ([]CAARecord, string, error) {
+func askCAA(ctx context.Context, server netip.AddrPort, name string) (caaAnswer, error) {
 	var idb [2]byte
 	rand.Read(idb[:]) // never fails (Go 1.24)
 	id := binary.BigEndian.Uint16(idb[:])
 	q, err := caaQuery(id, name, dnsTypeCAA)
 	if err != nil {
-		return nil, "", err
+		return caaAnswer{}, err
 	}
-	recs, end, trunc, err := exchangeCAA(ctx, "udp", server, q, id, name)
-	if err == nil && trunc {
-		recs, end, trunc, err = exchangeCAA(ctx, "tcp", server, q, id, name)
-		if err == nil && trunc {
+	a, err := exchangeCAA(ctx, "udp", server, q, id, name)
+	if err == nil && a.trunc {
+		a, err = exchangeCAA(ctx, "tcp", server, q, id, name)
+		if err == nil && a.trunc {
 			err = errors.New("answer truncated over TCP")
 		}
 	}
@@ -159,19 +179,19 @@ func askCAA(ctx context.Context, server netip.AddrPort, name string) ([]CAARecor
 	if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		err = errDNSNoAnswer // Go's own words hold addresses and ports
 	}
-	return recs, end, err
+	return a, err
 }
 
 // exchangeCAA sends q and reads its answer. The socket is new for each
 // question, so its port is random, and connected, so only the server's own
 // datagrams arrive.
-func exchangeCAA(ctx context.Context, network string, server netip.AddrPort, q []byte, id uint16, name string) (recs []CAARecord, end string, trunc bool, err error) {
+func exchangeCAA(ctx context.Context, network string, server netip.AddrPort, q []byte, id uint16, name string) (a caaAnswer, err error) {
 	ctx, cancel := context.WithTimeout(ctx, caaTryTimeout)
 	defer cancel()
 	var d net.Dialer
 	c, err := d.DialContext(ctx, network, server.String())
 	if err != nil {
-		return nil, "", false, err
+		return a, err
 	}
 	defer c.Close()
 	if dl, ok := ctx.Deadline(); ok {
@@ -179,32 +199,35 @@ func exchangeCAA(ctx context.Context, network string, server netip.AddrPort, q [
 	}
 	if network == "tcp" {
 		if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)); err != nil {
-			return nil, "", false, err
+			return a, err
 		}
 		var l [2]byte
 		if _, err := io.ReadFull(c, l[:]); err != nil {
-			return nil, "", false, err
+			return a, err
 		}
 		msg := make([]byte, binary.BigEndian.Uint16(l[:]))
 		if _, err := io.ReadFull(c, msg); err != nil {
-			return nil, "", false, err
+			return a, err
 		}
-		return parseCAAAnswer(msg, id, name)
+		a.recs, a.end, a.trunc, err = parseCAAAnswer(msg, id, name)
+		a.keep = answerKeep(msg)
+		return a, err
 	}
 	if _, err := c.Write(q); err != nil {
-		return nil, "", false, err
+		return a, err
 	}
 	buf := make([]byte, caaMaxUDP)
 	for {
 		n, err := c.Read(buf)
 		if err != nil {
-			return nil, "", false, err
+			return a, err
 		}
-		recs, end, trunc, err := parseCAAAnswer(buf[:n], id, name)
+		a.recs, a.end, a.trunc, err = parseCAAAnswer(buf[:n], id, name)
 		if errors.Is(err, errDNSNotOurs) {
 			continue // keep waiting until the deadline
 		}
-		return recs, end, trunc, err
+		a.keep = answerKeep(buf[:n])
+		return a, err
 	}
 }
 
@@ -312,6 +335,42 @@ func parseCAAAnswer(msg []byte, id uint16, name string) (recs []CAARecord, end s
 		}
 	}
 	return recs, end, false, nil
+}
+
+// answerKeep is how long a DNS server may repeat the answer in msg, from its
+// first two sections: the longest time to live of its CNAME and CAA records
+// or, for "no record", of the zone's SOA (RFC 2308 § 5). It is 0 when msg
+// doesn't say, or can't be read that far.
+func answerKeep(msg []byte) time.Duration {
+	if len(msg) < 12 {
+		return 0
+	}
+	_, off, err := readDNSName(msg, 12)
+	if err != nil {
+		return 0
+	}
+	off += 4
+	var longest uint32
+	for range int(binary.BigEndian.Uint16(msg[6:])) + int(binary.BigEndian.Uint16(msg[8:])) {
+		_, o, err := readDNSName(msg, off)
+		if err != nil || len(msg) < o+10 {
+			break
+		}
+		typ, ttl, size := binary.BigEndian.Uint16(msg[o:]), binary.BigEndian.Uint32(msg[o+4:]), int(binary.BigEndian.Uint16(msg[o+8:]))
+		if off = o + 10 + size; off > len(msg) {
+			break
+		}
+		switch {
+		case typ == dnsTypeSOA && size >= 22: // two names and five numbers, the last of them the limit
+			ttl = min(ttl, binary.BigEndian.Uint32(msg[off-4:]))
+		case typ != dnsTypeCNAME && typ != dnsTypeCAA:
+			continue
+		}
+		if ttl < 1<<31 { // more is no time to live (RFC 2181 § 8)
+			longest = max(longest, ttl)
+		}
+	}
+	return min(time.Duration(longest)*time.Second, caaMaxKeep)
 }
 
 func readCAA(b []byte) (CAARecord, error) {
