@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/xrvo/hearthgate/internal/config"
 	"github.com/xrvo/hearthgate/internal/monitor"
@@ -117,6 +118,8 @@ type hostRequests struct {
 	Note   string // instead of the charts
 	Charts []histChart
 	Errors []statusRow // by status, the most first
+	Scans  string      // how many asked for scanners' pages, "" for none
+	Surges []surgeView // surge.go
 }
 
 type statusRow struct{ Status, Means, Count string }
@@ -205,6 +208,10 @@ func (s *server) hostRequests(w window, cfg *config.Settings, host string) *host
 		histChart{Label: "Sent", Value: bytesOf(n.Bytes), Sub: "in answers, before what TLS and the tunnel add", Chart: line("Sent", chart.UnitBytes, n.bytes)},
 		histChart{Label: "Received", Value: bytesOf(recvN), Sub: "in uploads and forms", Chart: line("Received", chart.UnitBytes, recv)})
 	d.Errors = w.statusRows(host, n.Bad4+n.Bad5)
+	if scans, _, _ := total(w.pts(monitor.MetricRequestsScan, host)); scans > 0 {
+		d.Scans = count(scans)
+	}
+	d.Surges = s.surges([]string{host}, time.Time{})
 	return d
 }
 

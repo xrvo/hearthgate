@@ -414,8 +414,21 @@ func TestCaddyRequestLog(t *testing.T) {
 	if srv1.Logs != nil || !srv0.Logs.SkipUnmappedHosts || len(srv0.Logs.LoggerNames) != 2 || !slices.Equal(srv0.Logs.LoggerNames["docs.example.com"], l.loggers()) {
 		t.Errorf("srv0 logs %+v, srv1 %+v", srv0.Logs, srv1.Logs)
 	}
-	if r := srv0.Routes[0]; r.Terminal || !r.Handle[0].LogSkip || r.Match[0].Header["User-Agent"][0] != CaddySkipAgent || len(srv0.Routes) != 3 {
+	if r := srv0.Routes[0]; r.Terminal || !r.Handle[0].LogSkip || r.Match[0].Header["User-Agent"][0] != CaddySkipAgent || len(srv0.Routes) != 5 {
 		t.Errorf("first route = %+v", r)
+	}
+
+	// Scanners' pages are marked, and served as before.
+	for i, mark := range []string{CaddyScan, CaddyMaybeScan} {
+		r := srv0.Routes[i+1]
+		if h := r.Handle[0]; r.Terminal || len(r.Handle) != 1 || h.Handler != "log_append" || h.Key != CaddyScanKey || h.Value != mark || len(r.Match[0].Path) == 0 {
+			t.Errorf("scan route = %+v", r)
+		}
+		for _, p := range r.Match[0].Path {
+			if strings.Contains(p, ".well-known") || p[0] != '/' || len(p) < 4 {
+				t.Errorf("page %q", p)
+			}
+		}
 	}
 
 	// Nothing published, nothing to log.

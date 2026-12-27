@@ -1,6 +1,6 @@
-{{/* The Dashboard. Data: dashData. Five live regions of the "dashboard"
-view: dash-caa (what CAA records are missing or wrong), dash-tunnel, dash-status, map and dash-body, rendered from the
-"dash-caa", "tunnel-status", "dash-status", "map" and "dash-body" templates below (and the
+{{/* The Dashboard. Data: dashData. Six live regions of the "dashboard"
+view: dash-surge (hostnames that refuse or miss far more requests than usual), dash-caa (what CAA records are missing or wrong), dash-tunnel, dash-status, map and dash-body, rendered from the
+"dash-surge", "dash-caa", "tunnel-status", "dash-status", "map" and "dash-body" templates below (and the
 partials). The range control is
 plain links, so it works
 without JS and the view's parameters follow it. Charts come from
@@ -11,6 +11,7 @@ every minute. */}}
 {{define "content"}}{{with .Data}}<div class="pagecol dash">
 {{template "update-notice" $.Update}}
 {{template "route-notice" $.Route}}
+<div id="dash-surge" class="wresult" data-live>{{template "dash-surge" .Surge}}</div>
 <div id="dash-caa" class="wresult" data-live>{{template "dash-caa" .Lock}}</div>
 <div id="dash-tunnel" class="wresult" data-live>{{template "tunnel-status" $.Tunnel}}</div>
 <div id="dash-status" class="dashstatus" data-live>{{template "dash-status" .Status}}</div>
@@ -22,6 +23,16 @@ every minute. */}}
 </div></div>
 <div id="dash-body" class="pagecol" data-live>{{template "dash-body" .Body}}</div>
 </div>{{end}}{{end}}
+
+{{define "dash-surge"}}{{if .List}}
+<div class="notice warn lockline" role="status"><div class="surges">
+{{- range .List}}
+<p>{{template "surge" .}} <a href="{{.Href}}">See its requests</a></p>
+{{- end}}
+{{- if .More}}<p>And {{.More}} more on the <a href="/activity">Activity page</a>.</p>{{end}}
+</div>
+<form method="post" action="/requests/surge/dismiss">{{template "csrf" .}}<input type="hidden" name="range" value="{{.Range}}"><input type="hidden" name="seen" value="{{.Seen}}"><button class="btnq" type="submit">Dismiss</button></form></div>
+{{- end}}{{end}}
 
 {{define "dash-caa"}}
 {{- with .Broken}}

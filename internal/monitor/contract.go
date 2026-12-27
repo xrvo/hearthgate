@@ -342,6 +342,7 @@ const (
 	MetricRequests4xx   Metric = "requests_4xx"   // answered 400 to 499
 	MetricRequests5xx   Metric = "requests_5xx"   // answered 500 to 599
 	MetricRequestsSlow  Metric = "requests_slow"  // that took SlowAnswer or longer
+	MetricRequestsScan  Metric = "requests_scan"  // that asked for a page only scanners look for
 	MetricBytesSent     Metric = "bytes_sent"     // bytes of the answers' bodies
 	MetricBytesReceived Metric = "bytes_received" // bytes of the requests' bodies
 	MetricAnswerP50     Metric = "answer_p50"     // seconds, median time Caddy took to answer
@@ -570,6 +571,8 @@ const (
 	EventEdgeFilesSeen    EventKind = "edge.files_seen"          // Files, By: marked copied because home observed their effect
 	EventOperation        EventKind = "operation"                // Operation, OK, Message: an operation finished
 	EventApplied          EventKind = "config.applied"           // Message: a change to hearthgate.yml was applied
+	EventManyRefused      EventKind = "requests.refused"         // Hostname, Count, Usual: far more requests refused in an hour than usual (surge.go)
+	EventManyMissing      EventKind = "requests.missing"         // the same for pages that don't exist
 )
 
 // DebounceSamples is how many samples in a row it takes to change a state:
@@ -580,7 +583,7 @@ const DebounceSamples = 2
 type Category string
 
 const (
-	CategoryProblems     Category = "problems"     // hostnames and the tunnel, down and back up
+	CategoryProblems     Category = "problems"     // hostnames and the tunnel, down and back up; surges
 	CategoryChanges      Category = "changes"      // DNS, edge files, applied config
 	CategoryOperations   Category = "operations"   // operations run from the UI
 	CategoryCertificates Category = "certificates" // renewals and certificates not renewing
@@ -589,7 +592,7 @@ const (
 // Category returns the filter k belongs to; "" for an unknown kind.
 func (k EventKind) Category() Category {
 	switch k {
-	case EventHostnameDown, EventHostnameUp, EventTunnelDown, EventTunnelUp:
+	case EventHostnameDown, EventHostnameUp, EventTunnelDown, EventTunnelUp, EventManyRefused, EventManyMissing:
 		return CategoryProblems
 	case EventCertRenewed, EventCertNotRenewing:
 		return CategoryCertificates
@@ -618,6 +621,8 @@ type Event struct {
 	By        string      `json:"by,omitempty"`    // who or what marked files: "user", "push", "poll", or observed "handshake", "port", "agent"
 	Operation string      `json:"operation,omitempty"`
 	OK        bool        `json:"ok,omitempty"`
+	Count     int         `json:"count,omitempty"` // requests in the hour before At
+	Usual     int         `json:"usual,omitempty"` // in the usual busiest hour
 }
 
 // ---------------------------------------------------------------------------

@@ -49,6 +49,10 @@ func dashboardView() view.View[*server] {
 			cfg, _ := s.dashConfig()
 			return s.lockView(cfg, in.CSRF, parseRange(in.Params["range"]).Key)
 		}),
+		region("dash-surge", monitor.ChangeEvents|monitor.ChangeRequests|view.TopicPending, "dash-surge", func(s *server, in view.Input) any {
+			cfg, _ := s.dashConfig()
+			return s.surgeNotice(cfg, in.CSRF, parseRange(in.Params["range"]).Key)
+		}),
 		{ID: "dash-tunnel", On: monitor.ChangeGateway | monitor.ChangeEdge | view.TopicProgress,
 			Render: func(_ context.Context, s *server, in view.Input) (template.HTML, error) {
 				return s.partial("tunnel-status", s.tunnelView(in.CSRF))
@@ -88,6 +92,7 @@ func (e errNoTemplate) Error() string { return "no page template " + string(e) }
 
 // dashData is the page.
 type dashData struct {
+	Surge  surgeNotice
 	Lock   lockView
 	Ranges []rangeLink
 	Status dashStatusData
@@ -141,6 +146,7 @@ func (s *server) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	rg := parseRange(r.URL.Query().Get("range"))
 	cfg, why := s.dashConfig() // read once for the whole render
 	d := dashData{
+		Surge:  s.surgeNotice(cfg, mustSession(r).csrf, rg.Key),
 		Lock:   s.lockView(cfg, mustSession(r).csrf, rg.Key),
 		Ranges: rangeLinks(rg),
 		Status: s.dashStatus(cfg, why), Map: s.dashMap(cfg), Body: s.dashBody(rg, cfg),

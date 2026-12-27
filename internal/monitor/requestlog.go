@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/xrvo/hearthgate/internal/project"
+	"github.com/xrvo/hearthgate/internal/render"
 )
 
 const (
@@ -103,6 +104,7 @@ type RequestSample struct {
 	ByCode   [len(StatusCodes)]uint64
 	Bytes    uint64 // of the answers' bodies
 	Received uint64 // of the requests' bodies
+	Scans    uint64 // for a page only scanners look for (render.CaddyScanKey)
 	// Latency counts how long Caddy took to answer, by LatencyBucket. A 1xx
 	// answer isn't in it: a WebSocket lasts as long as the page is open.
 	Latency [LatencyBuckets]uint64
@@ -125,7 +127,14 @@ type requestLine struct {
 	Status   int     `json:"status"`
 	Size     int64   `json:"size"`       // bytes of the answer's body
 	Read     int64   `json:"bytes_read"` // bytes of the request's body
+	Scan     string  `json:"scan"`       // render.CaddyScanKey: see scans
 	Duration float64 `json:"duration"`   // seconds
+}
+
+// scans reports whether the request asked for a page only scanners look for.
+// One that some other app does have counts only when this app hasn't.
+func (e requestLine) scans() bool {
+	return e.Scan == render.CaddyScan || e.Scan == render.CaddyMaybeScan && e.Status >= 400
 }
 
 // RequestLogTailer is the RequestLog. Make one with NewRequestLogTailer.
@@ -384,6 +393,9 @@ func (t *RequestLogTailer) count(line []byte) bool {
 		s.ByCode[i]++
 	}
 	s.Bytes = satAdd(s.Bytes, uint64(e.Size))
+	if e.scans() {
+		s.Scans++
+	}
 	s.Received = satAdd(s.Received, uint64(e.Read))
 	if e.Status >= 200 {
 		s.Latency[LatencyBucket(d)]++

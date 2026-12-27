@@ -129,6 +129,7 @@ func fillRequests(st *fake.Store, host string, now time.Time) {
 		monitor.MetricBytesSent:     {5e6, 0, 1e6, 0},
 		monitor.MetricBytesReceived: {0, 0, 4e6, 0},
 		monitor.MetricRequestsSlow:  {14, 0, 0, 0},
+		monitor.MetricRequestsScan:  {6, 0, 0, 0},
 		monitor.MetricStatus(404):   {12, 0, 0, 0},
 		monitor.MetricStatus(401):   {5, 0, 0, 0},
 		monitor.MetricStatus(502):   {3, 0, 0, 0},
@@ -161,6 +162,7 @@ func TestRequestsOnThePages(t *testing.T) {
 		">20 ms<", "95% under 300 ms", ">6 MB<", "counted since",
 		">4 MB<", ">14<", "took over a second · 1% of all",
 		`<td class="mono" data-label="Status">404</td><td data-label="Usually means">No such page.</td><td data-label="Requests">12</td>`,
+		"6 asked for pages that only scanners look for",
 		`data-label="Status">Other</td>`, `data-label="Requests">3</td></tr>
 </tbody>`)
 	wantAll(t, "dashboard", d.page("/"), `hgrid hreq hrow`, "1,234 · ", "3 failed", "Requests to photos.example.com",

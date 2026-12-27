@@ -154,6 +154,69 @@
             {
               "match": [
                 {
+                  "path": [
+                    "/.env",
+                    "/.env.*",
+                    "/.git/*",
+                    "/.aws/*",
+                    "/.ssh/*",
+                    "/.svn/*",
+                    "/.vscode/*",
+                    "/.DS_Store",
+                    "/.htpasswd",
+                    "/vendor/phpunit/*",
+                    "/_ignition/*",
+                    "/boaform/*",
+                    "/GponForm/*",
+                    "/HNAP1*",
+                    "/SDK/webLanguage"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "log_append",
+                  "key": "scan",
+                  "value": "yes"
+                }
+              ],
+              "terminal": false
+            },
+            {
+              "match": [
+                {
+                  "path": [
+                    "/wp-login.php",
+                    "/wp-admin/*",
+                    "/wp-content/*",
+                    "/wp-includes/*",
+                    "/wordpress/*",
+                    "/xmlrpc.php",
+                    "/phpmyadmin/*",
+                    "/pma/*",
+                    "/phpinfo.php",
+                    "/cgi-bin/*",
+                    "/actuator/*",
+                    "/server-status",
+                    "/manager/html",
+                    "/solr/*",
+                    "/owa/*",
+                    "/autodiscover/*"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "log_append",
+                  "key": "scan",
+                  "value": "maybe"
+                }
+              ],
+              "terminal": false
+            },
+            {
+              "match": [
+                {
                   "host": [
                     "docs.example.com"
                   ]

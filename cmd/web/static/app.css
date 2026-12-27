@@ -972,3 +972,9 @@ form.fld > .hint + fieldset, form.fld > .hint + label { margin-top: 12px; }
   .graphs > .hist { scroll-snap-align: start; }
   .graphs .chart-axis { font-size: 13px; }
 }
+
+/* ---- ST4 ---- */
+/* Hostnames with far more failed requests than usual. */
+.surges { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.surges p { flex: none; overflow-wrap: anywhere; }
+.note.warn p + p { margin-top: 6px; }

@@ -346,6 +346,12 @@ else
 	for _ in $(seq 1 20); do [ "$(requests)" = $((${n1:-0} + 1)) ] && break; sleep 1; done
 	n2=$(requests)
 	if [ "${n2:-0}" = $((${n1:-0} + 1)) ]; then pass "a chunked upload counts as one"; else fail "a chunked upload counts as one ('$n1' -> '$n2')"; fi
+	if grep -q '"bytes_read":8,' <<<"$(req_log)" && grep -q 'Received *8 B' <<<"$(ui_text "$host_page" | tr -d '\n')"; then pass "and its 8 bytes as received"; else fail "an upload's bytes are counted"; req_log | tail -1 | cut -c1-300; fi
+	# A page only scanners ask for is marked, not named, and served as before.
+	scan=$(curl -sk --max-time 10 -A e2e-visitor --resolve app.e2e.test:443:127.0.0.1 'https://app.e2e.test/%2eenv?token=e2e-token' || true)
+	for _ in $(seq 1 25); do grep -q '1 asked for pages that only scanners look for' <<<"$(ui_text "$host_page" | tr -d '\n')" && break; sleep 1; done
+	if grep -q '^Hostname:' <<<"$scan" && grep -q '1 asked for pages that only scanners look for' <<<"$(ui_text "$host_page" | tr -d '\n')" && [ "$(req_log | grep -c '"scan":"yes"')" = 1 ] && ! grep -q 'env' <<<"$(req_log)"; then pass "a scanner's page is counted as one, without its name"; else fail "a scanner's page is counted as one ($(req_log | tail -1 | cut -c1-300))"; fi
+	n2=$(requests)
 	logged=$(req_log; docker logs "$(home ps -q caddy)" 2>&1)
 	if ! grep -qE 'e2e-(visitor|cookie|page|token)|198\.51\.100\.77' <<<"$logged" && ! grep -qvE '"request":\{"host":"[a-z.0-9]+"\}' <<<"$(req_log)"; then pass "no log has the visitor's address, page, headers or browser"; else fail "no log has the visitor's address, page, headers or browser"; req_log | tail -1 | cut -c1-400; fi
 	loc=$(ui_post_loc /settings/monitoring /settings/monitoring/requests --data-urlencode on=no)

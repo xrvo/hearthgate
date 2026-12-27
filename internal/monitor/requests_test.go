@@ -134,6 +134,18 @@ func TestRequestsCounted(t *testing.T) {
 	if _, known := r.sum(monitor.MetricRequests, "", 24); known != 0 {
 		t.Error("a series without a hostname")
 	}
+
+	r.clock.Advance(time.Second)
+	// Scanners' pages: the second kind only when it fails, and no other mark.
+	for mark, status := range map[string]int{"yes": 200, "maybe": 404, "no": 404} {
+		r.log.append(strings.Replace(line(float64(r.clock.Now().UnixNano())/1e9, "blog.test", status, 0, 0.01), `"bytes_read":0`, `"bytes_read":0,"scan":"`+mark+`"`, 1))
+	}
+	r.log.append(strings.Replace(line(float64(r.clock.Now().UnixNano())/1e9, "blog.test", 200, 0, 0.01), `"bytes_read":0`, `"bytes_read":0,"scan":"maybe"`, 1))
+	r.read(15 * time.Second)
+	r.want("scans", monitor.MetricRequestsScan, "blog.test", 2)
+	r.stop()
+	r.start()
+	r.want("after a restart", monitor.MetricRequestsScan, "blog.test", 2)
 }
 
 // What came while Hearthgate was stopped is counted, once.

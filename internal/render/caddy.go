@@ -63,6 +63,12 @@ const (
 	// CaddySkipAgent is what the User-Agent of Hearthgate's own probes looks
 	// like (monitor.ProbeUserAgentPrefix); their requests aren't logged.
 	CaddySkipAgent = "Hearthgate-probe/*"
+	// CaddyScanKey is the field a request's line gets when its page is one of
+	// scanPaths, CaddyScan, or of maybeScanPaths, CaddyMaybeScan. The page
+	// itself isn't written.
+	CaddyScanKey   = "scan"
+	CaddyScan      = "yes"
+	CaddyMaybeScan = "maybe"
 	// CaddyKickPrefix starts Input.CaddyKick: "hg-kick-<unix seconds>".
 	CaddyKickPrefix = "hg-kick-"
 )
@@ -144,6 +150,22 @@ var requestFieldsDeleted = []string{
 	"resp_headers", "user_id",
 }
 
+// The pages that scanners ask every site for. No app serves the first ones;
+// the others belong to apps that somebody may well publish, so they count only
+// when they fail (monitor's requestLine.scans). Caddy matches the decoded,
+// cleaned path in any case.
+var (
+	scanPaths = []string{
+		"/.env", "/.env.*", "/.git/*", "/.aws/*", "/.ssh/*", "/.svn/*", "/.vscode/*", "/.DS_Store", "/.htpasswd",
+		"/vendor/phpunit/*", "/_ignition/*", "/boaform/*", "/GponForm/*", "/HNAP1*", "/SDK/webLanguage",
+	}
+	maybeScanPaths = []string{
+		"/wp-login.php", "/wp-admin/*", "/wp-content/*", "/wp-includes/*", "/wordpress/*", "/xmlrpc.php",
+		"/phpmyadmin/*", "/pma/*", "/phpinfo.php", "/cgi-bin/*", "/actuator/*", "/server-status",
+		"/manager/html", "/solr/*", "/owa/*", "/autodiscover/*",
+	}
+)
+
 // logRequests adds the request log to c, whose logging block is there. Only
 // the published hostnames are logged. Caddy's default log leaves the lines
 // out: it has no filter, and Docker keeps what it prints.
@@ -169,8 +191,16 @@ func logRequests(c *caddyConfig, hosts []string) {
 	srv0.Routes = append([]caddyRoute{{
 		Match:  []caddyMatch{{Header: map[string][]string{"User-Agent": {CaddySkipAgent}}}},
 		Handle: []caddyHandler{{Handler: "vars", LogSkip: true}},
-	}}, srv0.Routes...)
+	}, scanRoute(scanPaths, CaddyScan), scanRoute(maybeScanPaths, CaddyMaybeScan)}, srv0.Routes...)
 	c.Apps.HTTP.Servers["srv0"] = srv0
+}
+
+// scanRoute marks the lines of requests for paths, and lets them go on.
+func scanRoute(paths []string, mark string) caddyRoute {
+	return caddyRoute{
+		Match:  []caddyMatch{{Path: paths}},
+		Handle: []caddyHandler{{Handler: "log_append", Key: CaddyScanKey, Value: mark}},
+	}
 }
 
 // CaddyLoggedHosts are the hostnames whose requests a caddy.json has Caddy
@@ -240,12 +270,15 @@ type caddyRoute struct {
 type caddyMatch struct {
 	Host   []string            `json:"host,omitempty"`
 	Header map[string][]string `json:"header,omitempty"`
+	Path   []string            `json:"path,omitempty"`
 }
 
 type caddyHandler struct {
 	Handler   string          `json:"handler"`
 	Upstreams []caddyUpstream `json:"upstreams,omitempty"`
 	LogSkip   bool            `json:"log_skip,omitempty"` // vars
+	Key       string          `json:"key,omitempty"`      // log_append
+	Value     string          `json:"value,omitempty"`    // log_append
 }
 
 type caddyUpstream struct {

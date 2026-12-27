@@ -64,8 +64,8 @@
 {{- if .Running}}{{with .Count}}
 <section class="card cardp" aria-labelledby="mon-count">
 <h2 id="mon-count" class="h2">Requests per hostname</h2>
-<p class="ink2">Shows on the Dashboard and on each hostname’s page how many requests it gets, how many fail, how long the answers take and how much they send.</p>
-<p class="ink2">Caddy writes a line for each request, and Hearthgate counts the lines. A line has the time, the hostname, the status, the sizes and the duration. The visitor’s address, the page and the headers are left out before it is written. Caddy keeps 20 MB of lines at most, on this machine.</p>
+<p class="ink2">Shows on the Dashboard and on each hostname’s page how many requests it gets, how many fail and why, how long the answers take and how much goes each way. The Dashboard also says when a hostname refuses, or doesn’t find, far more requests than usual, which can be somebody guessing passwords or a scanner. It takes half a day to learn what is usual.</p>
+<p class="ink2">Caddy writes a line for each request, and Hearthgate counts the lines. A line has the time, the hostname, the status, the sizes, the duration, and a mark if the page is one that scanners ask every site for, such as <code>/.env</code>. The visitor’s address, the page and the headers are left out before it is written. Caddy keeps 20 MB of lines at most, on this machine.</p>
 {{- if .Can}}
 <form method="post" action="/settings/monitoring/requests" class="fld">{{template "csrf" $}}
 {{- if .On}}

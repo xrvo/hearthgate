@@ -147,7 +147,7 @@ func groupEvents(events []monitor.Event, cat monitor.Category, only string) []ac
 
 // activityStrip is the 30-day strip, one slot per day from first.
 func activityStrip(events []monitor.Event, first time.Time) template.HTML {
-	type tally struct{ n, down, warn int }
+	type tally struct{ n, down, warn, surge int }
 	days := make([]tally, activityDays)
 	for _, e := range events {
 		i := int(e.At.UTC().Sub(first) / (24 * time.Hour))
@@ -160,6 +160,8 @@ func activityStrip(events []monitor.Event, first time.Time) template.HTML {
 			days[i].down++
 		case monitor.EventCertNotRenewing:
 			days[i].warn++
+		case monitor.EventManyRefused, monitor.EventManyMissing:
+			days[i].surge++
 		}
 	}
 	slots := make([]chart.Slot, activityDays)
@@ -171,6 +173,8 @@ func activityStrip(events []monitor.Event, first time.Time) template.HTML {
 			st, what = chart.StatusCritical, plural(t.down, "outage")
 		case t.warn > 0:
 			st, what = chart.StatusWarning, "a certificate wasn't renewing"
+		case t.surge > 0:
+			st, what = chart.StatusWarning, "far more failed requests than usual"
 		}
 		slots[i] = chart.Slot{From: from, Status: st, Label: fmt.Sprintf("%s: %s (%s)", from.Format("2 Jan"), what, plural(t.n, "event"))}
 	}
@@ -233,6 +237,10 @@ func describeEvent(e monitor.Event) (title, detail string, st chart.Status) {
 			return e.Hostname + " no longer resolves", "", chart.StatusWarning
 		}
 		return "DNS answer for " + e.Hostname + " changed", "Now " + strings.Join(e.Addrs, ", "), chart.StatusNone
+	case monitor.EventManyRefused:
+		return e.Hostname + " refused far more requests than usual", surgeCounts(e.Count, e.Usual) + " Somebody may be guessing passwords.", chart.StatusWarning
+	case monitor.EventManyMissing:
+		return e.Hostname + " was asked for far more missing pages than usual", surgeCounts(e.Count, e.Usual) + " Probably a scanner.", chart.StatusWarning
 	case monitor.EventEdgeFilesChanged:
 		return "Edge files changed at home", files() + " waiting to be copied to the VPS", chart.StatusNone
 	case monitor.EventEdgeFilesCopied:

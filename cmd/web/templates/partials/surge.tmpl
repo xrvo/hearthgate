@@ -1,0 +1,3 @@
+{{/* A hostname that refused, or didn't find, far more requests than usual.
+Data: surgeView (surge.go). */}}
+{{define "surge"}}<strong>{{.Host}} {{if .Refused}}refused {{.Peak}} requests{{else}}was asked for {{.Peak}} missing pages{{end}} in an hour</strong>, first <span data-since="{{.Since}}">{{.Ago}}</span>. {{.Usual}} {{if .Refused}}Somebody may be guessing passwords, or one of your own devices has an old one.{{else}}This is probably a scanner looking for known weak spots.{{end}}{{end}}

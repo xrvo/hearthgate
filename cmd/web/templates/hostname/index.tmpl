@@ -147,6 +147,11 @@ the probe method posts to /hostname/method, "Try again now" to
 <section class="card cardp" aria-labelledby="hr-t">
 <div><h2 id="hr-t" class="h2">Requests</h2><p class="small muted">Counted from Caddy’s log at home. Hearthgate’s own probes aren’t in it.</p></div>
 {{- with .Note}}<p class="ink2">{{.}}</p>{{end}}
+{{- if .Surges}}
+<div class="note warn" role="status"><div>
+{{- range .Surges}}<p>{{template "surge" .}}</p>{{end}}
+<p>Hearthgate can’t see who asks. The app’s own log may name the visitor and the account. Use two-factor sign-in, keep the app up to date, and stop publishing it if only you use it.</p></div></div>
+{{- end}}
 {{- with .Charts}}
 <div class="histgrid">
 {{- range .}}
@@ -168,6 +173,9 @@ the probe method posts to /hostname/method, "Try again now" to
 {{- end}}
 </tbody>
 </table>
+{{- end}}
+{{- with .Scans}}
+<p class="small ink2">{{.}} asked for pages that only scanners look for, such as <code>/.env</code> or another app’s sign-in page. That is normal on the internet, and harmless to an app that has no such page.</p>
 {{- end}}
 </section>
 {{- end}}{{end}}

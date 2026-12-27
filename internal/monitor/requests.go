@@ -15,6 +15,7 @@ type requestSlot struct {
 	S [len(StatusCodes)]uint32 `json:"s,omitzero"`  // requests by status, for StatusCodes
 	B uint64                   `json:"b,omitempty"` // bytes of the answers
 	U uint64                   `json:"u,omitempty"` // bytes of the requests
+	X uint32                   `json:"x,omitempty"` // requests for scanners' pages
 	H [LatencyBuckets]uint32   `json:"h,omitzero"`  // answer times
 }
 
@@ -75,6 +76,7 @@ func (s *HistoryStore) AddRequests(from, to time.Time, hosts []string, samples [
 			for i, n := range x.Latency {
 				add32(&sl.H[i], n)
 			}
+			add32(&sl.X, x.Scans)
 			sl.U = addBytes(sl.U, min(x.Received, maxSlotBytes))
 			sl.B = addBytes(sl.B, min(x.Bytes, maxSlotBytes))
 		})
@@ -110,7 +112,7 @@ func (s *HistoryStore) RequestsReadTo() time.Time {
 // isRequests reports whether m is one of the request series.
 func isRequests(m Metric) bool {
 	switch m {
-	case MetricRequests, MetricRequests4xx, MetricRequests5xx, MetricRequestsSlow, MetricBytesSent, MetricBytesReceived, MetricAnswerP50, MetricAnswerP95:
+	case MetricRequests, MetricRequests4xx, MetricRequests5xx, MetricRequestsSlow, MetricRequestsScan, MetricBytesSent, MetricBytesReceived, MetricAnswerP50, MetricAnswerP95:
 		return true
 	}
 	_, ok := statusIndex(m)
@@ -121,7 +123,7 @@ func combineRequests(m Metric, slots []requestSlot) (float64, int) {
 	var c [5]uint64
 	var hist [LatencyBuckets]uint64
 	var codes [len(StatusCodes)]uint64
-	var bytes, received float64
+	var bytes, received, scans float64
 	var all, timed uint64
 	n := 0
 	for _, sl := range slots {
@@ -139,6 +141,7 @@ func combineRequests(m Metric, slots []requestSlot) (float64, int) {
 		}
 		bytes += float64(sl.B)
 		received += float64(sl.U)
+		scans += float64(sl.X)
 	}
 	if n == 0 && all > 0 {
 		n = 1 // lines from before the first read
@@ -163,6 +166,8 @@ func combineRequests(m Metric, slots []requestSlot) (float64, int) {
 		return bytes, n
 	case MetricBytesReceived:
 		return received, n
+	case MetricRequestsScan:
+		return scans, n
 	case MetricAnswerP50, MetricAnswerP95:
 		q := 0.5
 		if m == MetricAnswerP95 {

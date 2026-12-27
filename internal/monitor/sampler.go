@@ -92,6 +92,7 @@ type Sampler struct {
 	readTo, offAt time.Time
 	counted       []string
 	offRuns       int
+	surgesAt      time.Time // checkSurges' last look
 
 	wg sync.WaitGroup // background work started outside the loops (closing the shared SSH connection)
 }
@@ -552,6 +553,11 @@ func (s *Sampler) runRequests(ctx context.Context) {
 		s.offRuns++
 		hosts = s.counted
 	}
+	defer func() {
+		if ctx.Err() == nil {
+			s.checkSurges(hosts)
+		}
+	}()
 	after := s.o.Store.RequestsReadTo()
 	if s.offAt.After(after) {
 		after = s.offAt // turned on since
