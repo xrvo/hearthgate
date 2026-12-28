@@ -2,6 +2,8 @@
 
 Hearthgate exists to keep a low-trust server from reaching into a home network, so a flaw in that boundary is the most serious kind of bug this project can have.
 
+The code is written with AI, and the security reviews so far were done with AI too. No independent person has audited it. The [README](README.md#how-this-started-and-how-it-uses-ai) says what is checked, and how.
+
 ## Reporting a vulnerability
 
 Please report privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**. Do not open a public issue for a suspected vulnerability.

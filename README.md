@@ -11,11 +11,13 @@
   <a href="https://hearthgate.io/docs/concepts/security-model/">Security model</a>
 </p>
 
-> **Early release.** Releases may change the compose file and stored data with no upgrade path: pin a version tag.
+> **Early release.** Releases may change the compose file and stored data with no upgrade path: pin a version tag. The code is written with AI and has had no independent audit: see [How this started, and how it uses AI](#how-this-started-and-how-it-uses-ai).
 
 Tools like Pangolin, Cloudflare Tunnel and most reverse-proxy-on-a-VPS setups share one design choice: TLS ends on the cloud server, and the cloud server decides what it can reach inside your network. Whoever controls that server (a provider, an attacker, a bad image update) can read your logins and reconfigure its way further in.
 
 Hearthgate turns that around. The VPS is a dumb pipe that forwards encrypted traffic. Your home server holds the TLS keys, the firewall policy and the settings.
+
+A VPS is on the public internet all day, and with AI, finding a flaw and using it takes less and less time. Hearthgate doesn't assume that yours will hold. It is built so that a break-in there gets as little as possible.
 
 | If the VPS is compromised… | Typical VPS tunnel | Hearthgate |
 |---|---|---|
@@ -25,6 +27,8 @@ Hearthgate turns that around. The VPS is a dumb pipe that forwards encrypted tra
 | What can it reach at home? | Whatever it's configured to | Two ports: Caddy's 443 and 80 |
 
 ![Visitors connect to the low-trust VPS on ports 443 and 80. Edge nginx passes the TCP stream, still encrypted, to edge WireGuard, which forwards it through the tunnel that home dialled. Home WireGuard forwards it to Caddy, which terminates TLS and routes to your apps on hearthgate-dmz. Monitoring hubs on hearthgate-mgmt reach agents on the VPS through the gateway. Hearthgate, the web UI on hearthgate-lan and hearthgate-mgmt, writes the WireGuard and Caddy configs, probes the path and, if SSH is on, installs and updates the edge.](docs/architecture.svg)
+
+![The Dashboard: every hostname is reachable, with the path from visitors through the VPS and the WireGuard tunnel to Caddy and each app at home.](docs/dashboard.png)
 
 For the details, see [How it works](https://hearthgate.io/docs/concepts/how-it-works/).
 
@@ -60,6 +64,7 @@ docker compose logs hearthgate       # the certificate fingerprint and a one-tim
 2. Enter the setup code and choose a password.
 3. Run the setup wizard. It asks for the VPS's address, the first hostname and the container it reaches, and the certificate authority, then makes the WireGuard keys and writes home's files. Its first step can restore a backup instead. Home's WireGuard picks up its new `wg0.conf` by itself within a few seconds.
 4. Install the edge on the VPS (see [Installing the edge](#installing-the-edge)). The wizard moves on once the edge answers.
+5. Add the DNS record that [locks certificates to home](#lock-certificates-to-home). Until you do, whoever takes over the VPS can get a certificate of their own and read that hostname's traffic. The hostname's page shows the exact record, and whether DNS has it.
 
 ## Installing the edge
 
@@ -218,6 +223,8 @@ Running the same two commands at home and in the edge directory on the VPS also 
 - Reach any other port, container or host on your home network
 - Change what is published or reachable
 
+**Hearthgate protects you from the VPS, not from the apps you publish.** A published app is open to the whole internet, and Hearthgate puts no login in front of it. Someone who breaks into the app is in its container at home. From there they reach the other apps on `hearthgate-dmz` and, as from any container on a normal Docker network, usually your LAN too. So publish only what has to be public, keep it up to date, put an auth proxy in front where you can ([FAQ](#faq)), and run what you don't trust on a separate machine or VLAN. For things only you use, a private VPN such as WireGuard or Tailscale is the better choice.
+
 **Hearthgate is the most trusted thing at home.** It writes the `wg0.conf` that home WireGuard runs as root, and holds both tunnel keys and, with SSH on, the key to the VPS. Guard the UI's password, keep its port on your LAN, and treat the `hearthgate` and `wireguard` volumes and backups like the keys they hold. Open the UI by a hostname or address that no other HTTPS service uses: a browser sends its session cookie to every port on the same host. Every value from the settings passes a strict grammar before it reaches a rendered file or a command run over SSH.
 
 The full model, covering what each container may do, the firewalls, the web UI and how to verify the image, is at [Security model](https://hearthgate.io/docs/concepts/security-model/). Report security issues privately; see [SECURITY.md](SECURITY.md).
@@ -315,6 +322,18 @@ Hearthgate is deliberately small. The web UI is for you, the owner, with one pas
 | Cloudflare Tunnel | Cloudflare | Cloudflare | You're fine with a third party seeing traffic |
 | Tailscale / Headscale / NetBird | n/a | Control plane | You need private access between many devices |
 | frp / rathole | Your choice | Split | You want to hand-wire individual ports |
+
+## How this started, and how it uses AI
+
+I didn't want to hand a VPS the keys to my home server. So more than two years ago I built a tunnel by hand: a WireGuard server and nginx on the VPS, and at home a WireGuard client that set up its firewall rules before it connected. I have used it since. Hearthgate makes that idea something others can set up, with a web UI in place of hand-written configs.
+
+**The hand-built tunnel was my work. The code in this repository is written by AI,** since November 2026. That is not only the web UI: it includes what writes the WireGuard, firewall, Caddy and nginx configs, the SSH connection to the VPS and the backups.
+
+- **What I do:** I decide what gets built. I review the architecture, above all what touches WireGuard and Caddy, and the compose files, and I test the UI by using it. I don't review the code line by line.
+- **What checks the code:** unit tests, including hostile input for the values that reach a config or a command, and an end-to-end suite that runs both sides and checks that what must be refused is refused. Both run in [CI](.github/workflows/ci.yml).
+- **What hasn't happened:** no independent person has audited it. The security reviews so far were done with AI too.
+
+If that isn't enough for you, that's a fair call. The compose files and the generated configs are short and readable: start there. Reviews are very welcome, and [SECURITY.md](SECURITY.md) says how to report what you find.
 
 ## FAQ
 
