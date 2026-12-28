@@ -977,3 +977,11 @@ form.fld > .hint + fieldset, form.fld > .hint + label { margin-top: 12px; }
 .uptile figure.chart .chart-pair + svg.chart { height: 14px; }
 /* Only two cards, without SSH: no wider than among three. */
 @media (min-width: 761px) { .tilerow.few { grid-template-columns: repeat(2, minmax(0, 380px)); } }
+
+/* ---- UX36 ---- */
+/* On the map, what is wrong with a site goes under its name when both don't
+   fit on a line, and never in place of it. */
+.app:not(.s-ok) { flex-wrap: wrap; gap: 2px 8px; }
+.app:not(.s-ok) .an { max-width: calc(100% - 26px); white-space: normal; overflow-wrap: anywhere; }
+.app:not(.s-ok) .val { margin-left: auto; min-width: 0; white-space: normal; text-align: right; }
+.app .val .age { white-space: nowrap; }
