@@ -119,9 +119,8 @@ type dashBodyData struct {
 }
 
 type dashHero struct {
-	Value, Sub string
-	Outages    string // "2 outages, …"; "" without data
-	Strip      template.HTML
+	Value  string
+	Strips template.HTML // uptimecard.go
 }
 
 type dashTile struct {
@@ -280,28 +279,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings, now time.Time) das
 	}
 
 	// Availability, the one large figure.
-	d.Hero.Strip = strip("Your sites, reachable, last "+rg.Label, rg, availAll, chart.Size{Width: 600, Height: 36})
-	if v, ok := average(availAll); ok {
-		d.Hero.Value = percent(v)
-	} else {
-		d.Hero.Value = "–"
-	}
-	switch len(hosts) {
-	case 0:
-		d.Hero.Sub = "0 hostnames"
-	case 1:
-		d.Hero.Sub = "1 hostname, checked the way a visitor opens it"
-	default:
-		d.Hero.Sub = plural(len(hosts), "hostname") + ", checked the way a visitor opens them"
-	}
-	evs := r.Events(now.Add(-historyWindow), now.Add(time.Minute))
-	if d.Hero.Value != "–" {
-		var outs []outage
-		for _, h := range hosts {
-			outs = append(outs, hostOutages(r, evs, h, now)...)
-		}
-		d.Hero.Outages = capital(outageText(clip(merge(outs), w.from, now)))
-	}
+	d.Hero = uptimeCard(w, r, hosts, availAll, now)
 
 	// The tiles: round trip, and what went through the VPS.
 	step := rg.Step
@@ -319,7 +297,7 @@ func (s *server) dashBody(rg rangeSpec, cfg *config.Settings, now time.Time) das
 			rt.Sub += " · 95% under " + ms(maxOf(p))
 		}
 	}
-	d.Tiles = append([]dashTile{tunnelTile(w, r, now), rt}, s.trafficTiles(w, cfg, now)...)
+	d.Tiles = append([]dashTile{rt}, s.trafficTiles(w, cfg, now)...)
 
 	var nums []requestNumbers
 	for _, h := range hosts {

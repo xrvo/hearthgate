@@ -109,6 +109,8 @@ const (
 	classTrack     = "chart-track"    // a meter's background track
 	classFill      = "chart-fill"     // a meter's filled part; combined with a status class
 	classLabel     = "chart-label"    // a meter's label and value text
+	classPairName  = "chart-pair"     // an UptimePair's <p> between the strips: the second's name and figure
+	classPairNote  = "chart-note"     // an UptimePair's <p> under them
 )
 
 // The data attributes app.js reads for the crosshair. Every chart's root <svg>
@@ -166,6 +168,24 @@ func Line(s Series, opt LineOptions) template.HTML {
 // <figure> with the strip and its table twin in <details>.
 func UptimeStrip(title string, slots []Slot, size Size) template.HTML {
 	return uptimeStrip(title, slots, size)
+}
+
+// Pair is two strips over the same slots, the second to explain the first:
+// your sites, and the link they go through.
+type Pair struct {
+	Title         string // the figure's
+	Top, Bottom   []Slot
+	Name, Second  string // what each is of
+	Value         string // the second's figure, beside its name between the strips
+	Alert, Note   string // under the strips: what is wrong now, then the rest of the sentence
+	Width         int
+	TopH, BottomH int
+}
+
+// UptimePair draws them in one <figure>, so the crosshair marks the same time
+// on both, with one table twin.
+func UptimePair(p Pair) template.HTML {
+	return uptimePair(p)
 }
 
 // Meter draws a horizontal gauge of value out of max (VPS memory and disk on

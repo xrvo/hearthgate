@@ -966,3 +966,14 @@ form.fld > .hint + fieldset, form.fld > .hint + label { margin-top: 12px; }
 .surges { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .surges p { flex: none; overflow-wrap: anywhere; }
 .note.warn p + p { margin-top: 6px; }
+
+/* ---- UX35 ---- */
+/* The sites' uptime and the link's in one card: the second strip thinner,
+   its name and figure between them, what the outages came from under both. */
+.chart-pair { flex: 1 1 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 2px 0 0; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.chart-pair strong { font-size: 14px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.chart-note { flex: 1 1 100%; margin: 0; font-size: 12.5px; color: var(--ink2); overflow-wrap: anywhere; }
+.chart-note strong { color: var(--bad-ink); }
+.uptile figure.chart .chart-pair + svg.chart { height: 14px; }
+/* Only two cards, without SSH: no wider than among three. */
+@media (min-width: 761px) { .tilerow.few { grid-template-columns: repeat(2, minmax(0, 380px)); } }

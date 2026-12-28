@@ -50,15 +50,11 @@ every minute. */}}
 </div>
 {{- with .ConfigErr}}<p class="note warn" role="status">{{.}}</p>{{end}}{{end}}
 
-{{define "dash-body"}}<div class="tilerow">
-<div class="tile hero">
+{{define "dash-body"}}<div class="tilerow{{if lt (len .Tiles) 2}} few{{end}}">
+<div class="tile hero uptile">
 <span class="lbl">Your sites, reachable · {{.Range.Label}}</span>
 <span class="herov">{{.Hero.Value}}</span>
-<span class="small ink2">{{.Hero.Sub}}</span>
-{{- with .Hero.Outages}}
-<span class="small ink2">{{.}}</span>
-{{- end}}
-{{.Hero.Strip}}
+{{.Hero.Strips}}
 </div>
 {{- range .Tiles}}
 <div class="tile">

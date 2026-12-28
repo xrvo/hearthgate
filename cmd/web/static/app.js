@@ -178,15 +178,15 @@ setInterval(tick, 1000);
 function hover(step) {
   const fig = step && step.closest("figure");
   if (!fig) return;
-  const line = fig.querySelector(".chart-crosshair"), out = fig.querySelector("[data-readout-target]");
+  const lines = fig.querySelectorAll(".chart-crosshair"), out = fig.querySelector("[data-readout-target]");
   const x = step.getAttribute("data-x");
-  if (line && x !== null) { line.setAttribute("x1", x); line.setAttribute("x2", x); }
+  if (x !== null) lines.forEach((l) => { l.setAttribute("x1", x); l.setAttribute("x2", x); });
   if (out) out.textContent = step.getAttribute("data-readout") || "";
 }
 
 function unhover(fig) {
-  const line = fig.querySelector(".chart-crosshair"), out = fig.querySelector("[data-readout-target]");
-  if (line) { line.setAttribute("x1", "-1"); line.setAttribute("x2", "-1"); }
+  const lines = fig.querySelectorAll(".chart-crosshair"), out = fig.querySelector("[data-readout-target]");
+  lines.forEach((l) => { l.setAttribute("x1", "-1"); l.setAttribute("x2", "-1"); });
   if (out) out.textContent = "";
 }
 

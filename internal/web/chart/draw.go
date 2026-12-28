@@ -450,7 +450,21 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 	w, h := dims(size, Size{600, 20})
 	var b buf
 	figureOpen(&b, title)
-	svgOpen(&b, "strip", w, h, true, title)
+	stripSVG(&b, title, slots, w, h)
+	readoutTarget(&b)
+	layout := slotLayout(slots)
+	rows := make([][]string, 0, len(slots))
+	for _, s := range slots {
+		rows = append(rows, []string{s.From.Format(layout), s.Status.Word(), s.Label})
+	}
+	table(&b, title, []string{"From", "Status", "Detail"}, rows)
+	b.w(`</figure>`)
+	return b.html()
+}
+
+// stripSVG is a strip's <svg>: a cell per slot.
+func stripSVG(b *buf, title string, slots []Slot, w, h float64) {
+	svgOpen(b, "strip", w, h, true, title)
 	n := len(slots)
 	if n == 0 {
 		b.w(`<rect class="`, classCell, " ", classNone, `" x="0" y="0" width="`, num(w), `" height="`, num(h),
@@ -466,21 +480,47 @@ func uptimeStrip(title string, slots []Slot, size Size) template.HTML {
 		b.w(`<rect class="`, classCell, " ", s.Status.Class(), `" x="`, num(float64(i)*cw+gap/2), `" y="0" width="`,
 			num(cw-gap), `" height="`, num(h), `"`, hoverAttrs((float64(i)+0.5)*cw, t), `><title>`, esc(t), `</title></rect>`)
 	}
-	crosshair(&b, 0, h)
+	crosshair(b, 0, h)
 	b.w(`</svg>`)
-	readoutTarget(&b)
+}
 
-	layout := "2 Jan 2006"
+// slotLayout is how the table writes the slots' times: days, or with the time
+// when any isn't at midnight.
+func slotLayout(slots []Slot) string {
 	for _, s := range slots {
 		if h, m, _ := s.From.Clock(); h != 0 || m != 0 {
-			layout = "2 Jan 2006 15:04"
+			return "2 Jan 2006 15:04"
 		}
 	}
-	rows := make([][]string, 0, n)
-	for _, s := range slots {
-		rows = append(rows, []string{s.From.Format(layout), s.Status.Word(), s.Label})
+	return "2 Jan 2006"
+}
+
+func uptimePair(p Pair) template.HTML {
+	w, top := dims(Size{p.Width, p.TopH}, Size{360, 36})
+	_, bottom := dims(Size{p.Width, p.BottomH}, Size{360, 14})
+	var b buf
+	figureOpen(&b, p.Title)
+	stripSVG(&b, p.Name, p.Top, w, top)
+	b.w(`<p class="`, classPairName, `"><span>`, esc(p.Second), `</span> <strong>`, esc(p.Value), `</strong></p>`)
+	stripSVG(&b, p.Second, p.Bottom, w, bottom)
+	if p.Alert != "" || p.Note != "" {
+		b.w(`<p class="`, classPairNote, `">`)
+		if p.Alert != "" {
+			b.w(`<strong>`, esc(p.Alert), `</strong>`)
+		}
+		b.w(esc(p.Note), `</p>`)
 	}
-	table(&b, title, []string{"From", "Status", "Detail"}, rows)
+	readoutTarget(&b)
+	layout := slotLayout(p.Top)
+	rows := make([][]string, 0, len(p.Top))
+	for i, s := range p.Top {
+		second := noData
+		if i < len(p.Bottom) {
+			second = slotText(p.Bottom[i])
+		}
+		rows = append(rows, []string{s.From.Format(layout), slotText(s), second})
+	}
+	table(&b, p.Title, []string{"From", p.Name, p.Second}, rows)
 	b.w(`</figure>`)
 	return b.html()
 }

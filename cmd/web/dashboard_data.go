@@ -248,6 +248,10 @@ func strip(title string, rg rangeSpec, avail []monitor.Point, size chart.Size) t
 
 // stripOf is strip with word for what the share is of.
 func stripOf(title string, rg rangeSpec, avail []monitor.Point, size chart.Size, word string) template.HTML {
+	return chart.UptimeStrip(title, slotsOf(rg, avail, word), size)
+}
+
+func slotsOf(rg rangeSpec, avail []monitor.Point, word string) []chart.Slot {
 	var slots []chart.Slot
 	for i := 0; i < len(avail); i += rg.K {
 		end := min(i+rg.K, len(avail))
@@ -260,7 +264,7 @@ func stripOf(title string, rg rangeSpec, avail []monitor.Point, size chart.Size,
 		}
 		slots = append(slots, chart.Slot{From: at, Status: availStatus(v), Label: when + ": " + chart.Format(v, chart.UnitRatio) + " " + word})
 	}
-	return chart.UptimeStrip(title, slots, size)
+	return slots
 }
 
 func spanWords(d time.Duration) string {

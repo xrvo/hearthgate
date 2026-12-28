@@ -95,7 +95,7 @@ func TestTrafficOnTheDashboard(t *testing.T) {
 
 	e.useHistory(t, 11)
 	wantAll(t, "tile", dash(), "Data through the tunnel", `<span class="tv">1.1 GB</span>`, "1 GB to visitors · 100 MB from them · counted since 1 Mar")
-	wantAll(t, "graphs", dash(), "Link between home and the VPS", "if the tunnel drops, every site does", "Data to visitors", "The VPS’s memory", "60% at most", "The VPS’s disk", "The VPS’s load", "data-keep-scroll")
+	wantAll(t, "graphs", dash(), "Link between home and the VPS", "Data to visitors", "The VPS’s memory", "60% at most", "The VPS’s disk", "The VPS’s load", "data-keep-scroll")
 
 	set := e.s.control.Settings()
 	set.TrafficAllowance = 2e9
